@@ -4,6 +4,31 @@
 
 ---
 
+## [v2.4.0] - 2026-12-02
+
+本次更新為全方位功能與體驗大改版：完成 **Wiki Pending 待審佇列與 Git 風格 Diff 審查流程**、**F5-TTS 日文繞過／數字口語正規化／短句防吞字三合一修復**、**《殭屍學園》劇情總覽 RAG 修復、台韓譯名口徑分離與世界觀／Division／Reboot 主線故事補完（42 卡）**、**`!help` 精簡重構與互動選單**，以及 **Gemma 4 高可用末段備援整合**，並全數結案雙伺服器 6 筆使用者回饋。
+
+### 🌟 重點新功能與升級
+
+* **📥 Wiki Pending 待審佇列、按鈕編輯表單與 Git 風格 Diff**
+  * **待審佇列與統一 Diff 引擎**（[engines/game_wiki/staging.py](engines/game_wiki/staging.py)、[engines/game_wiki/__init__.py](engines/game_wiki/__init__.py)、[engines/game_wiki_engine.py](engines/game_wiki_engine.py)、[bot.py](bot.py)）：新增 `wiki_pending_submissions` SQLite 資料表、`generate_wiki_unified_diff()`（支援長行切句比對）、投稿 CRUD 與核准後自動寫入/替換 `community_contributions.md`；新增 [scripts/export_wiki_pending.py](scripts/export_wiki_pending.py) 供離線匯出待審內容。
+  * **按鈕勘誤 Modal 與管理員審核面板**（[cogs/wiki_views.py](cogs/wiki_views.py)、[cogs/wiki_cog.py](cogs/wiki_cog.py)、[core/config.py](core/config.py)、[.env.example](.env.example)、[.env.community.example](.env.community.example)、[.env.starter.example](.env.starter.example)）：新增 `WIKI_REQUIRE_APPROVAL=true` 與 `!wiki pending [approve|reject|resolve]`；詞條卡片新增 `📝 建議修改 / 勘誤`、總覽新增 `➕ 投稿新詞條` 表單與 `.diff` 檢視/下載；移除情侶模式管理權限繞過，統一要求管理員身分核准。
+* **🎙️ F5-TTS 三合一修復與日文頻道標準語音強制**
+  * **日文頻道／假名優先繞過 F5**（[engines/tts/synthesizer.py](engines/tts/synthesizer.py)、[engines/tts/text_processor.py](engines/tts/text_processor.py)、[cogs/tts/pipeline.py](cogs/tts/pipeline.py)、[cogs/tts_cog.py](cogs/tts_cog.py)、[cogs/tts/views.py](cogs/tts/views.py)、[cogs/tts/voice_settings.py](cogs/tts/voice_settings.py)）：新增 `contains_japanese_kana()` 與 `force_japanese` 快取隔離旗標，日文頻道及日語假名片段優先改用標準 `ja-JP-*` 語音而不進 F5，並將 `!voice bot jp` 與日語聲線選單鎖定為標準日語聲線，同時保留中混日段落中後續中文詞彙的 F5 聲線。
+  * **中文數字正規化與短句防吞字**（[engines/tts/text_processor.py](engines/tts/text_processor.py)、[services/tts_server.py](services/tts_server.py)）：新增 `normalize_chinese_numbers_for_f5()` 與 `prepare_text_for_f5()`，將中文語境百分比、時間、年份、小數、量詞 `2`（轉 `兩`）與整數轉為中文讀音（保留 `EP2`、`S1`、`v2.3` 與純英文縮寫）；TTS 伺服端同步補上標點定錨、短句 `fix_duration`、自適應 `nfe_step >= 32` 與溫和尾段靜音裁切。
+* **🧟 《殭屍學園》劇情總覽 RAG 修復、台韓譯名分離與主線補完（42 卡）**
+  * **劇情總覽檢索修復與防幻覺護欄**（[engines/game_wiki/constants.py](engines/game_wiki/constants.py)、[engines/game_wiki/search.py](engines/game_wiki/search.py)、[engines/game_wiki/nlp.py](engines/game_wiki/nlp.py)、[prompts/general_prompt_community.txt](prompts/general_prompt_community.txt)、[engines/assistant_tools.py](engines/assistant_tools.py)）：將泛詞 `"殭屍"` 移入停用過濾避免誤擊進擊模式轉向速查、強化 8+1 主線系列總覽優先權與「主線 vs AU」降權隔離、擴充「重啟／進擊／Heroes」查詢座標，並於提示詞明訂禁編未收錄劇情的誠實止步原則。
+  * **台服官方譯名 vs 韓服中文圈社群譯名口徑分離**（[engines/game_wiki/loader.py](engines/game_wiki/loader.py)、[engines/game_wiki/rag.py](engines/game_wiki/rag.py)）：分離並標記 `🇹🇼 台服官方譯名`（或 `暫無收錄台服官方譯名`）與 `🇰🇷 韓服中文圈／社群譯名`（支援 YAML V2.2 `name_tw`／`name_kr_cn`），避免跨服譯名混淆。
+  * **主線劇情與世界觀詞條補完**（[data/game_wiki/worldview_and_main_story.md](data/game_wiki/worldview_and_main_story.md) `32` 卡、[data/game_wiki/division_story.md](data/game_wiki/division_story.md) `4` 卡、[data/game_wiki/reboot_story.md](data/game_wiki/reboot_story.md) `6` 卡）：補齊世界觀與經典／像素／英雄／Apocalypse／Division／2025 Reboot 主線條目，全數通過獨立引用稽核與 `wiki_linter` 檢查（`errors=0, warnings=0`）。
+* **📖 `!help` 精簡重構與互動選單 `HelpView`**
+  * **精簡總覽與分類下拉選單**（[core/help_embeds.py](core/help_embeds.py)、[cogs/help_views.py](cogs/help_views.py)、[cogs/assistant_cog.py](cogs/assistant_cog.py)、[docs/COMMANDS.md](docs/COMMANDS.md)）：`!help` 總覽精簡為多欄排版（`< 1000` 字），將管理指令收納至專屬分類頁並新增互動分類下拉選單與 `🏠 返回總覽` 按鈕；補齊桌遊、日語與工具詳細頁並同步精簡 `docs/COMMANDS.md` 至 1988 字。
+* **🧠 Gemma 4 高可用末段備援整合**
+  * **末段模型適配與容錯保護**（[core/llm_client.py](core/llm_client.py)、[core/config.py](core/config.py)、[cogs/setup_cog.py](cogs/setup_cog.py)、[.env.example](.env.example)、[.env.community.example](.env.community.example)、[.env.starter.example](.env.starter.example)）：將 `gemma-4-26b-a4b-it` 與 `gemma-4-31b-it` 納入 `DEFAULT_FALLBACK_MODELS` 與 `FLASH_LITE_PRESET_MODELS` 末段備援；支援 `gemma-4*` 自動映射 `thinking_level="minimal"`、遇到音訊或影片輸入自動跳過不支援模型，並為 `503`／逾時錯誤新增 30 秒冷卻避讓。
+* **✅ 測試與驗證**
+  * 新增 [tests/test_wiki_pending_and_diff.py](tests/test_wiki_pending_and_diff.py) 與 [tests/test_help_ui.py](tests/test_help_ui.py)，全套件實測通過 **160 項單元與回歸測試**，且雙伺服器 6 筆使用者回饋全數標記完成。
+
+---
+
 ## [v2.3.1] - 2026-11-27
 
 本次更新為 Discord 介面體驗優化：全面導入 **動態伺服器機器人名稱（`guild.me.display_name`）**，讓桌遊對戰、語音設定、`!help` 與互動小遊戲自然以機器人在各伺服器的實際暱稱稱呼本體。

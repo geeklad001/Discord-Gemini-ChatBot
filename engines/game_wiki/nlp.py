@@ -165,9 +165,11 @@ def _detect_query_coordinates(query_text: str) -> dict[str, set[str]]:
             "進擊的殭屍", "進擊殭屍", "진격의 좀비", "진좀",
             "破滅的裂隙", "파멸의 균열", "絕望的種子", "절망의 씨앗", "鬥志的火種", "투지의 불씨",
         )
+    ) or (
+        "進擊" in t and any(k in t for k in ("act", "ep", "章", "話", "重啟", "經典", "結局", "故事", "劇情"))
     ) or _COORD_JINJOM_RE.search(t):
         series.add("jinjom")
-    if any(k in t for k in ("英雄模式", "英雄系列", "히어로즈", "히즈")) or _COORD_HEROES_RE.search(t):
+    if any(k in t for k in ("heroes", "英雄模式", "英雄系列", "英雄們", "重啟英雄", "히어로즈", "히즈")) or _COORD_HEROES_RE.search(t):
         series.add("heroes")
     if any(k in t for k in ("啟示錄", "아포칼립스", "아포", "앞칼")) or _COORD_APO_RE.search(t):
         series.add("apo")
@@ -187,12 +189,12 @@ def _detect_query_coordinates(query_text: str) -> dict[str, set[str]]:
     if any(
         k in t
         for k in (
-            "reboot", "리부트", "重製版", "重製", "10週年重製",
+            "reboot", "리부트", "重啟版", "重啟線", "故事模式重啟", "重啟", "重製版", "重製", "10週年重製",
             "破滅的裂隙", "파멸의 균열", "絕望的種子", "절망의 씨앗", "鬥志的火種", "투지의 불씨",
         )
     ):
         timelines.add("reboot")
-    if any(k in t for k in ("經典版", "經典原版", "舊版", "原版", "구버전", "원작")):
+    if any(k in t for k in ("經典版", "經典原版", "經典線", "經典故事", "經典主線", "經典進擊", "經典英雄", "舊版", "原版", "구버전", "원작")):
         timelines.add("classic")
 
     for ep_key, ep_re in _COORD_EP_RES.items():

@@ -77,6 +77,7 @@ def _register_torch_cuda_dlls() -> None:
 
 _register_torch_cuda_dlls()
 
+import numpy as np
 import soundfile as sf
 import torch
 import uvicorn
@@ -287,6 +288,219 @@ def _validate_wav_bytes(audio_bytes: bytes) -> float:
 
 def _strip_control_chars(raw_text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", str(raw_text or "")).strip()
+
+
+_F5_CJK_CHAR_RE = re.compile(r"[\u3040-\u30FF\u3100-\u312F\u4E00-\u9FFF\uAC00-\uD7AF]")
+_F5_CJK_HAN_RE = re.compile(r"[\u4E00-\u9FFF]")
+_F5_LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+_F5_TERMINAL_PUNCT_RE = re.compile(r"[。！？!?.,;；…]$")
+_F5_ZH_DIGITS = "零一二三四五六七八九"
+_F5_FULLWIDTH_DIGITS_TRANS = str.maketrans("０１２３４５６７８９", "0123456789")
+_F5_UNIT_LOOKAHEAD = (
+    r"(?:點鐘|點|個|次|場|天|分鐘|分|小時|張|隻|本|瓶|杯|塊|元|歲|年|月|週|周|遍|回|把|局|條|位|名|種|套|件|台|支|顆|雙|對)"
+)
+
+
+def _f5_is_latin_dominant(text: str) -> bool:
+    s = str(text or "")
+    latin_cnt = len(_F5_LATIN_CHAR_RE.findall(s))
+    cjk_cnt = len(_F5_CJK_CHAR_RE.findall(s))
+    return latin_cnt >= 12 and latin_cnt > cjk_cnt * 2
+
+
+def _f5_digits_to_zh(digits: str) -> str:
+    return "".join(_F5_ZH_DIGITS[int(ch)] if "0" <= ch <= "9" else ch for ch in digits)
+
+
+def _f5_section_to_zh(val: int, *, allow_omit_one_ten: bool) -> str:
+    if val <= 0 or val >= 10000:
+        return ""
+    units = ((1000, "千"), (100, "百"), (10, "十"), (1, ""))
+    out: list[str] = []
+    need_zero = False
+    for div, unit in units:
+        d = (val // div) % 10
+        if d == 0:
+            if out:
+                need_zero = True
+            continue
+        if need_zero:
+            out.append("零")
+            need_zero = False
+        if unit == "十" and d == 1 and allow_omit_one_ten and not out:
+            out.append("十")
+        else:
+            out.append(_F5_ZH_DIGITS[d] + unit)
+    return "".join(out)
+
+
+def _f5_int_to_chinese_cardinal(n: int) -> str:
+    num = int(n)
+    if num == 0:
+        return "零"
+    if num < 0:
+        return "負" + _f5_int_to_chinese_cardinal(-num)
+    if num > 999_999_999:
+        return _f5_digits_to_zh(str(num))
+    yi = num // 100_000_000
+    wan = (num % 100_000_000) // 10_000
+    rem = num % 10_000
+    parts: list[str] = []
+    if yi > 0:
+        parts.append(_f5_section_to_zh(yi, allow_omit_one_ten=True) + "億")
+    if wan > 0:
+        if yi > 0 and wan < 1000:
+            parts.append("零")
+        parts.append(_f5_section_to_zh(wan, allow_omit_one_ten=(yi == 0)) + "萬")
+    if rem > 0:
+        if (yi > 0 or wan > 0) and rem < 1000:
+            parts.append("零")
+        parts.append(_f5_section_to_zh(rem, allow_omit_one_ten=(yi == 0 and wan == 0)))
+    return "".join(parts)
+
+
+def _f5_decimal_str_to_zh(num_str: str) -> str:
+    if "." in num_str:
+        int_part, frac_part = num_str.split(".", 1)
+        neg = int_part.startswith("-")
+        abs_int = int_part[1:] if neg else int_part
+        prefix = "負" if neg else ""
+        return f"{prefix}{_f5_int_to_chinese_cardinal(int(abs_int))}點{_f5_digits_to_zh(frac_part)}"
+    neg = num_str.startswith("-")
+    abs_int = num_str[1:] if neg else num_str
+    prefix = "負" if neg else ""
+    return f"{prefix}{_f5_int_to_chinese_cardinal(int(abs_int))}"
+
+
+def _ensure_f5_sentence_punctuation(text: str) -> str:
+    """Collapse whitespace and append terminal punctuation for stable F5-TTS duration prediction."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip().rstrip("，,、 ")
+    if not s:
+        return ""
+    if not _F5_TERMINAL_PUNCT_RE.search(s):
+        if _F5_CJK_CHAR_RE.search(s):
+            s += "。"
+        elif _F5_LATIN_CHAR_RE.search(s) or re.search(r"\d", s):
+            s += "."
+        else:
+            s += "。"
+    return s
+
+
+def _normalize_f5_chinese_numbers(text: str) -> str:
+    """Standalone Chinese numeral normalizer for F5-TTS (idempotent if client already normalized)."""
+    s = str(text or "")
+    if not s or not _F5_CJK_HAN_RE.search(s) or _f5_is_latin_dominant(s):
+        return s
+
+    s = s.translate(_F5_FULLWIDTH_DIGITS_TRANS)
+    s = re.sub(
+        r"(?<![A-Za-z\d])(-?\d+(?:\.\d+)?)%(?![A-Za-z])",
+        lambda m: "百分之" + _f5_decimal_str_to_zh(m.group(1)),
+        s,
+    )
+
+    def _repl_time(m: re.Match[str]) -> str:
+        hour = int(m.group(1))
+        minute = int(m.group(2))
+        if not (0 <= hour <= 23):
+            return m.group(0)
+        h_zh = "兩" if hour == 2 else _f5_int_to_chinese_cardinal(hour)
+        if minute == 0:
+            return f"{h_zh}點整"
+        if minute == 30:
+            return f"{h_zh}點半"
+        if 1 <= minute <= 9:
+            return f"{h_zh}點零{_f5_digits_to_zh(str(minute))}分"
+        return f"{h_zh}點{_f5_int_to_chinese_cardinal(minute)}分"
+
+    s = re.sub(
+        r"(?<![A-Za-z\d])(\d{1,2}):([0-5]\d)(?![A-Za-z\d])(?!:\d)",
+        _repl_time,
+        s,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z\d])(\d{4})年",
+        lambda m: _f5_digits_to_zh(m.group(1)) + "年",
+        s,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z\d.])(-?\d+)\.(\d+)(?![A-Za-z\d.])",
+        lambda m: _f5_decimal_str_to_zh(f"{m.group(1)}.{m.group(2)}"),
+        s,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z\d])(?:0\d+(?![A-Za-z\d])|\d{6,}(?![A-Za-z\d])|\d{3,}(?=[號樓房室層組區]))",
+        lambda m: _f5_digits_to_zh(m.group(0)),
+        s,
+    )
+    s = re.sub(
+        rf"(?<![A-Za-z\d])2\s*(?={_F5_UNIT_LOOKAHEAD})",
+        "兩",
+        s,
+    )
+    s = re.sub(
+        r"(?<![A-Za-z\d])(?<![A-Za-z]-)(?<![A-Za-z0-9]\.)-?\d+(?![A-Za-z\d])(?!(?:\.[A-Za-z0-9]))",
+        lambda m: _f5_int_to_chinese_cardinal(int(m.group(0))),
+        s,
+    )
+    return s
+
+
+def _compute_short_utterance_inference_params(
+    ref_path: Path,
+    ref_text: str,
+    gen_text: str,
+    speed: float,
+    base_nfe_step: int,
+) -> tuple[Optional[float], int]:
+    """Compute stabilized fix_duration and nfe_step for short utterances to avoid ODE collapse."""
+    ref_dur = 7.0
+    try:
+        if ref_path is not None and Path(ref_path).is_file():
+            info_dur = float(sf.info(str(ref_path)).duration or 0.0)
+            if info_dur > 0:
+                ref_dur = min(12.0, info_dur)
+    except Exception:
+        ref_dur = 7.0
+
+    cjk_cnt = len(re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]", gen_text or ""))
+    utf8_bytes = len((gen_text or "").strip().encode("utf-8"))
+    if (0 < cjk_cnt <= 8) or utf8_bytes <= 24:
+        effective_steps = max(int(base_nfe_step), 32)
+        ref_cjk_cnt = len(re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]", ref_text or ""))
+        per_char = min(0.40, max(0.26, ref_dur / max(1, ref_cjk_cnt))) if ref_cjk_cnt > 0 else 0.30
+        target_gen_sec = max(1.25, (max(1, cjk_cnt) * per_char + 0.55) / max(0.7, float(speed)))
+        fix_duration = round(ref_dur + target_gen_sec, 3)
+        return fix_duration, effective_steps
+    if cjk_cnt <= 12:
+        return None, max(int(base_nfe_step), 24)
+    return None, int(base_nfe_step)
+
+
+def _trim_excess_trailing_silence(
+    wav: Any,
+    sr: int,
+    *,
+    keep_tail_sec: float = 0.22,
+    threshold_amp: float = 0.012,
+) -> Any:
+    """Trim excess trailing silence beyond keep_tail_sec while preserving at least 0.45s."""
+    if wav is None or sr <= 0:
+        return wav
+    arr = np.asarray(wav)
+    if arr.size == 0:
+        return wav
+    amp = np.max(np.abs(arr), axis=tuple(range(1, arr.ndim))) if arr.ndim > 1 else np.abs(arr)
+    active_indices = np.flatnonzero(amp > float(threshold_amp))
+    if active_indices.size == 0:
+        return wav
+    last_active_idx = int(active_indices[-1])
+    min_samples = min(arr.shape[0], int(round(0.45 * sr)))
+    keep_until = max(min_samples, last_active_idx + 1 + int(round(max(0.0, float(keep_tail_sec)) * sr)))
+    if keep_until >= arr.shape[0]:
+        return wav
+    return wav[:keep_until]
 
 
 def is_voice_allowed(entry: dict[str, Any], user_id: Optional[str]) -> bool:
@@ -939,20 +1153,32 @@ class F5ModelManager:
     ) -> bytes:
         effective_speed = max(0.7, min(1.5, float(speed)))
         steps = max(8, min(64, int(nfe_step if nfe_step is not None else self.default_nfe_step)))
+        safe_ref_text = _ensure_f5_sentence_punctuation(ref_text)
+        safe_gen_text = _ensure_f5_sentence_punctuation(_normalize_f5_chinese_numbers(gen_text))
+        fix_dur, effective_steps = _compute_short_utterance_inference_params(
+            ref_path,
+            safe_ref_text,
+            safe_gen_text,
+            effective_speed,
+            steps,
+        )
+        infer_kwargs: dict[str, Any] = {
+            "ref_file": str(ref_path),
+            "ref_text": safe_ref_text,
+            "gen_text": safe_gen_text,
+            "show_info": lambda *a, **k: None,
+            "progress": None,
+            "nfe_step": effective_steps,
+            "speed": effective_speed,
+            "seed": seed,
+            "file_wave": None,
+        }
+        if fix_dur is not None:
+            infer_kwargs["fix_duration"] = fix_dur
         try:
             with self._lock:
                 self._ensure_loaded_unlocked()
-                wav, sr, _ = self._engine.infer(
-                    ref_file=str(ref_path),
-                    ref_text=ref_text,
-                    gen_text=gen_text,
-                    show_info=lambda *a, **k: None,
-                    progress=None,
-                    nfe_step=steps,
-                    speed=effective_speed,
-                    seed=seed,
-                    file_wave=None,
-                )
+                wav, sr, _ = self._engine.infer(**infer_kwargs)
                 self._last_used = time.monotonic()
                 if self.device == "cuda":
                     self._last_vram_gb = round(torch.cuda.memory_allocated() / 1024**3, 2)
@@ -971,6 +1197,8 @@ class F5ModelManager:
                     self._last_vram_gb = 0.0
             raise HTTPException(status_code=503, detail="GPU 記憶體不足，請稍後再試或縮短文字") from exc
 
+        if fix_dur is not None:
+            wav = _trim_excess_trailing_silence(wav, sr)
         buf = io.BytesIO()
         sf.write(buf, wav, sr, format="WAV")
         return buf.getvalue()

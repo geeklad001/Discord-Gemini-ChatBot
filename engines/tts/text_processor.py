@@ -15,6 +15,174 @@ _UNICODE_EMOJI_RE = re.compile(
 )
 _SPEECH_CJK_CHAR_RE = re.compile(r"[\u3040-\u30FF\u3100-\u312F\u4E00-\u9FFF\uAC00-\uD7AF]")
 _SPEECH_LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+_JAPANESE_KANA_RE = re.compile(r"[\u3040-\u30FF]")
+_CJK_HAN_RE = re.compile(r"[\u4E00-\u9FFF]")
+_ZH_DIGITS = "零一二三四五六七八九"
+_FULLWIDTH_DIGITS_TRANS = str.maketrans("０１２３４５６７８９", "0123456789")
+_F5_TERMINAL_PUNCT_RE = re.compile(r"[。！？!?.,;；…]$")
+_F5_CHINESE_UNIT_LOOKAHEAD = (
+    r"(?:點鐘|點|個|次|場|天|分鐘|分|小時|張|隻|本|瓶|杯|塊|元|歲|年|月|週|周|遍|回|把|局|條|位|名|種|套|件|台|支|顆|雙|對)"
+)
+
+
+def contains_japanese_kana(text: str) -> bool:
+    """Return True when text contains Japanese Hiragana or Katakana characters."""
+    return bool(_JAPANESE_KANA_RE.search(text or ""))
+
+
+def _section_to_zh(val: int, *, allow_omit_one_ten: bool) -> str:
+    if val <= 0 or val >= 10000:
+        return ""
+    units = ((1000, "千"), (100, "百"), (10, "十"), (1, ""))
+    out: list[str] = []
+    need_zero = False
+    for div, unit in units:
+        d = (val // div) % 10
+        if d == 0:
+            if out:
+                need_zero = True
+            continue
+        if need_zero:
+            out.append("零")
+            need_zero = False
+        if unit == "十" and d == 1 and allow_omit_one_ten and not out:
+            out.append("十")
+        else:
+            out.append(_ZH_DIGITS[d] + unit)
+    return "".join(out)
+
+
+def _digits_to_zh(digits: str) -> str:
+    return "".join(_ZH_DIGITS[int(ch)] if "0" <= ch <= "9" else ch for ch in digits)
+
+
+def int_to_chinese_cardinal(n: int) -> str:
+    """Convert an integer to spoken Chinese cardinal numerals (0..999_999_999 + digit fallback)."""
+    num = int(n)
+    if num == 0:
+        return "零"
+    if num < 0:
+        return "負" + int_to_chinese_cardinal(-num)
+    if num > 999_999_999:
+        return _digits_to_zh(str(num))
+
+    yi = num // 100_000_000
+    wan = (num % 100_000_000) // 10_000
+    rem = num % 10_000
+    parts: list[str] = []
+    if yi > 0:
+        parts.append(_section_to_zh(yi, allow_omit_one_ten=True) + "億")
+    if wan > 0:
+        if yi > 0 and wan < 1000:
+            parts.append("零")
+        parts.append(_section_to_zh(wan, allow_omit_one_ten=(yi == 0)) + "萬")
+    if rem > 0:
+        if (yi > 0 or wan > 0) and rem < 1000:
+            parts.append("零")
+        parts.append(_section_to_zh(rem, allow_omit_one_ten=(yi == 0 and wan == 0)))
+    return "".join(parts)
+
+
+def _decimal_str_to_zh(num_str: str) -> str:
+    if "." in num_str:
+        int_part, frac_part = num_str.split(".", 1)
+        neg = int_part.startswith("-")
+        abs_int = int_part[1:] if neg else int_part
+        prefix = "負" if neg else ""
+        return f"{prefix}{int_to_chinese_cardinal(int(abs_int))}點{_digits_to_zh(frac_part)}"
+    neg = num_str.startswith("-")
+    abs_int = num_str[1:] if neg else num_str
+    prefix = "負" if neg else ""
+    return f"{prefix}{int_to_chinese_cardinal(int(abs_int))}"
+
+
+def normalize_chinese_numbers_for_f5(text: str) -> str:
+    """Normalize Arabic numerals in Chinese text into spoken Hanzi for F5-TTS without touching ASCII codes."""
+    s = str(text or "")
+    if not s or not _CJK_HAN_RE.search(s) or is_latin_dominant(s):
+        return s
+
+    s = s.translate(_FULLWIDTH_DIGITS_TRANS)
+
+    # 1. Percentages: e.g. 50%, -3.5% -> 百分之五十, 百分之負三點五
+    s = re.sub(
+        r"(?<![A-Za-z\d])(-?\d+(?:\.\d+)?)%(?![A-Za-z])",
+        lambda m: "百分之" + _decimal_str_to_zh(m.group(1)),
+        s,
+    )
+
+    # 2. Clock times: e.g. 2:00 -> 兩點整, 8:30 -> 八點半, 8:05 -> 八點零五分
+    def _repl_time(m: re.Match[str]) -> str:
+        hour = int(m.group(1))
+        minute = int(m.group(2))
+        if not (0 <= hour <= 23):
+            return m.group(0)
+        h_zh = "兩" if hour == 2 else int_to_chinese_cardinal(hour)
+        if minute == 0:
+            return f"{h_zh}點整"
+        if minute == 30:
+            return f"{h_zh}點半"
+        if 1 <= minute <= 9:
+            return f"{h_zh}點零{_digits_to_zh(str(minute))}分"
+        return f"{h_zh}點{int_to_chinese_cardinal(minute)}分"
+
+    s = re.sub(
+        r"(?<![A-Za-z\d])(\d{1,2}):([0-5]\d)(?![A-Za-z\d])(?!:\d)",
+        _repl_time,
+        s,
+    )
+
+    # 3. Years: e.g. 2026年 -> 二零二六年
+    s = re.sub(
+        r"(?<![A-Za-z\d])(\d{4})年",
+        lambda m: _digits_to_zh(m.group(1)) + "年",
+        s,
+    )
+
+    # 4. Negative / Decimal numbers: e.g. 3.14 -> 三點一四 (skip v2.3, 1.2.3)
+    s = re.sub(
+        r"(?<![A-Za-z\d.])(-?\d+)\.(\d+)(?![A-Za-z\d.])",
+        lambda m: _decimal_str_to_zh(f"{m.group(1)}.{m.group(2)}"),
+        s,
+    )
+
+    # 5. Long digit codes (6+) or leading-zero / room-floor-ID codes: digit-by-digit
+    s = re.sub(
+        r"(?<![A-Za-z\d])(?:0\d+(?![A-Za-z\d])|\d{6,}(?![A-Za-z\d])|\d{3,}(?=[號樓房室層組區]))",
+        lambda m: _digits_to_zh(m.group(0)),
+        s,
+    )
+
+    # 6. Standalone '2' before common Chinese measure words -> 兩 (strip optional space)
+    s = re.sub(
+        rf"(?<![A-Za-z\d])2\s*(?={_F5_CHINESE_UNIT_LOOKAHEAD})",
+        "兩",
+        s,
+    )
+
+    # 7. Remaining standalone integers (skip ASCII-attached like EP2, S1, v2.3, 1.2.3, GPT-4)
+    s = re.sub(
+        r"(?<![A-Za-z\d])(?<![A-Za-z]-)(?<![A-Za-z0-9]\.)-?\d+(?![A-Za-z\d])(?!(?:\.[A-Za-z0-9]))",
+        lambda m: int_to_chinese_cardinal(int(m.group(0))),
+        s,
+    )
+    return s
+
+
+def prepare_text_for_f5(text: str) -> str:
+    """Normalize numerals and ensure sentence-ending punctuation for stable F5-TTS synthesis."""
+    s = normalize_chinese_numbers_for_f5(text)
+    s = re.sub(r"\s+", " ", s).strip().rstrip("，,、 ")
+    if not s:
+        return ""
+    if not _F5_TERMINAL_PUNCT_RE.search(s):
+        if _SPEECH_CJK_CHAR_RE.search(s):
+            s += "。"
+        elif _SPEECH_LATIN_CHAR_RE.search(s) or re.search(r"\d", s):
+            s += "."
+        else:
+            s += "。"
+    return s
 
 
 def is_latin_dominant(text: str) -> bool:

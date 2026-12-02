@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 from discord.ext import commands
@@ -12,6 +12,7 @@ from google import genai
 from cogs.wiki_views import (
     WikiBrowseView,
     WikiOverviewView,
+    WikiPendingReviewView,
     WikiSearchView,
     _build_wiki_entry_embed,
     _resolve_browse_categories,
@@ -21,6 +22,7 @@ from cogs.wiki_views import (
     build_wiki_import_result_embed,
     build_wiki_list_embed,
     build_wiki_overview_embed,
+    build_wiki_pending_submitted_embed,
     build_wiki_replace_embed,
 )
 from core.chat_pipeline import is_target_channel
@@ -59,10 +61,10 @@ class WikiCog(commands.Cog):
         self.settings = settings
         self.logger = logger
 
-    async def _has_community_mod_or_owner(self, ctx: commands.Context) -> bool:
-        if await is_bot_owner(self.bot, self.settings, ctx.author):
+    async def _is_reviewer_user(self, user: Any) -> bool:
+        if await is_bot_owner(self.bot, self.settings, user):
             return True
-        perms = getattr(ctx.author, "guild_permissions", None)
+        perms = getattr(user, "guild_permissions", None)
         return bool(
             perms
             and (
@@ -72,10 +74,16 @@ class WikiCog(commands.Cog):
             )
         )
 
+    async def _has_community_mod_or_owner(self, ctx: commands.Context) -> bool:
+        return await self._is_reviewer_user(ctx.author)
+
     async def _handle_wiki_overview(self, ctx: commands.Context) -> None:
         stats = await asyncio.to_thread(game_wiki_engine.get_wiki_stats)
         embed = build_wiki_overview_embed(stats)
-        overview_view = await WikiOverviewView.create()
+        overview_view = await WikiOverviewView.create(
+            enable_safety_guardrail=self.settings.enable_safety_guardrail,
+            enable_japanese_mode=self.settings.enable_japanese_mode,
+        )
         sent_msg = await ctx.send(embed=embed, view=overview_view)
         overview_view.message = sent_msg
 
@@ -91,7 +99,12 @@ class WikiCog(commands.Cog):
                     if rest_compact in ck.lower() or rest_compact in "".join(clabel.lower().split()):
                         target_cat = ck
                         break
-        browse_view = await WikiBrowseView.create(category_key=target_cat, page=0)
+        browse_view = await WikiBrowseView.create(
+            category_key=target_cat,
+            page=0,
+            enable_safety_guardrail=self.settings.enable_safety_guardrail,
+            enable_japanese_mode=self.settings.enable_japanese_mode,
+        )
         sent_msg = await ctx.send(embed=browse_view.build_embed(), view=browse_view)
         browse_view.message = sent_msg
 
@@ -107,9 +120,9 @@ class WikiCog(commands.Cog):
         await ctx.send(embed=build_wiki_list_embed(contribs))
 
     async def _handle_wiki_del(self, ctx: commands.Context, rest: str) -> None:
-        if not self.settings.enable_japanese_mode and not await self._has_community_mod_or_owner(ctx):
+        if not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                "🔒 社群模式下僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可刪除知識庫條目！",
+                "🔒 僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可刪除知識庫條目！",
                 mention_author=False,
             )
             return
@@ -132,9 +145,10 @@ class WikiCog(commands.Cog):
             )
 
     async def _handle_wiki_replace(self, ctx: commands.Context, rest: str) -> None:
-        if not self.settings.enable_japanese_mode and not await self._has_community_mod_or_owner(ctx):
+        require_approval = getattr(self.settings, "wiki_require_approval", True)
+        if not require_approval and not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                "🔒 社群模式下僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可執行知識庫勘誤更新！",
+                "🔒 目前設定為直接覆寫模式，僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可執行知識庫勘誤更新！",
                 mention_author=False,
             )
             return
@@ -143,7 +157,7 @@ class WikiCog(commands.Cog):
                 "🔄 **《殭屍學園》知識庫條目勘誤更新用法**：\n"
                 "• `!wiki replace <舊條目ID或關鍵字> | <更新後的內容>`\n"
                 "• 範例：`!wiki replace slang_dkj | 最新改版說明...`\n"
-                "💡 若不確定舊條目 ID，可先輸入 `!wiki <關鍵字>` 查看該條目底部的 `ID: ...`。",
+                "💡 若不確定舊條目 ID，可先輸入 `!wiki <關鍵字>` 查看該條目底部的 `ID: ...`（或直接點條目卡片上的 **`📝 建議修改 / 勘誤`** 按鈕）。",
                 mention_author=False,
             )
             return
@@ -175,6 +189,29 @@ class WikiCog(commands.Cog):
                 return
 
         author_display = getattr(ctx.author, "display_name", str(ctx.author))
+        if require_approval:
+            author_id = getattr(ctx.author, "id", 0) or 0
+            jump_url = getattr(ctx.message, "jump_url", "") or ""
+            try:
+                sub = await asyncio.to_thread(
+                    game_wiki_engine.create_wiki_pending_submission,
+                    action_type="replace",
+                    target_query=target_key,
+                    proposed_body=new_content,
+                    submitter_id=author_id,
+                    submitter_name=author_display,
+                    channel_id=ctx.channel.id,
+                    message_jump_url=jump_url,
+                )
+            except ValueError as exc:
+                await ctx.reply(f"⚠️ {exc}", mention_author=False)
+                return
+            await ctx.reply(
+                embed=build_wiki_pending_submitted_embed(sub),
+                mention_author=False,
+            )
+            return
+
         res = await asyncio.to_thread(
             game_wiki_engine.replace_wiki_entry_with_community_hotfix,
             target_key,
@@ -242,6 +279,7 @@ class WikiCog(commands.Cog):
         ctx: commands.Context,
         combined_text: str,
         default_title: str = "",
+        action_type: str = "add",
     ) -> None:
         if self.settings.enable_safety_guardrail:
             guard_res = safety_guardrail.check_prompt_injection(
@@ -272,6 +310,52 @@ class WikiCog(commands.Cog):
             )
             return
 
+        author_display = getattr(ctx.author, "display_name", str(ctx.author))
+        require_approval = getattr(self.settings, "wiki_require_approval", True)
+        if require_approval:
+            author_id = getattr(ctx.author, "id", 0) or 0
+            jump_url = getattr(ctx.message, "jump_url", "") or ""
+            if len(parsed_entries) == 1:
+                first = parsed_entries[0]
+                proposed_title = str(first.get("name_zh") or "")
+                proposed_keywords = ", ".join(first.get("keywords") or [])
+                proposed_body = str(first.get("body") or combined_text)
+                reason = f"檔案匯入：{default_title}" if default_title else ""
+            else:
+                proposed_title = ""
+                proposed_keywords = ""
+                proposed_body = combined_text
+                reason = (
+                    f"批次匯入 {len(parsed_entries)} 筆（{default_title}）"
+                    if default_title
+                    else f"批次匯入 {len(parsed_entries)} 筆"
+                )
+            try:
+                sub = await asyncio.to_thread(
+                    game_wiki_engine.create_wiki_pending_submission,
+                    action_type=action_type,
+                    proposed_title=proposed_title,
+                    proposed_keywords=proposed_keywords,
+                    proposed_body=proposed_body,
+                    reason_or_source=reason,
+                    submitter_id=author_id,
+                    submitter_name=author_display,
+                    channel_id=ctx.channel.id,
+                    message_jump_url=jump_url,
+                )
+            except ValueError as e:
+                await ctx.reply(f"⚠️ {e}", mention_author=False)
+                return
+            await ctx.reply(embed=build_wiki_pending_submitted_embed(sub), mention_author=False)
+            return
+
+        if not await self._has_community_mod_or_owner(ctx):
+            await ctx.reply(
+                "🔒 目前設定為直接寫入模式，僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可直接新增或匯入知識庫條目！",
+                mention_author=False,
+            )
+            return
+
         parsed_entries = await game_wiki_engine.enrich_community_entries_with_ai(
             self.gemini_client,
             self.settings.models_to_try,
@@ -280,7 +364,6 @@ class WikiCog(commands.Cog):
             final_fallback_model=self.settings.final_fallback_model,
         )
 
-        author_display = getattr(ctx.author, "display_name", str(ctx.author))
         try:
             added = await asyncio.to_thread(
                 game_wiki_engine.add_community_wiki_entries,
@@ -302,7 +385,7 @@ class WikiCog(commands.Cog):
         if not rest.strip():
             await ctx.reply(_WIKI_IMPORT_GUIDE, mention_author=False)
             return
-        await self._commit_wiki_entries(ctx, rest.strip())
+        await self._commit_wiki_entries(ctx, rest.strip(), action_type="add")
 
     async def _handle_wiki_import(self, ctx: commands.Context, rest: str) -> None:
         collected = await self._collect_wiki_submission_text(ctx, rest)
@@ -312,14 +395,115 @@ class WikiCog(commands.Cog):
         if not combined_text:
             await ctx.reply(_WIKI_IMPORT_GUIDE, mention_author=False)
             return
-        await self._commit_wiki_entries(ctx, combined_text, default_title=default_title)
+        await self._commit_wiki_entries(ctx, combined_text, default_title=default_title, action_type="import")
+
+    async def _handle_wiki_pending(self, ctx: commands.Context, rest: str) -> None:
+        if not await self._has_community_mod_or_owner(ctx):
+            await ctx.reply(
+                "🔒 僅限伺服器管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可審核《殭屍學園》知識庫待審提案！",
+                mention_author=False,
+            )
+            return
+
+        tokens = rest.split(maxsplit=2) if rest else []
+        sub_action = tokens[0].lower() if tokens else ""
+
+        if not sub_action or sub_action in ("list", "清單"):
+            subs = await asyncio.to_thread(game_wiki_engine.list_wiki_pending_submissions, "pending", 25)
+            view = WikiPendingReviewView(
+                submissions=subs,
+                is_reviewer_fn=lambda inter: self._is_reviewer_user(inter.user),
+            )
+            sent_msg = await ctx.send(embed=view.build_embed(), view=view)
+            view.message = sent_msg
+            return
+
+        if len(tokens) < 2 or not tokens[1].lstrip("#").isdigit():
+            await ctx.reply(
+                "📋 **Wiki 待審提案管理用法**：\n"
+                "• `!wiki pending` — 開啟互動式 Git Diff 審核面板\n"
+                "• `!wiki pending approve <編號>` — 核准並熱重載生效\n"
+                "• `!wiki pending reject <編號> [退回理由]` — 退回提案\n"
+                "• `!wiki pending resolve <編號> [備註]` — 標記為已離線合併 (`applied_externally`)",
+                mention_author=False,
+            )
+            return
+
+        sub_id = int(tokens[1].lstrip("#"))
+        note = tokens[2].strip() if len(tokens) > 2 else ""
+        reviewer_name = getattr(ctx.author, "display_name", str(ctx.author))
+        reviewer_id = getattr(ctx.author, "id", 0) or 0
+
+        if sub_action in ("approve", "核准", "通過"):
+            res = await asyncio.to_thread(
+                game_wiki_engine.approve_wiki_pending_submission,
+                sub_id,
+                reviewer_id=reviewer_id,
+                reviewer_name=reviewer_name,
+                review_note=note,
+            )
+            if not res.get("success"):
+                await ctx.reply(f"⚠️ {res.get('error', '核准失敗。')}", mention_author=False)
+                return
+            applied = res.get("applied_entries") or []
+            ids_text = "、".join(f"`{e['id']}`" for e in applied[:6]) or "`(已寫入)`"
+            await ctx.reply(
+                f"✅ 已核准提案 **`#{sub_id}`**，已寫入並熱重載生效：{ids_text}",
+                mention_author=False,
+            )
+            return
+
+        if sub_action in ("reject", "退回", "拒絕"):
+            updated = await asyncio.to_thread(
+                game_wiki_engine.update_wiki_pending_status,
+                sub_id,
+                "rejected",
+                reviewer_id=reviewer_id,
+                reviewer_name=reviewer_name,
+                review_note=note,
+            )
+            if updated is None:
+                await ctx.reply(f"⚠️ 找不到待審提案 `#{sub_id}`。", mention_author=False)
+                return
+            note_suffix = f"（備註：{note}）" if note else ""
+            await ctx.reply(f"❌ 已退回提案 **`#{sub_id}`**{note_suffix}", mention_author=False)
+            return
+
+        if sub_action in ("resolve", "applied", "合併", "已合併"):
+            updated = await asyncio.to_thread(
+                game_wiki_engine.update_wiki_pending_status,
+                sub_id,
+                "applied_externally",
+                reviewer_id=reviewer_id,
+                reviewer_name=reviewer_name,
+                review_note=note,
+            )
+            if updated is None:
+                await ctx.reply(f"⚠️ 找不到待審提案 `#{sub_id}`。", mention_author=False)
+                return
+            note_suffix = f"（備註：{note}）" if note else ""
+            await ctx.reply(
+                f"📦 已將提案 **`#{sub_id}`** 標記為 `applied_externally`（已離線合併）{note_suffix}",
+                mention_author=False,
+            )
+            return
+
+        await ctx.reply(
+            "⚠️ 未知的子指令，請使用 `!wiki pending`、`approve`、`reject` 或 `resolve`。",
+            mention_author=False,
+        )
 
     async def _handle_wiki_search(self, ctx: commands.Context, raw_arg: str) -> None:
         search_res = await asyncio.to_thread(game_wiki_engine.search_wiki_interactive, raw_arg)
         mode = search_res["mode"]
 
         if mode == "category":
-            browse_view = await WikiBrowseView.create(category_key=search_res["category_key"], page=0)
+            browse_view = await WikiBrowseView.create(
+                category_key=search_res["category_key"],
+                page=0,
+                enable_safety_guardrail=self.settings.enable_safety_guardrail,
+                enable_japanese_mode=self.settings.enable_japanese_mode,
+            )
             sent_msg = await ctx.send(embed=browse_view.build_embed(), view=browse_view)
             browse_view.message = sent_msg
             return
@@ -339,6 +523,8 @@ class WikiCog(commands.Cog):
                     dynamic_notes=dynamic_notes,
                     related_ids=related_ids,
                     is_suggestion_mode=(mode == "suggestions"),
+                    enable_safety_guardrail=self.settings.enable_safety_guardrail,
+                    enable_japanese_mode=self.settings.enable_japanese_mode,
                 )
                 sent_msg = await ctx.send(embed=search_view.build_embed(), view=search_view)
                 search_view.message = sent_msg
@@ -348,7 +534,10 @@ class WikiCog(commands.Cog):
                 await ctx.send(embed=build_wiki_disambiguation_embed(raw_arg, dynamic_notes))
                 return
 
-        overview_view = await WikiOverviewView.create()
+        overview_view = await WikiOverviewView.create(
+            enable_safety_guardrail=self.settings.enable_safety_guardrail,
+            enable_japanese_mode=self.settings.enable_japanese_mode,
+        )
         sent_msg = await ctx.send(embed=build_wiki_empty_search_embed(raw_arg), view=overview_view)
         overview_view.message = sent_msg
 
@@ -381,6 +570,8 @@ class WikiCog(commands.Cog):
             await self._handle_wiki_browse(ctx, rest)
         elif sub in ("list", "contrib", "清單", "補充清單"):
             await self._handle_wiki_list(ctx)
+        elif sub in ("pending", "queue", "review", "待審", "審核"):
+            await self._handle_wiki_pending(ctx, rest)
         elif sub in ("del", "delete", "remove", "rm", "刪除"):
             await self._handle_wiki_del(ctx, rest)
         elif sub in ("replace", "hotfix", "override", "update", "替換", "覆寫", "勘誤"):

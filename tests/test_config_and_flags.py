@@ -274,6 +274,8 @@ class TestConfigAndFlags(unittest.TestCase):
                 "gemini-3.8-flash",
                 "gemini-4-hydrogen",
                 "gemini-2.5-flash",
+                "gemma-4-26b-a4b-it",
+                "gemma-4-31b-it",
             ],
         )
         self.assertEqual(DEFAULT_FINAL_FALLBACK_MODEL, "gemini-flash-lite-latest")
@@ -297,6 +299,8 @@ class TestConfigAndFlags(unittest.TestCase):
                     "gemini-3.8-flash",
                     "gemini-4-hydrogen",
                     "gemini-2.5-flash",
+                    "gemma-4-26b-a4b-it",
+                    "gemma-4-31b-it",
                 ],
             )
             self.assertEqual(s_def.final_fallback_model, "gemini-flash-lite-latest")
@@ -311,6 +315,8 @@ class TestConfigAndFlags(unittest.TestCase):
                     "gemini-3.8-flash",
                     "gemini-4-hydrogen",
                     "gemini-2.5-flash",
+                    "gemma-4-26b-a4b-it",
+                    "gemma-4-31b-it",
                 ],
             )
 

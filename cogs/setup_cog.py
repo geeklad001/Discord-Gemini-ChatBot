@@ -609,7 +609,7 @@ class SetupPanelView(discord.ui.View):
             for model_name in FLASH_LITE_PRESET_MODELS
         ]
         model_select = discord.ui.Select(
-            placeholder="🤖 選擇首選 Gemini 模型 (Flash-Lite / Flash / Hydrogen)...",
+            placeholder="🤖 選擇首選模型 (Flash-Lite / Flash / Gemma 4)...",
             options=options,
             min_values=1,
             max_values=1,

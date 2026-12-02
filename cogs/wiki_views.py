@@ -1,12 +1,19 @@
 """Interactive UI Views and Embed builders for the Zombie High School Wiki (!wiki)."""
 
 import asyncio
-from typing import Optional
+import inspect
+import io
+from typing import Any, Callable, Optional
 
 import discord
 
 from core.config import truncate_embed_text
-from engines import game_wiki_engine
+from engines import game_wiki_engine, safety_guardrail
+
+
+def _safe_codeblock_content(text: str) -> str:
+    """避免提案內容或 Diff 內含反引號圍欄而提早截斷 Discord Markdown 程式碼區塊。"""
+    return str(text or "").replace("```", "'''")
 
 
 async def _disable_view_on_timeout(view: discord.ui.View) -> None:
@@ -202,11 +209,12 @@ def build_wiki_overview_embed(stats: dict) -> discord.Embed:
             "• `!wiki ㄷㅋㅈ` / `!wiki ㅎㅇ` / `!wiki 椅子`（自動聚焦單詞釋義，長表可切換全文）\n"
             "• `!wiki 南東進` / `!wiki 鄭東碩`（查台服角色譯名與特徵）\n"
             "• `!wiki 目錄` / `!wiki 角色` / `!wiki 黑話`（或點下方選單直接瀏覽各分類目錄）\n\n"
-            "📥 **群友補充文本／擴充資料庫用法**：\n"
+            "📥 **群友補充／勘誤知識庫方式**：\n"
+            "• **按鈕表單投稿**：點下方 **`➕ 投稿新詞條`**，或在查詢結果頁點 **`📝 建議修改 / 勘誤`** 直接編修既有內容\n"
             "• **單筆新增**：`!wiki add 關鍵字1, 關鍵字2 | 條目內容說明`\n"
-            "• **批次貼文或傳檔**：輸入 `!wiki import [主題名稱]` 並在後方換行貼上長文（支援 `【標題】內容`、`# 標題` 分段或整篇攻略），或直接**夾帶 `.txt` / `.md` 檔案上傳**！\n"
-            "• **改版勘誤／勘誤覆寫**：`!wiki replace <ID或關鍵字> | <新內容>`（隱藏舊條目並以新內容優先回應）\n"
-            "• **管理補充條目**：`!wiki list`（查看群友補充清單）、`!wiki del <編號>`（刪除條目或撤銷覆寫）",
+            "• **批次貼文或傳檔**：輸入 `!wiki import [主題名稱]` 換行貼上長文，或直接**夾帶 `.txt` / `.md` 檔案上傳**！\n"
+            "• **改版勘誤**：`!wiki replace <ID或關鍵字> | <新內容>`\n"
+            "• **審核與管理**：`!wiki pending`（管理員開啟待審 Diff 面板）、`!wiki list`、`!wiki del <編號>`",
             max_len=3800,
         ),
         color=0x2ECC71,
@@ -290,11 +298,229 @@ def build_wiki_empty_search_embed(query: str) -> discord.Embed:
             "💡 **你可以這樣試試**：\n"
             "• 縮短關鍵字或改查韓文縮寫（如 `!wiki 燒瓶 2技`、`!wiki ㅎㅇ`、`!wiki 椅子`）\n"
             "• 輸入 `!wiki 目錄` 或使用下方分類選單瀏覽全部已收錄資料\n"
-            "• 使用 `!wiki add <關鍵字> | <內容>` 或 `!wiki import` 補充此條目",
+            "• 點下方 **`➕ 投稿新詞條`** 或使用 `!wiki add <關鍵字> | <內容>` 補充此條目",
             max_len=3800,
         ),
         color=0x95A5A6,
     )
+
+
+def _format_diff_preview_block(diff_text: str, max_chars: int = 2400) -> str:
+    cleaned = _safe_codeblock_content((diff_text or "").strip())
+    if not cleaned:
+        return "*(無文字差異)*"
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars] + "\n... (完整差異請至審核面板下載 .diff 或用 CLI 匯出)"
+    return f"```diff\n{cleaned}\n```"
+
+
+def build_wiki_pending_submitted_embed(sub: dict) -> discord.Embed:
+    """Build confirmation Embed when a wiki addition/edit is queued for review."""
+    act = sub.get("action_type", "add")
+    act_label = game_wiki_engine.WIKI_PENDING_ACTION_LABELS.get(act, act)
+    lines = [
+        f"• **提案編號**：`#{sub['id']}` ｜ **類型**：{act_label}",
+        "• **審核狀態**：🟡 待審核（未寫入正式資料庫）",
+    ]
+    if sub.get("target_entry_id"):
+        target_name = sub.get("target_entry_name") or sub["target_entry_id"]
+        lines.append(f"• **目標條目**：`{sub['target_entry_id']}` 【{target_name}】")
+    elif sub.get("proposed_title"):
+        lines.append(f"• **詞條標題**：【{sub['proposed_title']}】")
+    if sub.get("proposed_keywords"):
+        lines.append(f"• **索引關鍵字**：`{sub['proposed_keywords'][:150]}`")
+    if sub.get("reason_or_source"):
+        lines.append(f"• **理由／來源**：{sub['reason_or_source']}")
+
+    added = sub.get("added_lines", 0)
+    removed = sub.get("removed_lines", 0)
+    header = "\n".join(lines)
+    budget = max(400, 3700 - len(header) - 40)
+    diff_block = _format_diff_preview_block(sub.get("diff_text", ""), max_chars=budget)
+    desc = truncate_embed_text(
+        f"{header}\n\n📊 **變更預覽 (`+{added} / -{removed}`)**：\n{diff_block}",
+        max_len=3800,
+    )
+    embed = discord.Embed(
+        title=f"📥 已送出知識庫待審提案 #{sub['id']}",
+        description=desc,
+        color=0xF39C12,
+    )
+    embed.set_footer(text=f"💡 管理員／擁有者可輸入 !wiki pending 審核，或執行 !wiki pending approve {sub['id']} 一鍵生效。")
+    return embed
+
+
+class WikiEditProposalModal(discord.ui.Modal):
+    """對既有知識庫條目提出勘誤／補充修改的 Discord 表單。"""
+
+    def __init__(
+        self,
+        entry: dict,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
+    ):
+        entry_name = (entry.get("name_zh") or entry.get("id") or "條目").strip()
+        super().__init__(title=f"📝 建議修改：{entry_name}"[:45])
+        self.entry = entry
+        self.enable_safety_guardrail = enable_safety_guardrail
+        self.enable_japanese_mode = enable_japanese_mode
+
+        self.body_input = discord.ui.TextInput(
+            label="修改後的條目內容（直接改錯字或補充）",
+            style=discord.TextStyle.paragraph,
+            default=str(entry.get("body") or "")[:3900],
+            max_length=4000,
+            required=True,
+        )
+        self.reason_input = discord.ui.TextInput(
+            label="修改理由／佐證來源（選填）",
+            style=discord.TextStyle.short,
+            placeholder="例：台服已改名、2技冷卻改為 8 秒、附實測心得...",
+            max_length=300,
+            required=False,
+        )
+        self.add_item(self.body_input)
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        new_body = str(self.body_input.value or "").strip()
+        reason = str(self.reason_input.value or "").strip()
+        if not new_body:
+            await interaction.response.send_message("⚠️ 修改後的條目內容不可為空。", ephemeral=True)
+            return
+        if new_body == str(self.entry.get("body") or "").strip():
+            await interaction.response.send_message("ℹ️ 內容與現行條目完全相同，未送出提案。", ephemeral=True)
+            return
+
+        if self.enable_safety_guardrail:
+            guard = safety_guardrail.check_prompt_injection(
+                f"{new_body}\n{reason}",
+                enable_japanese_mode=self.enable_japanese_mode,
+            )
+            if not guard.allowed:
+                await interaction.response.send_message(
+                    guard.reply or "⚠️ 內容包含不允許的系統指令語法，無法送出提案。",
+                    ephemeral=True,
+                )
+                return
+
+        submitter_name = getattr(interaction.user, "display_name", str(interaction.user))
+        submitter_id = getattr(interaction.user, "id", 0) or 0
+        channel_id = getattr(interaction.channel, "id", 0) or 0
+        jump_url = getattr(getattr(interaction, "message", None), "jump_url", "") or ""
+        try:
+            sub = await asyncio.to_thread(
+                game_wiki_engine.create_wiki_pending_submission,
+                action_type="replace",
+                target_entry_id=str(self.entry.get("id") or ""),
+                proposed_body=new_body,
+                reason_or_source=reason,
+                submitter_id=submitter_id,
+                submitter_name=submitter_name,
+                channel_id=channel_id,
+                message_jump_url=jump_url,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            return
+
+        await interaction.response.send_message(
+            embed=build_wiki_pending_submitted_embed(sub),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class WikiNewEntryModal(discord.ui.Modal):
+    """投稿全新《殭屍學園》知識庫詞條的 Discord 表單。"""
+
+    def __init__(
+        self,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
+    ):
+        super().__init__(title="➕ 投稿《殭屍學園》新詞條")
+        self.enable_safety_guardrail = enable_safety_guardrail
+        self.enable_japanese_mode = enable_japanese_mode
+
+        self.title_input = discord.ui.TextInput(
+            label="詞條名稱／標題",
+            style=discord.TextStyle.short,
+            placeholder="例：隱藏飲料機 / 秘密商店",
+            max_length=120,
+            required=True,
+        )
+        self.keywords_input = discord.ui.TextInput(
+            label="搜尋關鍵字／別名（逗號分隔，選填）",
+            style=discord.TextStyle.short,
+            placeholder="例：飲料機, 숨은 자판기, 彩蛋",
+            max_length=300,
+            required=False,
+        )
+        self.body_input = discord.ui.TextInput(
+            label="條目詳細內容",
+            style=discord.TextStyle.paragraph,
+            placeholder="請描述機制、觸發條件、打法或名詞釋義...",
+            max_length=4000,
+            required=True,
+        )
+        self.source_input = discord.ui.TextInput(
+            label="資料來源／補充說明（選填）",
+            style=discord.TextStyle.short,
+            placeholder="例：個人實測、Naver Cafe 攻略",
+            max_length=300,
+            required=False,
+        )
+        self.add_item(self.title_input)
+        self.add_item(self.keywords_input)
+        self.add_item(self.body_input)
+        self.add_item(self.source_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        title = str(self.title_input.value or "").strip()
+        keywords = str(self.keywords_input.value or "").strip()
+        body = str(self.body_input.value or "").strip()
+        source = str(self.source_input.value or "").strip()
+        if not title or not body:
+            await interaction.response.send_message("⚠️ 詞條名稱與詳細內容皆不可為空。", ephemeral=True)
+            return
+
+        if self.enable_safety_guardrail:
+            guard = safety_guardrail.check_prompt_injection(
+                f"{title}\n{keywords}\n{body}\n{source}",
+                enable_japanese_mode=self.enable_japanese_mode,
+            )
+            if not guard.allowed:
+                await interaction.response.send_message(
+                    guard.reply or "⚠️ 內容包含不允許的系統指令語法，無法送出提案。",
+                    ephemeral=True,
+                )
+                return
+
+        submitter_name = getattr(interaction.user, "display_name", str(interaction.user))
+        submitter_id = getattr(interaction.user, "id", 0) or 0
+        channel_id = getattr(interaction.channel, "id", 0) or 0
+        jump_url = getattr(getattr(interaction, "message", None), "jump_url", "") or ""
+        try:
+            sub = await asyncio.to_thread(
+                game_wiki_engine.create_wiki_pending_submission,
+                action_type="add",
+                proposed_title=title,
+                proposed_keywords=keywords,
+                proposed_body=body,
+                reason_or_source=source,
+                submitter_id=submitter_id,
+                submitter_name=submitter_name,
+                channel_id=channel_id,
+                message_jump_url=jump_url,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            return
+
+        await interaction.response.send_message(
+            embed=build_wiki_pending_submitted_embed(sub),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
 
 class WikiSearchView(discord.ui.View):
@@ -311,6 +537,8 @@ class WikiSearchView(discord.ui.View):
         is_suggestion_mode: bool = False,
         initial_idx: int = 0,
         timeout: float = 180.0,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
     ):
         super().__init__(timeout=timeout)
         self.query = query
@@ -322,6 +550,8 @@ class WikiSearchView(discord.ui.View):
         self.idx = max(0, min(initial_idx, max(0, len(self.entries) - 1)))
         self.expanded_full = False
         self.full_subpage = 0
+        self.enable_safety_guardrail = enable_safety_guardrail
+        self.enable_japanese_mode = enable_japanese_mode
         self.message: Optional[discord.Message] = None
         self._rebuild_items()
 
@@ -435,6 +665,14 @@ class WikiSearchView(discord.ui.View):
                 sub_next.callback = self._on_full_next
                 self.add_item(sub_next)
 
+        edit_btn = discord.ui.Button(
+            label="📝 建議修改 / 勘誤",
+            style=discord.ButtonStyle.secondary,
+            row=3,
+        )
+        edit_btn.callback = self._on_propose_edit
+        self.add_item(edit_btn)
+
     async def _refresh(self, interaction: discord.Interaction) -> None:
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
@@ -475,6 +713,18 @@ class WikiSearchView(discord.ui.View):
             self.full_subpage += 1
         await self._refresh(interaction)
 
+    async def _on_propose_edit(self, interaction: discord.Interaction) -> None:
+        if not self.entries:
+            await interaction.response.send_message("⚠️ 目前沒有可修改的條目。", ephemeral=True)
+            return
+        entry = self.entries[self.idx]
+        modal = WikiEditProposalModal(
+            entry,
+            enable_safety_guardrail=self.enable_safety_guardrail,
+            enable_japanese_mode=self.enable_japanese_mode,
+        )
+        await interaction.response.send_modal(modal)
+
     async def on_timeout(self) -> None:
         await _disable_view_on_timeout(self)
 
@@ -491,6 +741,8 @@ class WikiBrowseView(discord.ui.View):
         timeout: float = 180.0,
         categories: Optional[list[tuple[str, str, int]]] = None,
         entries: Optional[list[dict]] = None,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
     ):
         super().__init__(timeout=timeout)
         self.per_page = per_page
@@ -501,6 +753,8 @@ class WikiBrowseView(discord.ui.View):
         self.category_key = category_key
         self._entries: Optional[list[dict]] = entries
         self.page = max(0, page)
+        self.enable_safety_guardrail = enable_safety_guardrail
+        self.enable_japanese_mode = enable_japanese_mode
         self.message: Optional[discord.Message] = None
         self._rebuild_items()
 
@@ -512,6 +766,8 @@ class WikiBrowseView(discord.ui.View):
         page: int = 0,
         per_page: int = 10,
         timeout: float = 180.0,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
     ) -> "WikiBrowseView":
         categories = await asyncio.to_thread(_resolve_browse_categories)
         valid_keys = {k for k, _, _ in categories}
@@ -525,6 +781,8 @@ class WikiBrowseView(discord.ui.View):
             timeout=timeout,
             categories=categories,
             entries=entries,
+            enable_safety_guardrail=enable_safety_guardrail,
+            enable_japanese_mode=enable_japanese_mode,
         )
 
     async def _reload_entries(self) -> None:
@@ -690,6 +948,8 @@ class WikiBrowseView(discord.ui.View):
             focused_snippets=focused_snippets,
             initial_idx=offset,
             timeout=self.timeout,
+            enable_safety_guardrail=self.enable_safety_guardrail,
+            enable_japanese_mode=self.enable_japanese_mode,
         )
         target_msg = self.message
         search_view.message = target_msg
@@ -716,14 +976,18 @@ class WikiBrowseView(discord.ui.View):
 
 
 class WikiOverviewView(discord.ui.View):
-    """附掛於 `!wiki` 總覽或查無結果畫面上的分類目錄快捷選單。"""
+    """附掛於 `!wiki` 總覽或查無結果畫面上的分類目錄快捷選單與投稿按鈕。"""
 
     def __init__(
         self,
         timeout: float = 180.0,
         categories: Optional[list[tuple[str, str, int]]] = None,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
     ):
         super().__init__(timeout=timeout)
+        self.enable_safety_guardrail = enable_safety_guardrail
+        self.enable_japanese_mode = enable_japanese_mode
         self.message: Optional[discord.Message] = None
         resolved_categories = categories if categories is not None else _resolve_browse_categories()
         if resolved_categories:
@@ -744,19 +1008,437 @@ class WikiOverviewView(discord.ui.View):
             select.callback = self._on_select_category
             self.add_item(select)
 
+        new_btn = discord.ui.Button(
+            label="➕ 投稿新詞條",
+            style=discord.ButtonStyle.success,
+            row=1,
+        )
+        new_btn.callback = self._on_propose_new
+        self.add_item(new_btn)
+
     @classmethod
-    async def create(cls, timeout: float = 180.0) -> "WikiOverviewView":
+    async def create(
+        cls,
+        timeout: float = 180.0,
+        enable_safety_guardrail: bool = True,
+        enable_japanese_mode: bool = False,
+    ) -> "WikiOverviewView":
         categories = await asyncio.to_thread(_resolve_browse_categories)
-        return cls(timeout=timeout, categories=categories)
+        return cls(
+            timeout=timeout,
+            categories=categories,
+            enable_safety_guardrail=enable_safety_guardrail,
+            enable_japanese_mode=enable_japanese_mode,
+        )
 
     async def _on_select_category(self, interaction: discord.Interaction) -> None:
         cat_key = interaction.data["values"][0]
-        browse_view = await WikiBrowseView.create(category_key=cat_key, page=0, timeout=self.timeout)
+        browse_view = await WikiBrowseView.create(
+            category_key=cat_key,
+            page=0,
+            timeout=self.timeout,
+            enable_safety_guardrail=self.enable_safety_guardrail,
+            enable_japanese_mode=self.enable_japanese_mode,
+        )
         target_msg = self.message
         browse_view.message = target_msg
         await interaction.response.edit_message(embed=browse_view.build_embed(), view=browse_view)
         self.message = None
         self.stop()
+
+    async def _on_propose_new(self, interaction: discord.Interaction) -> None:
+        modal = WikiNewEntryModal(
+            enable_safety_guardrail=self.enable_safety_guardrail,
+            enable_japanese_mode=self.enable_japanese_mode,
+        )
+        await interaction.response.send_modal(modal)
+
+    async def on_timeout(self) -> None:
+        await _disable_view_on_timeout(self)
+
+
+class WikiApproveEditModal(discord.ui.Modal):
+    """管理員於審核前微調標題、關鍵字或內文並立即核准生效的表單。"""
+
+    def __init__(self, submission: dict, parent_view: "WikiPendingReviewView"):
+        super().__init__(title=f"✏️ 微調並核准提案 #{submission['id']}"[:45])
+        self.submission = submission
+        self.parent_view = parent_view
+        self.is_replace = submission.get("action_type") == "replace"
+
+        self.title_input: Optional[discord.ui.TextInput] = None
+        self.keywords_input: Optional[discord.ui.TextInput] = None
+        if not self.is_replace:
+            self.title_input = discord.ui.TextInput(
+                label="詞條名稱／標題（留空則依內容自動解析）",
+                style=discord.TextStyle.short,
+                default=str(submission.get("proposed_title") or "")[:120],
+                max_length=120,
+                required=False,
+            )
+            self.keywords_input = discord.ui.TextInput(
+                label="索引關鍵字（逗號分隔，選填）",
+                style=discord.TextStyle.short,
+                default=str(submission.get("proposed_keywords") or "")[:300],
+                max_length=300,
+                required=False,
+            )
+            self.add_item(self.title_input)
+            self.add_item(self.keywords_input)
+
+        self.body_input = discord.ui.TextInput(
+            label="核准寫入之條目內容",
+            style=discord.TextStyle.paragraph,
+            default=str(submission.get("proposed_body") or "")[:3900],
+            max_length=4000,
+            required=True,
+        )
+        self.note_input = discord.ui.TextInput(
+            label="審核備註（選填）",
+            style=discord.TextStyle.short,
+            max_length=300,
+            required=False,
+        )
+        self.add_item(self.body_input)
+        self.add_item(self.note_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        final_body = str(self.body_input.value or "").strip()
+        final_title = str(self.title_input.value or "").strip() if self.title_input else None
+        final_keywords = str(self.keywords_input.value or "").strip() if self.keywords_input else None
+        note = str(self.note_input.value or "").strip()
+        reviewer_name = getattr(interaction.user, "display_name", str(interaction.user))
+        reviewer_id = getattr(interaction.user, "id", 0) or 0
+
+        res = await asyncio.to_thread(
+            game_wiki_engine.approve_wiki_pending_submission,
+            int(self.submission["id"]),
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+            review_note=note,
+            override_body=final_body,
+            override_title=final_title,
+            override_keywords=final_keywords,
+        )
+        if not res.get("success"):
+            await interaction.response.send_message(f"⚠️ {res.get('error', '核准失敗。')}", ephemeral=True)
+            return
+
+        applied = res.get("applied_entries") or []
+        ids_text = "、".join(f"`{e['id']}`" for e in applied[:6]) or "`(已寫入)`"
+        await self.parent_view.reload_from_db()
+        if self.parent_view.message is not None:
+            try:
+                await self.parent_view.message.edit(embed=self.parent_view.build_embed(), view=self.parent_view)
+            except Exception:
+                pass
+        await interaction.response.send_message(
+            f"✅ 已微調並核准提案 `#{self.submission['id']}`，寫入並熱重載生效：{ids_text}",
+            ephemeral=True,
+        )
+
+
+class WikiRejectReasonModal(discord.ui.Modal):
+    """管理員退回待審提案並填寫退回原因的確認表單。"""
+
+    def __init__(self, submission: dict, parent_view: "WikiPendingReviewView"):
+        super().__init__(title=f"❌ 退回提案 #{submission['id']}"[:45])
+        self.submission = submission
+        self.parent_view = parent_view
+        self.reason_input = discord.ui.TextInput(
+            label="退回原因／審核備註（選填）",
+            style=discord.TextStyle.short,
+            placeholder="例：重複條目、資訊與現行版本不符、待補來源...",
+            max_length=300,
+            required=False,
+        )
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        note = str(self.reason_input.value or "").strip()
+        reviewer_name = getattr(interaction.user, "display_name", str(interaction.user))
+        reviewer_id = getattr(interaction.user, "id", 0) or 0
+        updated = await asyncio.to_thread(
+            game_wiki_engine.update_wiki_pending_status,
+            int(self.submission["id"]),
+            "rejected",
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+            review_note=note,
+        )
+        if updated is None:
+            await interaction.response.send_message("⚠️ 找不到此提案，可能已被其他人處理。", ephemeral=True)
+            return
+
+        await self.parent_view.reload_from_db()
+        if self.parent_view.message is not None:
+            try:
+                await self.parent_view.message.edit(embed=self.parent_view.build_embed(), view=self.parent_view)
+            except Exception:
+                pass
+        note_suffix = f"（備註：{note}）" if note else ""
+        await interaction.response.send_message(
+            f"❌ 已退回提案 `#{self.submission['id']}`{note_suffix}",
+            ephemeral=True,
+        )
+
+
+class WikiPendingReviewView(discord.ui.View):
+    """管理員／擁有者專用的 `!wiki pending` 互動審核面板（含 Git Diff 預覽與一鍵套用）。"""
+
+    def __init__(
+        self,
+        *,
+        submissions: list[dict],
+        is_reviewer_fn: Callable[[discord.Interaction], Any],
+        initial_sub_id: Optional[int] = None,
+        status_filter: str = "pending",
+        timeout: float = 300.0,
+    ):
+        super().__init__(timeout=timeout)
+        self.submissions = list(submissions[:25])
+        self.is_reviewer_fn = is_reviewer_fn
+        self.status_filter = status_filter
+        self.idx = 0
+        if initial_sub_id is not None:
+            for i, s in enumerate(self.submissions):
+                if int(s.get("id", 0)) == int(initial_sub_id):
+                    self.idx = i
+                    break
+        self.message: Optional[discord.Message] = None
+        self._rebuild_items()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        allowed_res = self.is_reviewer_fn(interaction)
+        allowed = bool(await allowed_res) if inspect.isawaitable(allowed_res) else bool(allowed_res)
+        if not allowed:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "🔒 僅限伺服器管理員或 Bot 擁有者可操作《殭屍學園》知識庫審核面板。",
+                    ephemeral=True,
+                )
+            return False
+        return True
+
+    async def reload_from_db(self) -> None:
+        fresh = await asyncio.to_thread(
+            game_wiki_engine.list_wiki_pending_submissions,
+            self.status_filter,
+            25,
+        )
+        self.submissions = list(fresh[:25])
+        if self.idx >= len(self.submissions):
+            self.idx = max(0, len(self.submissions) - 1)
+        self._rebuild_items()
+
+    def build_embed(self) -> discord.Embed:
+        if not self.submissions:
+            return discord.Embed(
+                title="📋 《殭屍學園》Wiki 待審核提案面板",
+                description=(
+                    "📭 目前沒有待審核的知識庫提案！\n\n"
+                    "💡 群友透過 `!wiki add`、`!wiki import`、`!wiki replace` 或圖卡上的 "
+                    "**`📝 建議修改 / 勘誤`**、**`➕ 投稿新詞條`** 送出的提案會集中在這裡等待審核。"
+                ),
+                color=0x2ECC71,
+            )
+
+        sub = self.submissions[self.idx]
+        act = sub.get("action_type", "add")
+        act_label = game_wiki_engine.WIKI_PENDING_ACTION_LABELS.get(act, act)
+        submitter_name = sub.get("submitter_name") or "未知成員"
+        submitter_id = sub.get("submitter_id") or 0
+
+        meta_lines = [
+            f"• **提案編號**：`#{sub['id']}` ｜ **類型**：{act_label} ｜ **投稿者**：{submitter_name} (`{submitter_id}`)",
+            f"• **投稿時間**：{sub.get('created_at', '')}",
+        ]
+        if sub.get("target_entry_id"):
+            src_file = sub.get("target_source_file") or "（未知來源檔）"
+            target_name = sub.get("target_entry_name") or sub["target_entry_id"]
+            meta_lines.append(
+                f"• **目標條目**：`{sub['target_entry_id']}` 【{target_name}】（來源：`data/game_wiki/{src_file}`）"
+            )
+        else:
+            meta_lines.append("• **寫入目標**：`data/game_wiki/community_contributions.md`")
+        if sub.get("proposed_title"):
+            meta_lines.append(f"• **提案標題**：【{sub['proposed_title']}】")
+        if sub.get("proposed_keywords"):
+            meta_lines.append(f"• **索引關鍵字**：`{sub['proposed_keywords'][:150]}`")
+        if sub.get("reason_or_source"):
+            meta_lines.append(f"• **理由／來源**：{sub['reason_or_source']}")
+        if sub.get("message_jump_url"):
+            meta_lines.append(f"• **原訊息**：[跳轉原討論串／訊息]({sub['message_jump_url']})")
+
+        added = sub.get("added_lines", 0)
+        removed = sub.get("removed_lines", 0)
+        header = "\n".join(meta_lines)
+        budget = max(400, 3600 - len(header) - 45)
+        diff_block = _format_diff_preview_block(sub.get("diff_text", ""), max_chars=budget)
+
+        embed = discord.Embed(
+            title=f"📋 Wiki 待審提案 #{sub['id']}｜{sub.get('target_entry_name') or sub.get('proposed_title') or act_label}"[:250],
+            description=truncate_embed_text(
+                f"{header}\n\n📊 **Git Diff 預覽 (`+{added} / -{removed}`)**：\n{diff_block}",
+                max_len=3800,
+            ),
+            color=0xF39C12,
+        )
+        embed.set_footer(
+            text=(
+                f"第 {self.idx + 1} / {len(self.submissions)} 筆待審 ｜ "
+                "亦可離線匯出：python scripts/export_wiki_pending.py"
+            )[:2000]
+        )
+        return embed
+
+    def _rebuild_items(self) -> None:
+        self.clear_items()
+        has_subs = bool(self.submissions)
+        if has_subs:
+            options: list[discord.SelectOption] = []
+            for i, s in enumerate(self.submissions[:25]):
+                act = s.get("action_type", "add")
+                act_short = {"add": "新增", "import": "匯入", "replace": "勘誤"}.get(act, act)
+                subject = s.get("target_entry_name") or s.get("proposed_title") or f"提案 #{s['id']}"
+                label = f"#{s['id']} [{act_short}] {subject}"
+                if len(label) > 95:
+                    label = label[:92] + "..."
+                submitter = s.get("submitter_name") or "成員"
+                added = s.get("added_lines", 0)
+                removed = s.get("removed_lines", 0)
+                desc = f"{submitter}｜+{added}/-{removed} 行"
+                if s.get("target_entry_id"):
+                    desc += f"｜{s['target_entry_id']}"
+                if len(desc) > 95:
+                    desc = desc[:92] + "..."
+                options.append(
+                    discord.SelectOption(
+                        label=label,
+                        description=desc,
+                        value=str(i),
+                        default=(i == self.idx),
+                    )
+                )
+            select = discord.ui.Select(
+                placeholder="選擇要審核的待審提案...",
+                min_values=1,
+                max_values=1,
+                options=options,
+                row=0,
+            )
+            select.callback = self._on_select_sub
+            self.add_item(select)
+
+        approve_btn = discord.ui.Button(
+            label="✅ 核准生效",
+            style=discord.ButtonStyle.success,
+            disabled=not has_subs,
+            row=1,
+        )
+        approve_btn.callback = self._on_approve
+        self.add_item(approve_btn)
+
+        edit_approve_btn = discord.ui.Button(
+            label="✏️ 微調後核准",
+            style=discord.ButtonStyle.primary,
+            disabled=not has_subs,
+            row=1,
+        )
+        edit_approve_btn.callback = self._on_edit_approve
+        self.add_item(edit_approve_btn)
+
+        reject_btn = discord.ui.Button(
+            label="❌ 退回",
+            style=discord.ButtonStyle.danger,
+            disabled=not has_subs,
+            row=1,
+        )
+        reject_btn.callback = self._on_reject
+        self.add_item(reject_btn)
+
+        diff_btn = discord.ui.Button(
+            label="📄 下載 .diff",
+            style=discord.ButtonStyle.secondary,
+            disabled=not has_subs,
+            row=1,
+        )
+        diff_btn.callback = self._on_download_diff
+        self.add_item(diff_btn)
+
+        refresh_btn = discord.ui.Button(
+            label="🔄 重新整理",
+            style=discord.ButtonStyle.secondary,
+            row=1,
+        )
+        refresh_btn.callback = self._on_refresh
+        self.add_item(refresh_btn)
+
+    async def _on_select_sub(self, interaction: discord.Interaction) -> None:
+        self.idx = max(0, min(int(interaction.data["values"][0]), max(0, len(self.submissions) - 1)))
+        self._rebuild_items()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _on_approve(self, interaction: discord.Interaction) -> None:
+        if not self.submissions:
+            await interaction.response.send_message("📭 目前沒有待審核的提案。", ephemeral=True)
+            return
+        sub = self.submissions[self.idx]
+        reviewer_name = getattr(interaction.user, "display_name", str(interaction.user))
+        reviewer_id = getattr(interaction.user, "id", 0) or 0
+        res = await asyncio.to_thread(
+            game_wiki_engine.approve_wiki_pending_submission,
+            int(sub["id"]),
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+        )
+        if not res.get("success"):
+            await interaction.response.send_message(f"⚠️ {res.get('error', '核准失敗。')}", ephemeral=True)
+            return
+
+        applied = res.get("applied_entries") or []
+        ids_text = "、".join(f"`{e['id']}`" for e in applied[:6]) or "`(已寫入)`"
+        await self.reload_from_db()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        await interaction.followup.send(
+            f"✅ 已核准提案 `#{sub['id']}` 並寫入熱重載生效：{ids_text}",
+            ephemeral=True,
+        )
+
+    async def _on_edit_approve(self, interaction: discord.Interaction) -> None:
+        if not self.submissions:
+            await interaction.response.send_message("📭 目前沒有待審核的提案。", ephemeral=True)
+            return
+        sub = self.submissions[self.idx]
+        await interaction.response.send_modal(WikiApproveEditModal(sub, self))
+
+    async def _on_reject(self, interaction: discord.Interaction) -> None:
+        if not self.submissions:
+            await interaction.response.send_message("📭 目前沒有待審核的提案。", ephemeral=True)
+            return
+        sub = self.submissions[self.idx]
+        await interaction.response.send_modal(WikiRejectReasonModal(sub, self))
+
+    async def _on_download_diff(self, interaction: discord.Interaction) -> None:
+        if not self.submissions:
+            await interaction.response.send_message("📭 目前沒有可下載的提案。", ephemeral=True)
+            return
+        sub = self.submissions[self.idx]
+        md_report = game_wiki_engine.format_wiki_pending_markdown(
+            [sub],
+            title=f"《殭屍學園》Wiki 待審提案 #{sub['id']}",
+        )
+        buf = io.BytesIO(md_report.encode("utf-8"))
+        file_obj = discord.File(buf, filename=f"wiki_pending_{sub['id']}.diff")
+        await interaction.response.send_message(
+            content=f"📄 提案 `#{sub['id']}` 的完整 Diff 與原文報告：",
+            file=file_obj,
+            ephemeral=True,
+        )
+
+    async def _on_refresh(self, interaction: discord.Interaction) -> None:
+        await self.reload_from_db()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_timeout(self) -> None:
         await _disable_view_on_timeout(self)

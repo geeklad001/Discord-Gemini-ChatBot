@@ -302,7 +302,7 @@ class TestTtsEngineAndCog(unittest.IsolatedAsyncioTestCase):
         ):
             bf, extf, fbf = await synth.synthesize("本地聲音", "f5:preset_warm", user_id=777, rate_pct=10, pitch_hz=-12)
             self.assertEqual((bf, extf, fbf), (b"F5_WAV", "wav", False))
-            mock_f5.assert_awaited_once_with("本地聲音", "preset_warm", user_id=777, rate_pct=10, pitch_hz=-12)
+            mock_f5.assert_awaited_once_with("本地聲音。", "preset_warm", user_id=777, rate_pct=10, pitch_hz=-12)
             mock_edge.assert_not_awaited()
 
         # Verify apply_wav_pitch_shift shifts pitch on real WAV bytes while preserving sample rate & duration
@@ -2173,6 +2173,253 @@ finally:
             self.assertTrue(any("恢復朗讀我的文字" in lbl for lbl in btn_labels_after))
         finally:
             await cog.synthesizer.close()
+
+    def test_f5_chinese_numeral_normalization_and_punctuation(self):
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(0), "零")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(-5), "負五")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(10), "十")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(15), "十五")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(20), "二十")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(105), "一百零五")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(110), "一百一十")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(1000), "一千")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(1005), "一千零五")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(10000), "一萬")
+        self.assertEqual(tts_engine.int_to_chinese_cardinal(10005), "一萬零五")
+
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("我3點起床"), "我三點起床")
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("打4場"), "打四場")
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("2個人8:30集合"), "兩個人八點半集合")
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("2:00和8:05"), "兩點整和八點零五分")
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("2026年50%"), "二零二六年百分之五十")
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("3.14與-0.5"), "三點一四與負零點五")
+        self.assertEqual(
+            tts_engine.normalize_chinese_numbers_for_f5("住在101號302室電話0912345678"),
+            "住在一零一號三零二室電話零九一二三四五六七八",
+        )
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5("我３點打２場"), "我三點打兩場")
+
+        preserved = "推薦EP2與S1和F5的v2.3以及3D MP3 1in8B"
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5(preserved), preserved)
+
+        latin_msg = "Today we have 2 meetings at 8:30 and 50% progress."
+        self.assertEqual(tts_engine.normalize_chinese_numbers_for_f5(latin_msg), latin_msg)
+
+        self.assertEqual(tts_engine.prepare_text_for_f5("那我起床"), "那我起床。")
+        self.assertEqual(tts_engine.prepare_text_for_f5("我3點起床， "), "我三點起床。")
+        self.assertEqual(tts_engine.prepare_text_for_f5("你好！"), "你好！")
+        self.assertEqual(tts_engine.prepare_text_for_f5("Hello world"), "Hello world.")
+
+    async def test_japanese_standard_voice_enforcement_and_cache_isolation(self):
+        synth = tts_engine.HybridTtsSynthesizer(
+            tts_api_url="http://127.0.0.1:9880",
+            default_voice="edge:zh-TW-HsiaoChenNeural",
+            jp_voice="edge:ja-JP-NanamiNeural",
+        )
+        with (
+            patch.object(synth, "synthesize_f5", new=AsyncMock(return_value=(b"F5_WAV", "wav"))) as mock_f5,
+            patch.object(synth, "synthesize_edge", new=AsyncMock(return_value=(b"JP_MP3", "mp3"))) as mock_edge,
+        ):
+            # 1. F5 + Kana bypasses F5 and routes to Edge ja-JP-*
+            audio_kana, ext_kana, fb_kana = await synth.synthesize("おはよう", "f5:preset_warm", user_id=101)
+            self.assertEqual((audio_kana, ext_kana, fb_kana), (b"JP_MP3", "mp3", True))
+            mock_f5.assert_not_awaited()
+            self.assertEqual(mock_edge.call_args.args[1], "ja-JP-NanamiNeural")
+
+            # 2. F5 + pure Kanji + force_japanese=True bypasses F5, uses ja-JP-*, and does NOT collide with force_japanese=False
+            mock_edge.reset_mock()
+            audio_kanji_jp, ext_kjp, fb_kjp = await synth.synthesize(
+                "大丈夫", "f5:preset_warm", user_id=101, force_japanese=True
+            )
+            self.assertEqual((audio_kanji_jp, ext_kjp, fb_kjp), (b"JP_MP3", "mp3", False))
+            mock_f5.assert_not_awaited()
+            self.assertEqual(mock_edge.call_args.args[1], "ja-JP-NanamiNeural")
+
+            audio_kanji_zh, ext_kzh, fb_kzh = await synth.synthesize(
+                "大丈夫", "f5:preset_warm", user_id=101, force_japanese=False
+            )
+            self.assertEqual((audio_kanji_zh, ext_kzh, fb_kzh), (b"F5_WAV", "wav", False))
+            mock_f5.assert_awaited_once_with("大丈夫。", "preset_warm", user_id=101, rate_pct=0, pitch_hz=0)
+
+        # 3. handle_proxy_message in JP channel sets force_japanese=True & fallback_voice=tts_jp_voice
+        vc_ch = SimpleNamespace(id=3001, name="語音房")
+        jp_ch = SimpleNamespace(id=1001, name="日文共學", parent_id=None)
+        vc = MagicMock()
+        vc.channel = vc_ch
+        vc.is_connected.return_value = True
+        guild = MagicMock()
+        guild.id = 500
+        guild.voice_client = vc
+        bot = MagicMock()
+        bot.get_guild.return_value = guild
+        settings = _make_settings(
+            target_channel_id=1001,
+            tts_channel_id=1002,
+            general_channel_id=1003,
+            enable_japanese_mode=True,
+            tts_jp_voice="edge:ja-JP-NanamiNeural",
+        )
+        cog = TtsCog(bot, settings, MagicMock())
+        tts_engine.set_user_voice_pref(111, voice_id="f5:u_111_s1")
+        fake_pipeline = MagicMock()
+        fake_pipeline.enqueue.return_value = True
+        cog._get_or_create_pipeline = MagicMock(return_value=fake_pipeline)
+        msg_jp = SimpleNamespace(
+            author=SimpleNamespace(id=111, bot=False, display_name="User111", voice=None),
+            guild=guild,
+            channel=jp_ch,
+            clean_content="大丈夫",
+        )
+        self.assertTrue(await cog.handle_proxy_message(msg_jp))
+        jp_job = fake_pipeline.enqueue.call_args.args[0]
+        self.assertTrue(jp_job.force_japanese)
+        self.assertEqual(jp_job.fallback_voice, "edge:ja-JP-NanamiNeural")
+
+        # 4. Mixed Kana + Chinese chunks on F5 in general channel do NOT downgrade F5 after the Kana chunk
+        seen_pipeline_calls: list[tuple[str, str, bool]] = []
+        valid_wav = _make_wav_bytes(1.0, samplerate=24000)
+
+        async def fake_pipe_synth(chunk, voice_id, **kwargs):
+            seen_pipeline_calls.append((voice_id, chunk, bool(kwargs.get("force_japanese"))))
+            if voice_id.startswith("f5:") and tts_engine.contains_japanese_kana(chunk):
+                return b"JP_MP3", "mp3", True
+            return valid_wav, "wav", False
+
+        real_synth = MagicMock()
+        real_synth.default_voice = "edge:zh-TW-HsiaoChenNeural"
+        real_synth.synthesize = AsyncMock(side_effect=fake_pipe_synth)
+        pipeline = GuildVoicePipeline(bot, 500, real_synth, 1.0, MagicMock())
+        vc_dummy = MagicMock()
+        vc_dummy.is_connected.return_value = True
+        vc_dummy.is_playing.return_value = False
+        vc_dummy.play.side_effect = lambda src, after=None: after(None) if after else None
+        pipeline._get_connected_vc = MagicMock(return_value=vc_dummy)
+        with patch("cogs.tts_cog.discord.FFmpegPCMAudio", return_value=MagicMock()):
+            pipeline.enqueue(
+                TtsJob(
+                    text="おはよう。今天天氣真不錯，我們等一下一起去吃拉麵吧！",
+                    voice_id="f5:u_111_s1",
+                    user_id=111,
+                    force_japanese=False,
+                )
+            )
+            await asyncio.wait_for(pipeline.text_queue.join(), timeout=5.0)
+        await pipeline.stop()
+        self.assertEqual(
+            [(vid, txt) for vid, txt, _ in seen_pipeline_calls],
+            [
+                ("f5:u_111_s1", "おはよう。"),
+                ("f5:u_111_s1", "今天天氣真不錯，我們等一下一起去吃拉麵吧！"),
+            ],
+        )
+
+        # 5. !voice bot jp enforces ja-* only and BotVoiceSelectView(mode="jp") hides non-JP & F5 options
+        cog.synthesizer.fetch_f5_voices = AsyncMock(
+            return_value=[
+                {"id": "f5:pub_narrator", "raw_id": "pub_narrator", "name": "公開旁白", "description": "", "public": True}
+            ]
+        )
+        ctx = _make_ctx(user_id=111, guild_id=500, channel_id=1001)
+        ctx.guild = guild
+        await cog.botvoice_command.callback(cog, ctx, arg="jp 女聲")
+        self.assertIn("僅支援標準日語聲線", ctx.send.call_args.args[0])
+        ctx.send.reset_mock()
+        await cog.botvoice_command.callback(cog, ctx, arg="jp f5:pub_narrator")
+        self.assertIn("僅支援標準日語聲線", ctx.send.call_args.args[0])
+
+        await cog.botvoice_command.callback(cog, ctx, arg="jp Keita")
+        self.assertEqual(tts_engine.get_guild_tts_settings(500)["ai_jp_voice_id"], "edge:ja-JP-KeitaNeural")
+        await cog.botvoice_command.callback(cog, ctx, arg="jp Nanami")
+        self.assertEqual(tts_engine.get_guild_tts_settings(500)["ai_jp_voice_id"], "edge:ja-JP-NanamiNeural")
+        await cog.botvoice_command.callback(cog, ctx, arg="jp Keita")
+        await cog.botvoice_command.callback(cog, ctx, arg="jp clear")
+        self.assertFalse(tts_engine.get_guild_tts_settings(500)["ai_jp_voice_is_custom"])
+
+        jp_view = BotVoiceSelectView(
+            cog,
+            111,
+            500,
+            tts_engine.get_guild_tts_settings(500),
+            [{"id": "f5:pub_narrator", "raw_id": "pub_narrator", "name": "公開旁白", "description": "", "public": True}],
+            mode="jp",
+        )
+        select_children = [c for c in jp_view.children if isinstance(c, discord.ui.Select)]
+        self.assertEqual(len(select_children), 1)
+        self.assertTrue(all(opt.value.startswith("edge:ja-") for opt in select_children[0].options))
+        self.assertIn("標準日語聲線", jp_view.build_embed().footer.text)
+
+    def test_f5_server_short_utterance_and_standalone_helpers(self):
+        tts_server_py = ROOT / "services" / "tts_server.py"
+        tts_venv_py = ROOT / ".venv_tts" / "Scripts" / "python.exe"
+        self.assertTrue(tts_server_py.is_file(), "services/tts_server.py must exist")
+        if not tts_venv_py.is_file():
+            self.skipTest(".venv_tts environment not present")
+
+        # Verify services/tts_server.py remains 100% standalone (no discord/core/engines imports)
+        srv_ast = ast.parse(tts_server_py.read_text(encoding="utf-8"))
+        for node in ast.walk(srv_ast):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn(alias.name.split(".")[0], ("discord", "core", "engines"))
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotIn(node.module.split(".")[0], ("discord", "core", "engines"))
+
+        with tempfile.TemporaryDirectory() as srv_dir:
+            srv_path = Path(srv_dir)
+            ref_wav = srv_path / "ref.wav"
+            ref_wav.write_bytes(_make_wav_bytes(6.0, samplerate=24000))
+
+            script = f"""
+import io, sys, wave
+from pathlib import Path
+from unittest.mock import MagicMock
+import numpy as np
+import soundfile as sf
+sys.path.insert(0, r"{str(ROOT)}")
+from services import tts_server
+
+assert tts_server._ensure_f5_sentence_punctuation("那我起床") == "那我起床。"
+assert tts_server._normalize_f5_chinese_numbers("2個人8:30集合EP2") == "兩個人八點半集合EP2"
+
+ref_path = Path(r"{str(ref_wav)}")
+fix_dur, steps = tts_server._compute_short_utterance_inference_params(
+    ref_path, "你好這是測試參考音訊。", "那我起床。", 1.0, 16
+)
+assert steps >= 32, f"Expected steps >= 32, got {{steps}}"
+assert fix_dur is not None and fix_dur >= 6.0 + 1.5, f"Expected fix_dur >= 7.5, got {{fix_dur}}"
+
+# Trim excess trailing silence while keeping >= 0.45s
+sr = 24000
+active = np.full(int(0.8 * sr), 0.2, dtype=np.float32)
+tail_sil = np.zeros(int(2.0 * sr), dtype=np.float32)
+trimmed = tts_server._trim_excess_trailing_silence(np.concatenate([active, tail_sil]), sr)
+assert int(0.95 * sr) <= len(trimmed) <= int(1.10 * sr), len(trimmed)
+assert len(tts_server._trim_excess_trailing_silence(np.zeros(int(0.3 * sr), dtype=np.float32), sr)) == int(0.3 * sr)
+
+# Wire-up check on F5ModelManager.infer_wav_bytes
+mgr = tts_server.F5ModelManager(default_nfe_step=16)
+fake_engine = MagicMock()
+fake_engine.infer.return_value = (np.concatenate([active, tail_sil]), sr, None)
+mgr._engine = fake_engine
+wav_bytes = mgr.infer_wav_bytes(ref_path, "你好這是測試參考音訊", "我3點起床")
+kw = fake_engine.infer.call_args.kwargs
+assert kw["ref_text"] == "你好這是測試參考音訊。"
+assert kw["gen_text"] == "我三點起床。"
+assert kw["nfe_step"] >= 32
+assert kw["fix_duration"] >= 6.0 + 1.5
+info = sf.info(io.BytesIO(wav_bytes))
+assert 0.9 < info.duration < 1.2, info.duration
+print("SHORT_UTTERANCE_HELPERS_OK")
+"""
+            res = subprocess.run(
+                [str(tts_venv_py), "-c", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, msg=f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}")
+            self.assertIn("SHORT_UTTERANCE_HELPERS_OK", res.stdout)
 
 
 if __name__ == "__main__":

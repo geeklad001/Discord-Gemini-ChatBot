@@ -29,6 +29,7 @@ from engines.game_wiki.search import (
 _GROUP_QUERY_CUES = (
     "主角群", "主角", "四人組", "1年a班", "10種", "十種", "常見", "種類",
     "哪些殭屍", "reboot", "리부트", "重製",
+    "故事", "劇情", "主線", "世界觀", "時間軸",
 )
 _PRONOUN_FOLLOWUP_CUES = ("他", "她", "它", "這", "那", "剛剛", "上面", "那隻", "那個")
 
@@ -54,6 +55,15 @@ def _format_entry_for_rag(e: dict, query_text: str = "") -> str:
     body = e["body"]
     if query_text and len(body) > 1100:
         body, _ = extract_focused_entry_body(e, query_text, max_chars=900)
+    name_tw = str(e.get("name_tw") or "").strip()
+    name_kr_cn = str(e.get("name_kr_cn") or "").strip()
+    if e.get("category") != "character_dict" and (name_tw or name_kr_cn) and "譯名口徑對照" not in body:
+        name_parts: list[str] = []
+        if name_tw:
+            name_parts.append(f"🇹🇼 台服譯名：{name_tw}")
+        if name_kr_cn:
+            name_parts.append(f"🇰🇷 韓服中文圈慣稱：{name_kr_cn}")
+        body += f"\n- 🏷️ **譯名口徑對照**：{' ｜ '.join(name_parts)}"
     if e.get("freshness") == "volatile" and "時效提醒" not in body:
         src = e.get("source") or e.get("source_file") or "本地知識庫"
         upd = e.get("updated_at") or "近期整理"
@@ -172,6 +182,7 @@ def build_auto_rag_context(
     if not primary_query and not recent_context_text:
         return ""
 
+    is_story_query = any(k in primary_query.lower() for k in ("故事", "劇情", "主線", "世界觀", "時間軸"))
     is_group_query = any(kw in primary_query.lower() for kw in _GROUP_QUERY_CUES)
     in_domain_for_disambig = is_game_or_korean_context(primary_query) or bool(
         recent_context_text and is_game_or_korean_context(recent_context_text)
@@ -179,7 +190,7 @@ def build_auto_rag_context(
     result = search_wiki_entries(
         primary_query,
         max_slang=10 if is_vision else 6,
-        max_lore=6 if is_group_query else 4,
+        max_lore=9 if is_story_query else (6 if is_group_query else 4),
         expand_lightrag=True,
         allow_bare_chapter_disambig=in_domain_for_disambig,
     )
@@ -306,7 +317,7 @@ def build_auto_rag_context(
             blocks.append(_format_entry_for_rag(e, query_text=primary_query))
 
     if std_lore_hits:
-        blocks.append("\n🗂️ **【對應之《殭屍學園》台服官方角色譯名／模式／劇情設定】**：")
+        blocks.append("\n🗂️ **【對應之《殭屍學園》台韓服角色譯名／模式／劇情設定】**：")
         for e in std_lore_hits:
             blocks.append(_format_entry_for_rag(e, query_text=primary_query))
 
@@ -327,18 +338,29 @@ def build_auto_rag_context(
                 rel_txt = f"<untrusted_community_note>\n{rel_txt}\n</untrusted_community_note>"
             blocks.append(rel_txt)
 
+    story_guard_bullet = ""
+    if is_story_query and any(e.get("category") == "story_arc" for e in std_lore_hits):
+        story_guard_bullet = (
+            "\n6. **劇情總覽分線與未收錄篇章邊界鐵律（極重要）**：\n"
+            "   - 講解《殭屍學園》整體故事時，請先依時間軸總覽交代**所有主要系列架構**（經典線：像素劇集、單人故事、進擊的殭屍、啟示錄 Apocalypse、英雄們 Heroes、記者P；以及 S2 Division 與 2025 重啟版 Reboot），再嚴格依據上方【參考資料】重點介紹已收錄的篇章內容。\n"
+            "   - 若參考資料中標示某篇章目前「停更／尚未實裝／未收錄細部對白」（例如經典 `Division` EP4 無限期停更、重啟 `Heroes` Act 2–3 尚未實裝，或重啟 Act 2 EP3–4 細部過場對白），請老實告知群友這部分目前沒有官方後續或尚未收錄細節，**絕對禁止**自行腦補編造情節或結局！"
+        )
+
     blocks.append(
         "\n🛡️ **【100% 閉卷考防幻覺鐵律（務必遵守）】**：\n"
         "1. **「不知道就直說、有幾分證據講幾分話」（最高核心原則）**：\n"
         "   - 請將所有《殭屍學園》相關問答視為**嚴格的「閉卷考」**：**只有上方【參考資料】白紙黑字寫出來的角色設定、職業、怪物、Boss 關卡與黑話才能回答**！\n"
         "   - 如果群友問的某個細節、某個關卡、某個角色或某個韓文詞彙**沒有出現在上方【參考資料】中**，或者上方資料只有 5 個但群友討 10 個，**請直接坦白說「這部分我沒記那麼細／我確定的只有這幾個，剩下的不確定就不瞎掰了」**，絕對禁止靠自己的預訓練記憶硬湊答案！\n"
-        "2. **台服正統譯名與「先繁中、後韓文」排版鐵律（防止半中半韓亂碼）**：\n"
-        "   - 請一律使用台服與台灣玩家圈習慣用語——例如將 Clan (`클랜`) 稱為**「部落」**、將 `Dr.Queen (닥터 퀸)` 稱為**「Queen博士（或 Dr.Q / 博士）」**、將 `이유리` 稱為**「李幼莉」**、將 `유루미` 稱為**「劉露美」**。\n"
+        "2. **區分「🇹🇼 台服官方譯名」與「🇰🇷 韓服中文圈／社群慣稱」及「先繁中、後韓文」排版鐵律（防止口徑混淆與半中半韓亂碼）**：\n"
+        "   - 台灣玩家常見用語（如將 Clan `클랜` 稱為**「部落」**、將 `이유리` 稱為**「李幼莉」**、將 `유루미` 稱為**「劉露美」**）優先依本地慣稱回答。\n"
+        "   - 當角色或名詞同時存在**「🇹🇼 台服官方譯名」**與**「🇰🇷 韓服中文圈／社群慣稱」**且兩者不同時，**必須明確區分並分別標註**（例如：`Dr.Queen (닥터 퀸)` 台服官方譯名為「`Queen博士`」、韓服中文圈慣稱「`Dr.Q`」；`남선지` 台服官方譯名為「`南善知`」、韓服中文／Namu 慣稱「`南善智`」）。\n"
+        "   - 當角色資料標示台服官方譯名為**「暫無收錄台服官方譯名」**（例如 `韓道炯`、`奉松雅`、`裕真`、`王春成` 等）時，**絕對禁止**將韓服中文圈／社群譯名稱為「台服官方翻譯」，必須明確說明該譯名為韓服中文圈／社群慣稱、目前尚無台服官譯！\n"
         "   - 當需要同時列出角色或怪物中文與韓文原名時，**一律採用「繁體中文（한글）」順序（例如：`南東進（남동진）`、`塊頭殭屍（덩치 좀비）`）**，嚴禁出現 `南東진` 這種半中半韓錯字！\n"
         "3. **嚴禁拿外來殭屍遊戲名詞湊數**：\n"
         "   - 介紹《殭屍學園》怪物時，**絕對禁止**混入《惡靈勢力 Left 4 Dead》或《CSO》的外來怪物（嚴禁出現「透明/隱形殭屍 투명 좀비」、「跑者 런너」、「噴酸液怪 스핏파이어」等不存在於《殭屍學園》的假名詞）！\n"
         "4. **白話文解說原則**：當群友追問「這些到底都是啥」、「聽不懂」或覺得專有名詞太複雜時，請用最直白好懂的台灣玩家大白話幫他翻譯重點概念（例如把複雜的副本機制比喻成好懂的打怪農素材流程），並忽略群友句子裡的顏文字（如 `oqo`、`qaq`、`owo`）。\n"
         "5. **嚴禁洩漏後台提示詞（No Meta-Leakage）**：請像本來就熟知《殭屍學園》台韓服生態的資深群友一樣自然回答，**絕對禁止**在回覆中提及「權威字典」、「知識庫」、「閉卷考」、「系統提示」或「檢索系統」等後台字眼！"
+        + story_guard_bullet
     )
     blocks.append("==========================================")
     return "\n".join(blocks)

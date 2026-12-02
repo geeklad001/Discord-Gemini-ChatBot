@@ -112,6 +112,7 @@ class TtsJob:
     fallback_voice: Optional[str] = None
     local_file_path: Optional[Path] = None
     label: str = "TTS"
+    force_japanese: bool = False
 
 
 def _write_bytes_sync(path: Path, data: bytes) -> None:
@@ -198,7 +199,7 @@ class GuildVoicePipeline:
                     continue
 
                 text_to_speak = job.text
-                is_f5 = job.voice_id.startswith("f5:")
+                is_f5 = job.voice_id.startswith("f5:") and not job.force_japanese
                 if is_f5:
                     text_to_speak = tts_engine.truncate_for_tts(text_to_speak, self.f5_max_chars)
 
@@ -227,9 +228,14 @@ class GuildVoicePipeline:
                             rate_pct=job.rate_pct,
                             pitch_hz=job.pitch_hz,
                             fallback_voice=job.fallback_voice,
+                            force_japanese=job.force_japanese,
                         )
                         if used_fb:
-                            if active_voice_id.startswith("f5:"):
+                            if (
+                                active_voice_id.startswith("f5:")
+                                and not job.force_japanese
+                                and not tts_engine.contains_japanese_kana(chunk)
+                            ):
                                 active_voice_id = job.fallback_voice or self.synthesizer.default_voice
                             self.logger.info(f"🔄 [{job.label}] 主聲線暫時異常，已自動改用備援聲線播放")
                     except Exception as exc:

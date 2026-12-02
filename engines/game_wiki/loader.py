@@ -35,10 +35,95 @@ _WIKI_CACHE: dict = {
 _CACHE_PATHS: tuple[str, str] = ("", "")
 
 _CSV_URL_PAREN_RE = re.compile(r"\(https?://[^\)]+\)")
+_CSV_TW_TAG_RE = re.compile(r"\(\s*台服\s*\)")
+_CSV_NON_TW_TAG_RE = re.compile(r"\(\s*(?:韓服中文|namu|韓語|韓文)\s*\)|https?://", re.IGNORECASE)
+_CSV_PROVENANCE_TAG_RE = re.compile(r"\(\s*(?:台服|韓服中文|namu|韓語|韓文)\s*\)", re.IGNORECASE)
+_CSV_KEYWORD_STOPWORDS = frozenset({
+    "台服", "韓服中文", "韓語", "韓文", "namu",
+    "待考", "無翻譯", "全名待考", "本名待考", "自用",
+})
 _CSV_PART_SPLIT_RE = re.compile(r"[/（）()、,，]")
 _BODY_TERM_SPLIT_RE = re.compile(r"[/（）()、,，&]")
 _YAML_COMMENT_SPLIT_RE = re.compile(r"\s+#")
 _RESOURCE_LINK_URL_RE = re.compile(r"(https?://\S+)$")
+
+
+def _clean_csv_translation_segment(seg: str) -> str:
+    """清理單一 CSV 譯名片段的來源註記與網址括號，並過濾待考／無翻譯佔位字。"""
+    raw = seg.strip()
+    if not raw or "<待考" in raw or "無翻譯" in raw:
+        return ""
+    cleaned = _CSV_URL_PAREN_RE.sub("", raw)
+    cleaned = _CSV_PROVENANCE_TAG_RE.sub("", cleaned)
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    if not cleaned or "<待考" in cleaned or "無翻譯" in cleaned:
+        return ""
+    return cleaned
+
+
+def _dedup_preserve_order(items: list[str]) -> list[str]:
+    """保留原始順序並進行不分大小寫去重。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def _split_csv_translation_sources(
+    zh_raw: str,
+    row: Optional[dict] = None,
+) -> tuple[list[str], list[str], str]:
+    """
+    將 CSV 譯名拆分為 `(台服官方譯名清單, 韓服中文圈／社群譯名清單, 主要顯示譯名)`。
+    支援顯式欄位 `台服官方譯名` / `韓服中文圈慣用譯名` 及既有 `中文翻譯` 欄位格式。
+    """
+    tw_official_names: list[str] = []
+    kr_cn_community_names: list[str] = []
+
+    if row:
+        explicit_tw_raw = (row.get("台服官方譯名") or "").strip()
+        if explicit_tw_raw:
+            for seg in _CSV_URL_PAREN_RE.sub("", explicit_tw_raw).split("/"):
+                cleaned = _clean_csv_translation_segment(seg)
+                if cleaned:
+                    tw_official_names.append(cleaned)
+
+        explicit_kr_cn_raw = (row.get("韓服中文圈慣用譯名") or "").strip()
+        if explicit_kr_cn_raw:
+            for seg in _CSV_URL_PAREN_RE.sub("", explicit_kr_cn_raw).split("/"):
+                cleaned = _clean_csv_translation_segment(seg)
+                if cleaned:
+                    kr_cn_community_names.append(cleaned)
+
+    raw_text = (zh_raw or "").strip()
+    if raw_text:
+        all_tw_mode = bool(_CSV_TW_TAG_RE.search(raw_text)) and not bool(_CSV_NON_TW_TAG_RE.search(raw_text))
+        # 先移除內含 "/" 的 URL 括號註記，避免網址路徑被 "/" 切碎成假譯名
+        url_stripped = _CSV_URL_PAREN_RE.sub("", raw_text)
+        for seg in url_stripped.split("/"):
+            if not seg.strip() or "<待考" in seg or "無翻譯" in seg:
+                continue
+            has_tw_tag = bool(_CSV_TW_TAG_RE.search(seg))
+            cleaned = _clean_csv_translation_segment(seg)
+            if not cleaned:
+                continue
+            if has_tw_tag or all_tw_mode:
+                tw_official_names.append(cleaned)
+            else:
+                kr_cn_community_names.append(cleaned)
+
+    tw_official_names = _dedup_preserve_order(tw_official_names)
+    kr_cn_community_names = _dedup_preserve_order(kr_cn_community_names)
+    primary_display = (
+        " / ".join(tw_official_names)
+        if tw_official_names
+        else (" / ".join(kr_cn_community_names) if kr_cn_community_names else "")
+    )
+    return (tw_official_names, kr_cn_community_names, primary_display)
 
 
 def _resolve_paths() -> tuple[Path, Path, Path]:
@@ -220,6 +305,8 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             "category": file_path.stem,
             "name_zh": "",
             "name_kr": "",
+            "name_tw": "",
+            "name_kr_cn": "",
             "timeline": "",
             "series": "",
             "chapter": "",
@@ -247,7 +334,7 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             if k in ("keywords", "related_ids", "aspects", "supersedes", "resource_links"):
                 meta[k] = _parse_list_field(v)
             elif k in (
-                "id", "category", "name_zh", "name_kr",
+                "id", "category", "name_zh", "name_kr", "name_tw", "name_kr_cn",
                 "timeline", "series", "chapter", "subject",
                 "source", "updated_at", "freshness", "guide_url",
             ):
@@ -261,6 +348,8 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
         cat_label = CATEGORY_LABELS.get(cat, cat)
         name_zh = str(meta["name_zh"]).strip()
         name_kr = str(meta["name_kr"]).strip()
+        name_tw = str(meta["name_tw"]).strip()
+        name_kr_cn = str(meta["name_kr_cn"]).strip()
         timeline = str(meta["timeline"]).strip().lower()
         series = str(meta["series"]).strip().lower()
         chapter = str(meta["chapter"]).strip().lower()
@@ -292,7 +381,7 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             body_text = f"{header}\n{body_text}"
 
         raw_kws = list(meta["keywords"]) if isinstance(meta["keywords"], list) else []
-        for extra in (name_zh, name_kr, subject):
+        for extra in (name_zh, name_kr, name_tw, name_kr_cn, subject):
             if extra:
                 raw_kws.append(extra)
                 for sub in _SUBJECT_SPLIT_RE.split(extra):
@@ -330,6 +419,8 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             "category_label": cat_label,
             "name_zh": name_zh,
             "name_kr": name_kr,
+            "name_tw": name_tw,
+            "name_kr_cn": name_kr_cn,
             "timeline": timeline,
             "series": series,
             "chapter": chapter,
@@ -354,8 +445,8 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
 
 def _load_character_csv_entries(csv_path: Path) -> list[dict]:
     """
-    載入台服官方與社群常用角色譯名對照表 (character_translations_tw.csv)，
-    讓全部 105 位角色的韓文原名、台服譯名、外觀特徵與玩家俗稱皆可被 100% 精準檢索。
+    載入台韓服官方與社群常用角色譯名對照表 (character_translations_tw.csv)，
+    讓全部角色的韓文原名、台服官方譯名、韓服中文圈譯名、外觀特徵與玩家俗稱皆可被精準檢索與區分。
     """
     if not csv_path.exists():
         return []
@@ -372,30 +463,37 @@ def _load_character_csv_entries(csv_path: Path) -> list[dict]:
                 if not kr_raw:
                     continue
 
-                # 清理如 "(台服)" 或網址註記，提取乾淨譯名供檢索與顯示
+                tw_official_names, kr_cn_community_names, primary_display = _split_csv_translation_sources(
+                    zh_raw, row=row
+                )
+
+                # 清理如 "(台服)" 或網址註記，提取乾淨譯名與關鍵詞供檢索
                 zh_clean = _CSV_URL_PAREN_RE.sub("", zh_raw).strip()
+                explicit_tokens = " / ".join(tw_official_names + kr_cn_community_names)
                 kws: list[str] = [kr_raw]
-                for part in _CSV_PART_SPLIT_RE.split(f"{kr_raw}/{zh_clean}/{nick}/{memo}"):
+                for part in _CSV_PART_SPLIT_RE.split(f"{kr_raw}/{zh_clean}/{explicit_tokens}/{nick}/{memo}"):
                     p = part.strip()
-                    if p and p not in ("台服", "韓語", "韓文", "namu", "待考", "無翻譯", "全名待考", "本名待考", "自用"):
+                    if p and p.lower() not in _CSV_KEYWORD_STOPWORDS and "<待考" not in p:
                         if len(p) >= 2 or _HANGUL_SYLLABLE_ONLY_RE.search(p):
                             kws.append(p)
 
-                dedup_kws: list[str] = []
-                seen: set[str] = set()
-                for k in kws:
-                    kl = k.lower()
-                    if kl not in seen:
-                        seen.add(kl)
-                        dedup_kws.append(k)
+                dedup_kws = _dedup_preserve_order(kws)
 
-                disp_zh = zh_clean if "<待考" not in zh_clean else f"{kr_raw}（台服暫無官譯，俗稱：{memo or nick}）"
+                disp_zh = primary_display or f"{kr_raw}（暫無中文譯名，俗稱：{memo or nick}）"
+                name_tw_str = " / ".join(tw_official_names)
+                name_kr_cn_str = " / ".join(kr_cn_community_names)
                 body_lines = [
-                    f"【《殭屍學園》[台服角色譯名與特徵對照] — {disp_zh}（韓文：{kr_raw}）】",
-                    f"- **台服正式譯名**：{disp_zh}",
+                    f"【《殭屍學園》[台韓服角色譯名與特徵對照] — {disp_zh}（韓文：{kr_raw}）】",
+                    (
+                        f"- **🇹🇼 台服官方譯名**：{name_tw_str}"
+                        if tw_official_names
+                        else "- **🇹🇼 台服官方譯名**：（暫無收錄台服官方譯名）"
+                    ),
                 ]
+                if kr_cn_community_names:
+                    body_lines.append(f"- **🇰🇷 韓服中文圈／社群譯名**：{name_kr_cn_str}")
                 if nick:
-                    body_lines.append(f"- **台灣玩家常用稱呼／俗稱**：{nick}")
+                    body_lines.append(f"- **玩家常用暱稱／俗稱**：{nick}")
                 if memo:
                     body_lines.append(f"- **外觀特徵與角色定位**：{memo}")
                 if role_identity:
@@ -407,12 +505,14 @@ def _load_character_csv_entries(csv_path: Path) -> list[dict]:
                     "category_label": CATEGORY_LABELS["character_dict"],
                     "name_zh": disp_zh,
                     "name_kr": kr_raw,
+                    "name_tw": name_tw_str,
+                    "name_kr_cn": name_kr_cn_str,
                     "timeline": "common",
                     "series": "",
                     "chapter": "",
                     "subject": disp_zh,
                     "aspects": [],
-                    "source": "台服角色譯名對照表",
+                    "source": "台韓服角色譯名對照表",
                     "updated_at": "",
                     "freshness": "stable",
                     "guide_url": "",

@@ -22,11 +22,14 @@ def build_voice_select_options(
     f5_voices: list[dict],
     *,
     prefer_japanese: bool = False,
+    jp_only: bool = False,
     f5_public_only: bool = False,
 ) -> tuple[list[discord.SelectOption], list[discord.SelectOption]]:
     """Build Edge-TTS and F5-TTS dropdown options with the active voice marked as default."""
     edge_items = list(tts_engine.EDGE_VOICES.items())
-    if prefer_japanese:
+    if jp_only:
+        edge_items = [(vid, meta) for vid, meta in edge_items if meta["short_name"].startswith("ja-")]
+    elif prefer_japanese:
         edge_items.sort(key=lambda kv: 0 if kv[1].get("category") == "ja-JP" else 1)
 
     edge_options = [
@@ -40,21 +43,22 @@ def build_voice_select_options(
     ]
 
     f5_options: list[discord.SelectOption] = []
-    for fv in f5_voices[:25]:
-        if f5_public_only:
-            tag = "公開"
-            desc_text = fv.get("description") or "公開特色聲線"
-        else:
-            tag = "公開" if fv.get("public") else "專屬授權"
-            desc_text = fv.get("description") or f"{tag}特色聲線"
-        f5_options.append(
-            discord.SelectOption(
-                label=f"🎙️ {fv['name']}"[:100],
-                value=fv["id"][:100],
-                description=f"[{tag}] {desc_text}"[:100],
-                default=(fv["id"] == current_voice_id),
+    if not jp_only:
+        for fv in f5_voices[:25]:
+            if f5_public_only:
+                tag = "公開"
+                desc_text = fv.get("description") or "公開特色聲線"
+            else:
+                tag = "公開" if fv.get("public") else "專屬授權"
+                desc_text = fv.get("description") or f"{tag}特色聲線"
+            f5_options.append(
+                discord.SelectOption(
+                    label=f"🎙️ {fv['name']}"[:100],
+                    value=fv["id"][:100],
+                    description=f"[{tag}] {desc_text}"[:100],
+                    default=(fv["id"] == current_voice_id),
+                )
             )
-        )
     return edge_options, f5_options
 
 
@@ -172,12 +176,14 @@ class _BaseVoiceSelectView(discord.ui.View):
         edge_placeholder: str,
         f5_placeholder: str,
         prefer_japanese: bool = False,
+        jp_only: bool = False,
         f5_public_only: bool = False,
     ) -> None:
         edge_options, f5_options = build_voice_select_options(
             current_voice_id,
             f5_voices,
             prefer_japanese=prefer_japanese,
+            jp_only=jp_only,
             f5_public_only=f5_public_only,
         )
         edge_select = discord.ui.Select(
@@ -418,7 +424,11 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
             description="\n".join(lines),
             color=0xA855F7,
         )
-        if self.public_f5_voices:
+        if self.mode == "jp":
+            embed.set_footer(
+                text="🌸 日語共學模式僅使用標準日語聲線（不使用克隆或非日語聲線）"
+            )
+        elif self.public_f5_voices:
             embed.set_footer(
                 text=f"⚡ 上排為內建標準聲線；下排為 {len(self.public_f5_voices)} 組公開特色聲線（不包含私人聲線）"
             )
@@ -440,6 +450,7 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
             edge_placeholder=edge_ph,
             f5_placeholder=f"🎙️ 設定 {self.bot_name} 公開特色聲線"[:100],
             prefer_japanese=(self.mode == "jp"),
+            jp_only=(self.mode == "jp"),
             f5_public_only=True,
         )
 

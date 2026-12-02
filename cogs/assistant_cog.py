@@ -15,6 +15,7 @@ from cogs.feedback_views import (
     build_feedback_detail_embed,
     build_feedback_list_embed,
 )
+from cogs.help_views import HelpView
 from engines import assistant_db, assistant_tools, game_wiki_engine, safety_guardrail
 from core.chat_pipeline import is_target_channel, record_channel_reset_timestamp
 from core.config import (
@@ -36,6 +37,7 @@ from core.help_embeds import (
     build_system_help_embed,
     build_tts_help_embed,
     build_wiki_help_embed,
+    resolve_help_topic_key,
 )
 from core.llm_client import get_active_model_cooldowns, reset_model_cooldowns
 
@@ -853,7 +855,7 @@ class AssistantCog(commands.Cog):
 
     @commands.command(name="help", aliases=["指令", "說明"])
     async def help_command(self, ctx: commands.Context, *, topic: Optional[str] = None):
-        """查看指令手冊（依啟用模組動態顯示，並支援 !help wiki / !help rpg / !help lore / !help tts）。"""
+        """查看指令手冊（依啟用模組動態顯示，並支援互動選單與 !help <分類>）。"""
         if not is_target_channel(ctx.channel, self.settings) and not await is_bot_owner(
             self.bot, self.settings, ctx.author
         ):
@@ -862,8 +864,15 @@ class AssistantCog(commands.Cog):
         bot_name = resolve_bot_display_name(
             self.bot, guild=ctx.guild, channel=ctx.channel, settings=self.settings
         )
-        embed, notice = build_help_topic_embed(self.settings, topic, bot_name=bot_name)
+        topic_key, notice = resolve_help_topic_key(self.settings, topic)
         if notice:
-            await ctx.send(notice)
+            await ctx.send(notice, allowed_mentions=discord.AllowedMentions.none())
             return
-        await ctx.send(embed=embed)
+
+        view = HelpView(self.settings, bot_name=bot_name, current_topic=topic_key)
+        sent_msg = await ctx.send(
+            embed=view.build_embed(),
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        view.message = sent_msg

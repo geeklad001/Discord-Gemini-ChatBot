@@ -28,7 +28,7 @@ from engines.tts.catalog import (
     normalize_edge_short_name,
 )
 from engines.tts.f5_client import F5TtsClient
-from engines.tts.text_processor import is_latin_dominant
+from engines.tts.text_processor import contains_japanese_kana, is_latin_dominant, prepare_text_for_f5
 
 logger = logging.getLogger("DiscordGeminiBot.tts")
 
@@ -386,6 +386,7 @@ class HybridTtsSynthesizer:
         rate_pct: int = 0,
         pitch_hz: int = 0,
         fallback_voice: Optional[str] = None,
+        force_japanese: bool = False,
     ) -> tuple[bytes, str, bool]:
         """Synthesize speech and return (audio_bytes, ext, used_fallback)."""
         clean = (text or "").strip()
@@ -395,18 +396,67 @@ class HybridTtsSynthesizer:
         vid = (voice_id or "").strip() or self.default_voice
         cacheable = len(clean) <= 60
         uid_tag = str(user_id) if (vid.startswith("f5:") and user_id is not None) else ""
-        cache_key = f"{vid}|{uid_tag}|{clamp_rate_pct(rate_pct)}|{clamp_pitch_hz(pitch_hz)}|{clean}"
+        cache_key = (
+            f"{vid}|{uid_tag}|{clamp_rate_pct(rate_pct)}|{clamp_pitch_hz(pitch_hz)}|"
+            f"{int(bool(force_japanese))}|{clean}"
+        )
 
         if cacheable:
             cached = self.cache.get(cache_key)
             if cached is not None:
                 return cached[0], cached[1], False
 
+        # Route Japanese speech before F5-TTS so Kana or forced JP channels always use standard ja-JP Edge voices.
+        needs_japanese = bool(force_japanese) or contains_japanese_kana(clean)
+        if needs_japanese:
+            if vid.startswith("edge:ja-"):
+                jp_target = normalize_edge_short_name(vid, fallback=self.jp_voice)
+                routed_fb = False
+            else:
+                short_hint = "" if vid.startswith("f5:") else normalize_edge_short_name(vid, fallback=self.default_voice)
+                jp_target = (
+                    "ja-JP-KeitaNeural"
+                    if short_hint in EDGE_MALE_VOICES
+                    else normalize_edge_short_name(self.jp_voice, fallback=DEFAULT_JP_EDGE_VOICE)
+                )
+                routed_fb = not force_japanese
+
+            fb_short = normalize_edge_short_name(fallback_voice or self.jp_voice, fallback=DEFAULT_JP_EDGE_VOICE)
+            default_jp_short = normalize_edge_short_name(DEFAULT_JP_EDGE_VOICE)
+            jp_attempts: list[tuple[str, bool]] = [(jp_target, routed_fb)]
+            if fb_short.startswith("ja-") and fb_short != jp_target:
+                jp_attempts.append((fb_short, True))
+            if default_jp_short not in {v for v, _ in jp_attempts}:
+                jp_attempts.append((default_jp_short, True))
+
+            last_jp_exc: Optional[Exception] = None
+            for idx, (target_voice, is_fb) in enumerate(jp_attempts):
+                try:
+                    audio_bytes, ext, _ = await self._synthesize_edge_cached(
+                        clean,
+                        target_voice,
+                        rate_pct=rate_pct,
+                        pitch_hz=pitch_hz,
+                        cacheable=cacheable,
+                    )
+                    if cacheable and not is_fb:
+                        self.cache.put(cache_key, audio_bytes, ext)
+                    return audio_bytes, ext, is_fb
+                except Exception as exc:
+                    last_jp_exc = exc
+                    if idx + 1 < len(jp_attempts):
+                        logger.warning(
+                            f"⚠️ 日語標準聲線 ({target_voice}) 失敗，自動改用備援日語聲線 ({jp_attempts[idx + 1][0]}): {exc}"
+                        )
+            assert last_jp_exc is not None
+            raise last_jp_exc
+
         if vid.startswith("f5:"):
             raw_id = vid[3:]
+            f5_text = prepare_text_for_f5(clean)
             try:
                 audio_bytes, ext = await self.synthesize_f5(
-                    clean, raw_id, user_id=user_id, rate_pct=rate_pct, pitch_hz=pitch_hz
+                    f5_text, raw_id, user_id=user_id, rate_pct=rate_pct, pitch_hz=pitch_hz
                 )
                 if cacheable:
                     self.cache.put(cache_key, audio_bytes, ext)
@@ -421,22 +471,6 @@ class HybridTtsSynthesizer:
 
         short_name = normalize_edge_short_name(vid, fallback=self.default_voice)
         fb_short = normalize_edge_short_name(fallback_voice or self.default_voice)
-
-        # Direct 0ms Japanese Kana routing: Microsoft's zh-* voices either fail with NoAudioReceived on pure Kana
-        # or silently swallow Kana and read only Kanji in Mandarin. Route Kana chunks to gender-matched ja-JP voice.
-        if not short_name.startswith("ja-") and re.search(r"[\u3040-\u30FF]", clean):
-            jp_paired = (
-                "ja-JP-KeitaNeural"
-                if short_name in EDGE_MALE_VOICES
-                else normalize_edge_short_name(self.jp_voice, fallback=DEFAULT_JP_EDGE_VOICE)
-            )
-            try:
-                audio_bytes, ext, _ = await self._synthesize_edge_cached(
-                    clean, jp_paired, rate_pct=rate_pct, pitch_hz=pitch_hz, cacheable=cacheable
-                )
-                return audio_bytes, ext, True
-            except Exception:
-                pass
 
         # Fast-path circuit breaker & Latin routing for prosody-limited Edge endpoints (e.g. zh-TW-YunJheNeural)
         now_mono = time.monotonic()

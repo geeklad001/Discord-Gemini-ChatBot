@@ -1007,6 +1007,162 @@ related_ids: []
         self.assertEqual(res["video_id"], "")
         mock_client.assert_not_called()
 
+    def test_story_overview_rag_and_abstention_guard(self):
+        game_wiki_engine.load_wiki_entries(force_reload=True)
+
+        # 1. General story overview query ranks timeline architecture #1 and includes core arc overviews (incl. Division & Reboot)
+        res_story = game_wiki_engine.search_wiki_entries("幫我講解殭屍學園的故事", max_lore=9)
+        lore_ids = [e["id"] for e in res_story["lore_hits"]]
+        self.assertEqual(lore_ids[0], "story_p5_timeline_architecture")
+        for expected_id in (
+            "story_p5_jinjom_classic_overview",
+            "story_p5_apo_overview_early",
+            "story_p5_heroes_overview",
+            "story_p5_pixel_drama_classic",
+            "story_p7_division_overview",
+            "story_p6_reboot_overview",
+        ):
+            self.assertIn(expected_id, lore_ids)
+        self.assertNotIn("evo_tactic_speed_table_and_turning", lore_ids)
+
+        # 2. Story series listing query returns timeline architecture with positive score
+        res_series = game_wiki_engine.search_wiki_entries("殭屍學園有哪些劇情系列", max_lore=9)
+        self.assertGreater(res_series["max_specific_score"], 0.0)
+        self.assertEqual(res_series["lore_hits"][0]["id"], "story_p5_timeline_architecture")
+
+        # 3. Targeted Division & Reboot retrieval
+        res_div = game_wiki_engine.search_wiki_entries("Division EP3 結局", max_lore=4)
+        self.assertEqual(res_div["lore_hits"][0]["id"], "story_p7_division_ep3_ending")
+        res_reb = game_wiki_engine.search_wiki_entries("重啟進擊 Act 3 結局", max_lore=4)
+        self.assertEqual(res_reb["lore_hits"][0]["id"], "story_p6_reboot_jinjom_act3_ending")
+
+        # 4. lookup_game_wiki_tool_impl("主線") prioritizes story_arc cards over anniv9 AU cards
+        res_mainline = game_wiki_engine.search_wiki_entries("主線", max_slang=6, max_lore=6)
+        top_ranked = res_mainline["ranked_hits"][:5]
+        self.assertTrue(top_ranked)
+        self.assertEqual(top_ranked[0]["category"], "story_arc")
+        self.assertFalse(any(e["id"].startswith("anniv9_") for e in top_ranked))
+        lookup_mainline = game_wiki_engine.lookup_game_wiki_tool_impl("主線")
+        self.assertIn("story_p5_timeline_architecture", lookup_mainline)
+        self.assertNotIn("anniv9_", lookup_mainline)
+
+        # 5. Auto-RAG context injects timeline overview and honest coverage boundaries
+        rag_story = game_wiki_engine.build_auto_rag_context("幫我講解殭屍學園的故事")
+        self.assertIn("經典 S1/S2 與 2025-01-16 重啟時間軸", rag_story)
+        self.assertIn("收錄邊界與防誤判", rag_story)
+        self.assertIn("尚未實裝或未收錄", rag_story)
+        self.assertIn("劇情總覽分線與未收錄篇章邊界鐵律", rag_story)
+        self.assertIn("story_p7_division_overview", [e["id"] for e in res_story["lore_hits"]])
+
+    def test_character_csv_tw_vs_kr_cn_translation_separation(self):
+        from engines.game_wiki import loader as gw_loader
+        from engines.game_wiki import rag as gw_rag
+
+        entries = game_wiki_engine.load_wiki_entries(force_reload=True)
+        by_kr = {
+            e["name_kr"]: e
+            for e in entries
+            if e.get("category") == "character_dict"
+        }
+
+        # 1. Dr.Queen (char_csv_34): both TW official and KR-CN community names
+        q = by_kr["Dr.Queen"]
+        self.assertEqual(q["id"], "char_csv_34")
+        self.assertEqual(q["name_tw"], "Queen博士")
+        self.assertEqual(q["name_kr_cn"], "Dr.Q")
+        self.assertNotIn("韓服中文", q["keywords"])
+        self.assertIn("Dr.Q", q["keywords"])
+        self.assertIn("台服官方譯名", q["body"])
+        self.assertIn("韓服中文圈／社群譯名", q["body"])
+
+        # 2. 남선지 (char_csv_25): TW official vs Namu
+        nsj = by_kr["남선지"]
+        self.assertEqual(nsj["id"], "char_csv_25")
+        self.assertEqual(nsj["name_tw"], "南善知")
+        self.assertEqual(nsj["name_kr_cn"], "南善智")
+
+        # 3. 백설현 (char_csv_26): multi-name TW official only
+        bsh = by_kr["백설현"]
+        self.assertEqual(bsh["id"], "char_csv_26")
+        self.assertEqual(bsh["name_tw"], "白雪蓮 / 白雪炫")
+        self.assertEqual(bsh["name_kr_cn"], "")
+
+        # 3b. Dr.구 (char_csv_15): multi-name TW with parenthetical alias preserved
+        dr_ku = by_kr["Dr.구"]
+        self.assertEqual(dr_ku["id"], "char_csv_15")
+        self.assertEqual(dr_ku["name_tw"], "Dr.區 / (區達洙)")
+        self.assertEqual(dr_ku["name_kr_cn"], "")
+
+        # 4. 한도형 (char_csv_36) & 봉송아 (char_csv_106): no TW official, KR-CN only
+        hdh = by_kr["한도형"]
+        self.assertEqual(hdh["id"], "char_csv_36")
+        self.assertEqual(hdh["name_tw"], "")
+        self.assertIn("韓道炯", hdh["name_kr_cn"])
+        self.assertIn("暫無收錄台服官方譯名", hdh["body"])
+
+        bsa = by_kr["봉송아"]
+        self.assertEqual(bsa["id"], "char_csv_106")
+        self.assertEqual(bsa["name_tw"], "")
+        self.assertIn("奉松雅", bsa["name_kr_cn"])
+        self.assertIn("暫無收錄台服官方譯名", bsa["body"])
+
+        # 5. 펌킹 (char_csv_105): placeholder <待考 (無翻譯)> yields empty TW & KR-CN
+        pk = by_kr["펌킹"]
+        self.assertEqual(pk["id"], "char_csv_105")
+        self.assertEqual(pk["name_tw"], "")
+        self.assertEqual(pk["name_kr_cn"], "")
+
+        # 6. Explicit CSV columns support
+        tw_list, krcn_list, disp = gw_loader._split_csv_translation_sources(
+            "",
+            row={"台服官方譯名": "小莉 (台服)", "韓服中文圈慣用譯名": "幼莉 (韓服中文)"},
+        )
+        self.assertEqual(tw_list, ["小莉"])
+        self.assertEqual(krcn_list, ["幼莉"])
+        self.assertEqual(disp, "小莉")
+
+        # 7. Markdown YAML name_tw / name_kr_cn parsing & _format_entry_for_rag output
+        wiki_tmp = Path(self.tmpdir.name) / "wiki_name_variants"
+        wiki_tmp.mkdir(parents=True, exist_ok=True)
+        (wiki_tmp / "sample_variants.md").write_text(
+            """---
+id: char_variant_sample
+category: character
+name_zh: Queen博士
+name_kr: 닥터 퀸
+name_tw: Queen博士
+name_kr_cn: Dr.Q
+subject: 닥터 퀸
+keywords: [닥터 퀸]
+related_ids: []
+---
+角色深度設定測試內容。
+""",
+            encoding="utf-8",
+        )
+        orig_wiki_dir = game_wiki_engine.WIKI_DIR
+        orig_csv_path = game_wiki_engine.CHAR_CSV_PATH
+        orig_comm_path = game_wiki_engine.COMMUNITY_WIKI_PATH
+        try:
+            game_wiki_engine.WIKI_DIR = wiki_tmp
+            game_wiki_engine.CHAR_CSV_PATH = wiki_tmp / "missing_chars.csv"
+            game_wiki_engine.COMMUNITY_WIKI_PATH = wiki_tmp / "community_contributions.md"
+            loaded = game_wiki_engine.load_wiki_entries(force_reload=True)
+            entry = next(e for e in loaded if e["id"] == "char_variant_sample")
+            self.assertEqual(entry["name_tw"], "Queen博士")
+            self.assertEqual(entry["name_kr_cn"], "Dr.Q")
+            self.assertIn("Dr.Q", entry["keywords"])
+
+            formatted = gw_rag._format_entry_for_rag(entry, query_text="Dr.Q")
+            self.assertIn("譯名口徑對照", formatted)
+            self.assertIn("🇹🇼 台服譯名：Queen博士", formatted)
+            self.assertIn("🇰🇷 韓服中文圈慣稱：Dr.Q", formatted)
+        finally:
+            game_wiki_engine.WIKI_DIR = orig_wiki_dir
+            game_wiki_engine.CHAR_CSV_PATH = orig_csv_path
+            game_wiki_engine.COMMUNITY_WIKI_PATH = orig_comm_path
+            game_wiki_engine.load_wiki_entries(force_reload=True)
+
 
 if __name__ == "__main__":
     unittest.main()

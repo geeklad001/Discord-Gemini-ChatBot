@@ -7,13 +7,16 @@ import re
 from typing import Optional
 
 from engines.game_wiki.constants import (
+    _AU_EXPLICIT_CUES,
     _CATEGORY_QUERY_ALIASES,
     _CJK_HANGUL_CHAR_RE,
     _DELIM_SPLIT_RE,
+    _EVOLUTION_EXPLICIT_CUES,
     _GENERIC_GAME_KEYWORDS,
     _MODIFIER_CHAPTER_TOKENS,
     _QUERY_SYNONYMS_LOWER,
     _SHORT_QUALIFIER_STOP_CHARS,
+    _STORY_OVERVIEW_QUERY_CUES,
     _WHITESPACE_RE,
 )
 from engines.game_wiki.loader import (
@@ -93,6 +96,13 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
             "  * **回答原則**：在群友還沒明確講出是哪一個系列或新舊版之前，**嚴禁自行猜測並混拼不同系列的劇情或攻略**！請先簡短列出上述常見選項並反問對方想查哪一個（或請他補充模式名稱）。"
         )
 
+    has_story_cue = any(c in text_lower for c in _STORY_OVERVIEW_QUERY_CUES)
+    has_au_cue = any(c in text_lower for c in _AU_EXPLICIT_CUES)
+    has_evo_cue = any(c in text_lower for c in _EVOLUTION_EXPLICIT_CUES)
+    is_story_overview_query = bool(
+        has_story_cue and not has_au_cue and not coords["chapters"] and not coords["series"]
+    )
+
     return {
         "text_lower": text_lower,
         "text_compact": text_compact,
@@ -104,6 +114,10 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
         "dynamic_notes": dynamic_notes,
         "extra_boost_keywords": extra_boost_keywords,
         "coords": coords,
+        "has_story_cue": has_story_cue,
+        "has_au_cue": has_au_cue,
+        "has_evo_cue": has_evo_cue,
+        "is_story_overview_query": is_story_overview_query,
     }
 
 
@@ -367,6 +381,36 @@ def _score_single_entry(entry: dict, query_ctx: dict) -> float:
         entry, specific_score, exact_kw_matched, query_ctx
     )
 
+    if query_ctx.get("is_story_overview_query"):
+        cat = entry.get("category")
+        if cat == "story_arc" and entry.get("chapter") == "all":
+            eid = entry["id"]
+            if eid == "story_p5_timeline_architecture":
+                specific_score = max(specific_score, 12.0) + 26.0
+                matched_specific_kws = max(matched_specific_kws, 2)
+            elif eid in (
+                "story_p5_worldview_school",
+                "story_p5_pixel_drama_classic",
+                "story_p5_jinjom_classic_overview",
+                "story_p5_apo_overview_early",
+                "story_p5_heroes_overview",
+                "story_p5_reporter_p_s1_ending",
+                "story_p7_division_overview",
+                "story_p6_reboot_overview",
+            ):
+                specific_score = max(specific_score, 8.0) + 14.0
+                matched_specific_kws = max(matched_specific_kws, 1)
+        elif cat == "au_series" and not query_ctx.get("has_au_cue"):
+            specific_score *= 0.25
+        elif cat == "evolution" and not query_ctx.get("has_evo_cue"):
+            specific_score *= 0.30
+    elif (
+        query_ctx.get("has_story_cue")
+        and not query_ctx.get("has_au_cue")
+        and entry.get("category") == "au_series"
+    ):
+        specific_score *= 0.30
+
     if specific_score <= 0:
         return 0.0
 
@@ -451,15 +495,31 @@ def search_wiki_entries(
             else:
                 scored_lore.append((total_score, entry))
 
-    scored_slang.sort(key=lambda x: x[0], reverse=True)
-    scored_lore.sort(key=lambda x: x[0], reverse=True)
+    has_story_cue = bool(query_ctx.get("has_story_cue"))
+
+    def _entry_rank_key(item: tuple[float, dict]) -> tuple:
+        score, item_entry = item
+        if has_story_cue:
+            eid = item_entry["id"]
+            is_story_arc = 0 if item_entry.get("category") == "story_arc" else 1
+            if eid == "story_p5_timeline_architecture":
+                arch_pri = 0
+            elif any(tok in eid for tok in ("overview", "worldview", "pixel_drama", "s1_ending")):
+                arch_pri = 1
+            else:
+                arch_pri = 2
+            return (-score, is_story_arc, arch_pri, eid)
+        return (-score, item_entry["id"])
+
+    scored_slang.sort(key=lambda x: (-x[0], x[1]["id"]))
+    scored_lore.sort(key=_entry_rank_key)
 
     slang_hits = [item[1] for item in scored_slang[:max_slang]]
     lore_hits = [item[1] for item in scored_lore[:max_lore]]
 
     all_scored = sorted(
         scored_slang + scored_lore,
-        key=lambda x: (-x[0], x[1]["id"]),
+        key=_entry_rank_key,
     )
     ranked_hits: list[dict] = []
     seen_ranked_ids: set[str] = set()

@@ -39,6 +39,7 @@ class _VoiceDispatchSpec:
     clone_reject_msg: str
     reset_fn: Callable[[], Awaitable[str]]
     save_fn: Callable[..., Awaitable[dict]]
+    jp_only: bool = False
 
 
 class VoiceSettingsMixin:
@@ -78,12 +79,15 @@ class VoiceSettingsMixin:
         f5_header: str,
         color: int,
         footer: str,
+        jp_only: bool = False,
     ) -> None:
-        lines = ["**⚡ 內建標準聲線**"]
+        lines = ["**⚡ 內建標準日語聲線**" if jp_only else "**⚡ 內建標準聲線**"]
         for vid, meta in tts_engine.EDGE_VOICES.items():
+            if jp_only and not meta["short_name"].startswith("ja-"):
+                continue
             mark = " ✅" if vid == current_voice_id else ""
             lines.append(f"• `{meta['short_name']}` — {meta['label']}{mark}")
-        if f5_voices:
+        if f5_voices and not jp_only:
             lines.append(f5_header)
             for fv in f5_voices:
                 mark = " ✅" if fv["id"] == current_voice_id else ""
@@ -149,10 +153,11 @@ class VoiceSettingsMixin:
                 f5_header=spec.list_f5_header,
                 color=spec.list_color,
                 footer=spec.list_footer,
+                jp_only=spec.jp_only,
             )
             return
 
-        if action in ("reset", "default", "預設", "重置"):
+        if action in ("reset", "default", "clear", "預設", "重置", "清除"):
             reset_msg = await spec.reset_fn()
             await ctx.send(reset_msg)
             return
@@ -169,8 +174,19 @@ class VoiceSettingsMixin:
             await ctx.send(spec.clone_reject_msg)
             return
 
+        if spec.jp_only and full_query.strip().lower().startswith("f5:"):
+            await ctx.send(
+                "❌ 日語共學模式僅支援標準日語聲線（如 `Nanami`、`Keita`），不可設定為克隆或非日語聲線。"
+            )
+            return
+
         matched_vid = self._match_voice_query(full_query, f5_voices)
         if matched_vid:
+            if spec.jp_only and not matched_vid.startswith("edge:ja-"):
+                await ctx.send(
+                    "❌ 日語共學模式僅支援標準日語聲線（如 `Nanami`、`Keita`），不可設定為克隆或非日語聲線。"
+                )
+                return
             updated = await spec.save_fn(voice_id=matched_vid)
             chosen_vid = updated[spec.voice_key]
             label = tts_engine.get_voice_display_label(chosen_vid, f5_voices)
@@ -354,6 +370,8 @@ class VoiceSettingsMixin:
         ) -> dict:
             fields: dict = {}
             if voice_id is not None:
+                if is_jp and not voice_id.startswith("edge:ja-"):
+                    raise ValueError("日語共學模式僅支援標準日語聲線")
                 fields[voice_key] = voice_id
             if rate is not None:
                 fields[rate_key] = rate
@@ -371,7 +389,11 @@ class VoiceSettingsMixin:
             list_title=f"🤖 {bot_name} 可用聲線清單（{mode_label}）"[:250],
             list_f5_header="\n**🎙️ 公開特色聲線**",
             list_color=0xA855F7,
-            list_footer="輸入 !voice bot 開啟下拉選單，或 !voice bot [jp] <關鍵字> 直接切換",
+            list_footer=(
+                "🌸 日語共學模式僅可使用標準日語聲線（如 Nanami / Keita）"
+                if is_jp
+                else "輸入 !voice bot 開啟下拉選單，或 !voice bot [jp] <關鍵字> 直接切換"
+            ),
             pitch_invalid_msg="❌ 音高請輸入整數，例如 `!voice bot pitch +8` 或 `!voice bot jp pitch -5`。",
             rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `!voice bot rate +15` 或 `!voice bot jp rate -15`。",
             pitch_info_prefix=f"ℹ️ {bot_name} **{mode_label}**目前的音高為",
@@ -379,13 +401,20 @@ class VoiceSettingsMixin:
             pitch_updated_prefix=f"✅ 已設定 {bot_name} **{mode_label}**音高為",
             rate_updated_prefix=f"✅ 已設定 {bot_name} **{mode_label}**語速為",
             switched_prefix=f"✅ 已設定 {bot_name} **{mode_label}**聲線為：",
-            not_found_hint="公開聲線，請輸入 `!voice bot` 開啟選單或 `!voice bot list` 查看清單。",
+            not_found_hint=(
+                "日語標準聲線，請輸入 `!voice bot jp` 開啟選單或 `!voice bot jp list` 查看清單。"
+                if is_jp
+                else "公開聲線，請輸入 `!voice bot` 開啟選單或 `!voice bot list` 查看清單。"
+            ),
             clone_reject_msg=(
-                f"🔒 {bot_name} 聲線僅可使用內建標準聲線或已公開的特色聲線。"
+                f"🔒 {bot_name} 日語共學聲線僅可使用標準日語聲線。"
+                if is_jp
+                else f"🔒 {bot_name} 聲線僅可使用內建標準聲線或已公開的特色聲線。"
             ),
             reset_fn=_reset_bot,
             save_fn=_save_bot,
+            jp_only=is_jp,
         )
         await self._dispatch_voice_subcommand(
-            ctx, spec, public_f5_voices, action=action, arg=arg, full_query=rest
+            ctx, spec, ([] if is_jp else public_f5_voices), action=action, arg=arg, full_query=rest
         )

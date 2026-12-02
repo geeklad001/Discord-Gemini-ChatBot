@@ -245,6 +245,14 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
         ignored = g_cfg["ignored_channels"]
         return (cid in ignored) or (parent_id is not None and parent_id in ignored)
 
+    def _is_japanese_channel(self, channel: Optional[object]) -> bool:
+        if not self.settings.enable_japanese_mode or channel is None:
+            return False
+        cid = getattr(channel, "id", None)
+        parent_id = getattr(channel, "parent_id", None)
+        jp_channels = {x for x in (self.settings.target_channel_id, self.settings.tts_channel_id) if x}
+        return (cid in jp_channels) or (parent_id is not None and parent_id in jp_channels)
+
     def _is_channel_tts_target(self, guild: discord.Guild, g_cfg: dict, channel: object) -> bool:
         if channel is None:
             return False
@@ -256,10 +264,8 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
 
         # 情侶共學模式：當開啟 AI 日語朗讀時，日語共學雙頻道（target_channel_id 與 tts_channel_id）
         # 自動同步支援真人打字代說，不會發生「只唸機器人日文、不唸使用者訊息」的不對稱狀況
-        if self.settings.enable_japanese_mode and g_cfg.get("ai_read_jp", True):
-            jp_channels = {x for x in (self.settings.target_channel_id, self.settings.tts_channel_id) if x}
-            if (cid in jp_channels) or (parent_id is not None and parent_id in jp_channels):
-                return True
+        if g_cfg.get("ai_read_jp", True) and self._is_japanese_channel(channel):
+            return True
 
         if allowed:
             return False
@@ -336,6 +342,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                     pitch_hz=pitch_hz,
                     fallback_voice=fallback_voice,
                     label=label,
+                    force_japanese=bool(is_japanese),
                 )
             )
             if enqueued:
@@ -383,6 +390,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             rate_pct=rate_pct,
             pitch_hz=pitch_hz,
             fallback_voice=self.settings.tts_jp_voice,
+            force_japanese=True,
         )
         return audio_bytes, ext
 
@@ -443,6 +451,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                 )
                 return False
 
+            is_jp_ch = self._is_japanese_channel(message.channel)
             pipeline = self._get_or_create_pipeline(message.guild.id)
             enqueued = bool(
                 pipeline.enqueue(
@@ -452,8 +461,9 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                         user_id=message.author.id,
                         rate_pct=pref["rate_pct"],
                         pitch_hz=pref["pitch_hz"],
-                        fallback_voice=self.settings.tts_default_voice,
+                        fallback_voice=(self.settings.tts_jp_voice if is_jp_ch else self.settings.tts_default_voice),
                         label=message.author.display_name,
+                        force_japanese=is_jp_ch,
                     )
                 )
             )

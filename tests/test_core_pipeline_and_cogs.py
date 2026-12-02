@@ -1111,6 +1111,206 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
         finally:
             reset_model_cooldowns()
 
+    def test_adapt_config_for_gemma4_and_legacy_gemma3(self):
+        def _dummy_tool(x: str) -> str:
+            return x
+
+        cfg_low = types.GenerateContentConfig(
+            temperature=0.0,
+            system_instruction="sys",
+            tools=[_dummy_tool],
+            response_mime_type="application/json",
+            thinking_config=types.ThinkingConfig(thinking_level="low"),
+        )
+        adapted_low = _adapt_config_for_model("gemma-4-26b-a4b-it", cfg_low)
+        self.assertIsNotNone(adapted_low.thinking_config)
+        self.assertEqual(adapted_low.thinking_config.thinking_level, types.ThinkingLevel.MINIMAL)
+        self.assertEqual(adapted_low.temperature, 0.1)
+        self.assertEqual(adapted_low.system_instruction, "sys")
+        self.assertEqual(adapted_low.tools, [_dummy_tool])
+        self.assertEqual(adapted_low.response_mime_type, "application/json")
+
+        cfg_med = types.GenerateContentConfig(
+            temperature=0.5,
+            thinking_config=types.ThinkingConfig(thinking_level="medium"),
+        )
+        adapted_med = _adapt_config_for_model("gemma-4-31b-it", cfg_med)
+        self.assertIsNotNone(adapted_med.thinking_config)
+        self.assertEqual(adapted_med.thinking_config.thinking_level, types.ThinkingLevel.MINIMAL)
+        self.assertEqual(adapted_med.temperature, 0.5)
+
+        cfg_high = types.GenerateContentConfig(
+            temperature=0.0,
+            thinking_config=types.ThinkingConfig(thinking_level="high"),
+        )
+        adapted_high = _adapt_config_for_model("gemma-4-26b-a4b-it", cfg_high)
+        self.assertIsNotNone(adapted_high.thinking_config)
+        self.assertEqual(adapted_high.thinking_config.thinking_level, types.ThinkingLevel.HIGH)
+        self.assertEqual(adapted_high.temperature, 0.1)
+
+        # Legacy Gemma 3 still strips thinking_config completely
+        adapted_gemma3 = _adapt_config_for_model("gemma-3-27b-it", cfg_low)
+        self.assertIsNone(adapted_gemma3.thinking_config)
+        self.assertEqual(adapted_gemma3.temperature, 0.0)
+
+    async def test_generate_with_fallback_skips_gemma_on_audio_video_but_allows_image_and_text(self):
+        reset_model_cooldowns()
+        try:
+            config = types.GenerateContentConfig()
+            call_log: list[str] = []
+
+            async def _fake_gen(*, model, contents, config):
+                call_log.append(model)
+                if model == "gemini-flash-lite-latest":
+                    raise RuntimeError("429 RESOURCE_EXHAUSTED")
+                return SimpleNamespace(text=f"ok:{model}")
+
+            fake_client = SimpleNamespace(
+                aio=SimpleNamespace(models=SimpleNamespace(generate_content=AsyncMock(side_effect=_fake_gen)))
+            )
+
+            # 1. Audio inline_data: skips gemma-4-26b-a4b-it with 0 API calls and falls through to gemini-flash-latest
+            audio_contents = [
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part.from_text(text="請聽這段錄音"),
+                        types.Part.from_bytes(data=b"OggS", mime_type="audio/ogg"),
+                    ],
+                )
+            ]
+            resp_a, used_a = await generate_with_fallback(
+                client=fake_client,
+                models_to_try=["gemma-4-26b-a4b-it", "gemini-flash-latest"],
+                contents=audio_contents,
+                config=config,
+            )
+            self.assertEqual(used_a, "gemini-flash-latest")
+            self.assertEqual(resp_a.text, "ok:gemini-flash-latest")
+            self.assertEqual(call_log, ["gemini-flash-latest"])
+            self.assertEqual(get_active_model_cooldowns(), {})
+
+            # 2. YouTube video/mp4 file_uri: skips gemma-4-26b-a4b-it cleanly
+            call_log.clear()
+            yt_contents = [
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part.from_text(text="總結這部影片"),
+                        types.Part.from_uri(file_uri="https://www.youtube.com/watch?v=dQw4w9WgXcQ", mime_type="video/mp4"),
+                    ],
+                )
+            ]
+            resp_v, used_v = await generate_with_fallback(
+                client=fake_client,
+                models_to_try=["gemma-4-26b-a4b-it", "gemini-flash-latest"],
+                contents=yt_contents,
+                config=config,
+            )
+            self.assertEqual(used_v, "gemini-flash-latest")
+            self.assertEqual(call_log, ["gemini-flash-latest"])
+
+            # 3. Only Gemma candidates with video/mp4 bytes -> raises RuntimeError without API call
+            call_log.clear()
+            vid_bytes_contents = [
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_bytes(data=b"ftypmp42", mime_type="video/mp4")],
+                )
+            ]
+            with self.assertRaises(RuntimeError):
+                await generate_with_fallback(
+                    client=fake_client,
+                    models_to_try=["gemma-4-26b-a4b-it", "gemma-4-31b-it"],
+                    contents=vid_bytes_contents,
+                    config=config,
+                )
+            self.assertEqual(call_log, [])
+
+            # 4. Image/png and text-only ARE allowed on gemma-4-26b-a4b-it
+            call_log.clear()
+            img_contents = [
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part.from_text(text="看這張圖"),
+                        types.Part.from_bytes(data=b"\x89PNG\r\n\x1a\n", mime_type="image/png"),
+                    ],
+                )
+            ]
+            resp_img, used_img = await generate_with_fallback(
+                client=fake_client,
+                models_to_try=["gemma-4-26b-a4b-it"],
+                contents=img_contents,
+                config=config,
+            )
+            self.assertEqual(used_img, "gemma-4-26b-a4b-it")
+            self.assertEqual(resp_img.text, "ok:gemma-4-26b-a4b-it")
+            self.assertEqual(call_log, ["gemma-4-26b-a4b-it"])
+
+            call_log.clear()
+            txt_contents = [types.Content(role="user", parts=[types.Part.from_text(text="純文字測試")])]
+            resp_txt, used_txt = await generate_with_fallback(
+                client=fake_client,
+                models_to_try=["gemma-4-26b-a4b-it"],
+                contents=txt_contents,
+                config=config,
+            )
+            self.assertEqual(used_txt, "gemma-4-26b-a4b-it")
+            self.assertEqual(resp_txt.text, "ok:gemma-4-26b-a4b-it")
+            self.assertEqual(call_log, ["gemma-4-26b-a4b-it"])
+        finally:
+            reset_model_cooldowns()
+
+    async def test_generate_with_fallback_503_and_timeout_cooldown(self):
+        reset_model_cooldowns()
+        try:
+            contents = [types.Content(role="user", parts=[types.Part.from_text(text="503 測試")])]
+            config = types.GenerateContentConfig()
+            call_log: list[str] = []
+
+            async def _fake_gen(*, model, contents, config):
+                call_log.append(model)
+                if model == "gemma-4-26b-a4b-it":
+                    raise RuntimeError("503 UNAVAILABLE: model overloaded")
+                if model == "gemini-3.5-flash-lite":
+                    raise TimeoutError()
+                return SimpleNamespace(text=f"ok:{model}")
+
+            fake_client = SimpleNamespace(
+                aio=SimpleNamespace(models=SimpleNamespace(generate_content=AsyncMock(side_effect=_fake_gen)))
+            )
+
+            resp1, used1 = await generate_with_fallback(
+                client=fake_client,
+                models_to_try=["gemma-4-26b-a4b-it", "gemini-3.5-flash-lite", "gemma-4-31b-it"],
+                contents=contents,
+                config=config,
+                use_cooldown=True,
+                unavailable_cooldown_seconds=45.0,
+            )
+            self.assertEqual(used1, "gemma-4-31b-it")
+            self.assertEqual(resp1.text, "ok:gemma-4-31b-it")
+            self.assertEqual(call_log, ["gemma-4-26b-a4b-it", "gemini-3.5-flash-lite", "gemma-4-31b-it"])
+            cooldowns = get_active_model_cooldowns()
+            self.assertIn("gemma-4-26b-a4b-it", cooldowns)
+            self.assertIn("gemini-3.5-flash-lite", cooldowns)
+
+            # Subsequent call skips both cooled models and goes straight to gemma-4-31b-it
+            call_log.clear()
+            resp2, used2 = await generate_with_fallback(
+                client=fake_client,
+                models_to_try=["gemma-4-26b-a4b-it", "gemini-3.5-flash-lite", "gemma-4-31b-it"],
+                contents=contents,
+                config=config,
+                use_cooldown=True,
+                unavailable_cooldown_seconds=45.0,
+            )
+            self.assertEqual(used2, "gemma-4-31b-it")
+            self.assertEqual(call_log, ["gemma-4-31b-it"])
+        finally:
+            reset_model_cooldowns()
+
 
 if __name__ == "__main__":
     unittest.main()

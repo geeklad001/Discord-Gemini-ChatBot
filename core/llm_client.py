@@ -62,6 +62,75 @@ def _is_permanent_model_error(err: Exception) -> bool:
     )
 
 
+def _is_transient_unavailable_error(err: Exception) -> bool:
+    if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+        return True
+    code = getattr(err, "code", None) or getattr(err, "status_code", None)
+    if code in (500, 502, 503, 504):
+        return True
+    msg = str(err).upper()
+    return any(
+        tok in msg
+        for tok in ("503", "UNAVAILABLE", "OVERLOADED", "HIGH DEMAND", "DEADLINE_EXCEEDED")
+    )
+
+
+def _extract_mime_type(media_obj) -> str:
+    if media_obj is None:
+        return ""
+    if isinstance(media_obj, dict):
+        mime = media_obj.get("mime_type") or media_obj.get("mimeType") or ""
+    else:
+        mime = getattr(media_obj, "mime_type", None) or getattr(media_obj, "mimeType", None) or ""
+    return str(mime).strip().lower()
+
+
+def _iter_content_parts(contents):
+    if contents is None:
+        return
+    items = contents if isinstance(contents, (list, tuple)) else [contents]
+    for item in items:
+        if item is None or isinstance(item, str):
+            continue
+        if isinstance(item, dict):
+            parts = item.get("parts")
+            if isinstance(parts, (list, tuple)):
+                for part in parts:
+                    if part is not None:
+                        yield part
+            else:
+                yield item
+        else:
+            parts = getattr(item, "parts", None)
+            if isinstance(parts, (list, tuple)):
+                for part in parts:
+                    if part is not None:
+                        yield part
+            else:
+                yield item
+
+
+def _contents_has_unsupported_media_for_model(model_name: str, contents) -> Optional[str]:
+    """Return an unsupported-media reason when a Gemma model receives audio/video inputs."""
+    if not (model_name or "").strip().lower().startswith("gemma"):
+        return None
+
+    for part in _iter_content_parts(contents):
+        if isinstance(part, dict):
+            inline_data = part.get("inline_data") or part.get("inlineData")
+            file_data = part.get("file_data") or part.get("fileData")
+        else:
+            inline_data = getattr(part, "inline_data", None)
+            file_data = getattr(part, "file_data", None)
+
+        if _extract_mime_type(inline_data).startswith(("audio/", "video/")):
+            return "audio/video inline_data"
+        if _extract_mime_type(file_data).startswith(("audio/", "video/")):
+            return "audio/video file_uri"
+
+    return None
+
+
 def _adapt_config_for_model(
     model_name: str,
     config: types.GenerateContentConfig,
@@ -72,14 +141,22 @@ def _adapt_config_for_model(
     adapted = config.model_copy(deep=True)
     name_l = (model_name or "").strip().lower()
 
-    # Legacy Gemini 2.0 / 2.5 / Gemma models reject Gemini 3+ `thinking_level` with 400 INVALID_ARGUMENT
-    if name_l.startswith(("gemini-2.5", "gemini-2.0", "gemma")):
-        tc = getattr(adapted, "thinking_config", None)
+    tc = getattr(adapted, "thinking_config", None)
+    # Legacy Gemini 2.0 / 2.5 and Gemma (< 4) models reject `thinking_level` with 400 INVALID_ARGUMENT
+    if name_l.startswith(("gemini-2.5", "gemini-2.0")) or (
+        name_l.startswith("gemma") and not name_l.startswith("gemma-4")
+    ):
         if tc is not None and getattr(tc, "thinking_level", None) is not None:
             adapted.thinking_config = None
+    elif name_l.startswith("gemma-4"):
+        # Gemma 4 supports 'minimal' and 'high' thinking_level only; remap 'low'/'medium' -> 'minimal'
+        if tc is not None and getattr(tc, "thinking_level", None) is not None:
+            lvl = str(getattr(tc.thinking_level, "value", tc.thinking_level)).strip().lower()
+            if lvl not in ("minimal", "high"):
+                adapted.thinking_config = types.ThinkingConfig(thinking_level="minimal")
 
-    # Avoid strict temperature=0.0 on Gemini 3+ / -latest models
-    if name_l.startswith(("gemini-3", "gemini-4")) or name_l.endswith("-latest"):
+    # Avoid strict temperature=0.0 on Gemini 3+ / Gemma 4 / -latest models
+    if name_l.startswith(("gemini-3", "gemini-4", "gemma-4")) or name_l.endswith("-latest"):
         if adapted.temperature is not None and adapted.temperature == 0.0:
             adapted.temperature = 0.1
 
@@ -158,8 +235,9 @@ async def generate_with_fallback(
     use_cooldown: bool = True,
     cooldown_seconds: float = 45.0,
     not_found_cooldown_seconds: float = 600.0,
+    unavailable_cooldown_seconds: float = 30.0,
 ) -> tuple[types.GenerateContentResponse, str]:
-    """Call Gemini asynchronously with timeout protection, 429 cooldown, and final Flash-Lite fallback."""
+    """Call Gemini asynchronously with timeout protection, 429/503 cooldown, media filter, and final fallback."""
     prepared_contents = sanitize_contents_for_gemini(
         contents,
         context_label=context_label,
@@ -179,9 +257,16 @@ async def generate_with_fallback(
 
     last_error: Optional[Exception] = None
     permanent_failed: set[str] = set()
+    skipped_media: list[str] = []
 
     async def _try_single_model(model_name: str, *, is_final_pass: bool = False) -> Optional[types.GenerateContentResponse]:
         nonlocal last_error
+        unsupported_media = _contents_has_unsupported_media_for_model(model_name, prepared_contents)
+        if unsupported_media is not None:
+            skipped_media.append(f"{model_name} ({unsupported_media})")
+            if logger:
+                logger.info(f"⏭️ ({context_label}) 跳過 {model_name}（此請求含 {unsupported_media}）")
+            return None
         try:
             if logger:
                 suffix = "（最終 Flash-Lite 保底）" if is_final_pass else ""
@@ -225,8 +310,11 @@ async def generate_with_fallback(
                     _MODEL_COOLDOWN_UNTIL[model_name] = time.monotonic() + not_found_cooldown_seconds
             elif use_cooldown and _is_rate_limit_error(err):
                 _MODEL_COOLDOWN_UNTIL[model_name] = time.monotonic() + cooldown_seconds
+            elif use_cooldown and _is_transient_unavailable_error(err):
+                _MODEL_COOLDOWN_UNTIL[model_name] = time.monotonic() + unavailable_cooldown_seconds
             if logger and not is_final_pass:
-                logger.warning(f"⚠️ ({context_label}) 模型 {model_name} 無法回應 ({err})，自動嘗試下一個備用模型...")
+                err_desc = str(err) or type(err).__name__
+                logger.warning(f"⚠️ ({context_label}) 模型 {model_name} 無法回應 ({err_desc})，自動嘗試下一個備用模型...")
             return None
 
     for model_name in ordered_models:
@@ -236,7 +324,11 @@ async def generate_with_fallback(
 
     final_name = (final_fallback_model or "").strip()
     if final_name and final_name not in permanent_failed:
-        if final_fallback_delay > 0 and ordered_models:
+        if (
+            final_fallback_delay > 0
+            and ordered_models
+            and _contents_has_unsupported_media_for_model(final_name, prepared_contents) is None
+        ):
             await asyncio.sleep(final_fallback_delay)
         resp = await _try_single_model(final_name, is_final_pass=True)
         if resp is not None:
@@ -244,4 +336,8 @@ async def generate_with_fallback(
 
     if last_error:
         raise last_error
+    if skipped_media:
+        raise RuntimeError(
+            f"({context_label}) 所有候選模型皆因不支援多媒體格式而跳過：{', '.join(skipped_media)}"
+        )
     raise RuntimeError(f"({context_label}) 所有模型皆無法回應。")

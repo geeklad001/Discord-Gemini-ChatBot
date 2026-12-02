@@ -101,6 +101,7 @@ if settings.enable_flashcard_mode:
 if settings.enable_voice_tts:
     tts_engine.init_tts_tables()
 if settings.enable_game_wiki:
+    game_wiki_engine.init_wiki_staging_tables()
     game_wiki_engine.load_wiki_entries()
 
 logger.info(

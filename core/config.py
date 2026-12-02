@@ -10,7 +10,7 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.4.0"
 
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 圖片上限 10 MB
 MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024    # 文字設定檔上限 2 MB
@@ -32,6 +32,8 @@ DEFAULT_FALLBACK_MODELS = [
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
     "gemini-2.5-flash",
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
 ]
 DEFAULT_FINAL_FALLBACK_MODEL = "gemini-flash-lite-latest"
 FLASH_LITE_PRESET_MODELS = (
@@ -43,12 +45,15 @@ FLASH_LITE_PRESET_MODELS = (
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
     "gemini-2.5-flash",
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
 )
 
 _RUNTIME_OVERRIDE_BOOL_KEYS: frozenset[str] = frozenset({
     "enable_japanese_mode",
     "enable_flashcard_mode",
     "enable_game_wiki",
+    "wiki_require_approval",
     "enable_board_games",
     "enable_voice_tts",
     "enable_safety_guardrail",
@@ -179,6 +184,7 @@ class BotSettings:
     enable_japanese_mode: bool = True
     enable_flashcard_mode: bool = True
     enable_game_wiki: bool = True
+    wiki_require_approval: bool = True
     enable_board_games: bool = True
     enable_voice_tts: bool = True
     enable_safety_guardrail: bool = True
@@ -255,6 +261,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         enable_japanese_mode=_parse_bool(os.getenv("ENABLE_JAPANESE_MODE"), default=True),
         enable_flashcard_mode=_parse_bool(os.getenv("ENABLE_FLASHCARD_MODE"), default=True),
         enable_game_wiki=_parse_bool(os.getenv("ENABLE_GAME_WIKI"), default=True),
+        wiki_require_approval=_parse_bool(os.getenv("WIKI_REQUIRE_APPROVAL"), default=True),
         enable_board_games=_parse_bool(os.getenv("ENABLE_BOARD_GAMES"), default=True),
         enable_voice_tts=_parse_bool(os.getenv("ENABLE_VOICE_TTS"), default=True),
         enable_safety_guardrail=_parse_bool(os.getenv("ENABLE_SAFETY_GUARDRAIL"), default=True),

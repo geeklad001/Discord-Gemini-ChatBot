@@ -4,6 +4,23 @@
 
 ---
 
+## [v2.4.1] - 2026-12-03
+
+本次更新聚焦於 **《殭屍學園》Wiki Phase 6《Reboot（重製版）》專區正式擴充入庫**、**12/02 Naver Cafe 每日增量更新**與 **知識庫健康度修復**：
+
+### 🌟 重點更新內容
+
+* **🔄 《Reboot（重製版）》系統／職業／破滅的裂隙／速刷與頭目攻略專檔入庫（29 卡）**
+  * **全新專區知識庫**（[data/game_wiki/reboot_mode.md](data/game_wiki/reboot_mode.md) `29` 卡，連同 [data/game_wiki/reboot_story.md](data/game_wiki/reboot_story.md) `6` 卡合計 `35` 卡）：完整彙整 Namuwiki、Naver Cafe 官方公告與攻略、Notion 繁中翻譯對照、Discord 7 頻道繁中實戰精華與 FB 社團攻略等 6 份原文歸檔，涵蓋重啟成長／專武系統、`Heroes` 原創職業機制（鎖定台灣玩家通稱 `球棒`／`綠弓`／`拖鞋`）、《破滅的裂隙》季賽與礦團／強化券速刷（鎖定 `速刷票・刷票`），以及進擊 Act 1–3／Heroes Act 1 頭目打法；全數通過兩輪獨立引用稽核與無 `--force` `promote` 入庫。
+* **📅 2026-12-02 Naver Cafe 每日增量更新與實測勘誤**
+  * **9 週年魔法高校 & 聖誕活動補遺**（[data/game_wiki/anniv9_magic_high.md](data/game_wiki/anniv9_magic_high.md) 擴充至 `23` 卡、[data/game_wiki/christmas_events.md](data/game_wiki/christmas_events.md) 更新 `16` 卡）：釐清 `고대 괴수의 힘` 增幅機制、`드래곤 하트 조각` 進度鏈與黑龍通關取得，並補齊刻印後 `60사이클` 實戰計時、出入口共享地城秒退與《聖誕快車 2》生板／照相館互動規則。
+* **🩹 知識庫健康度修復與譯名對齊**
+  * **關聯修復與譯名統一**（[data/game_wiki/slang.md](data/game_wiki/slang.md)、[data/game_wiki/reboot_story.md](data/game_wiki/reboot_story.md)）：移除 `slang.md` 失效關聯 ID `slang_level_req`，並將重啟劇情中的機械手臂角色稱呼統一對齊為 `藍拳頭／金屬拳頭`。
+* **📚 文件同步與測試驗證**
+  * **文件與測試更新**（[AGENTS.md](AGENTS.md)、[docs/WIKI_IMPLEMENTATION_PLAN.md](docs/WIKI_IMPLEMENTATION_PLAN.md)、[tests/test_core_pipeline_and_cogs.py](tests/test_core_pipeline_and_cogs.py)）：同步知識庫檔案清單與 Phase 6 完成進度，並修正 `WikiSearchView` 展開全文分頁測試改為選取結果中的多頁長條目（因搜尋「椅子」時新入庫的 `reboot_role_chair_medic` 微知識卡正確躍升第 1 名）；正式知識庫累計 `338` 筆條目（`0` 錯誤、`0` 警告），全套件實測通過 **160 項單元與回歸測試**。
+
+---
+
 ## [v2.4.0] - 2026-12-02
 
 本次更新為全方位功能與體驗大改版：完成 **Wiki Pending 待審佇列與 Git 風格 Diff 審查流程**、**F5-TTS 日文繞過／數字口語正規化／短句防吞字三合一修復**、**《殭屍學園》劇情總覽 RAG 修復、台韓譯名口徑分離與世界觀／Division／Reboot 主線故事補完（42 卡）**、**`!help` 精簡重構與互動選單**，以及 **Gemma 4 高可用末段備援整合**，並全數結案雙伺服器 6 筆使用者回饋。

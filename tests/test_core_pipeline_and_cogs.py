@@ -530,7 +530,20 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
                     if opt.description:
                         self.assertLessEqual(len(opt.description), 100)
 
-        # Toggle expanded full view on focused mega-glossary and test full-text subpage
+        # Toggle expanded full view on a focused multi-page mega-glossary and test full-text subpage
+        multi_page_idx = next(
+            (
+                i
+                for i, e in enumerate(view.entries)
+                if view.focused_snippets.get(e["id"], ("", False))[1]
+                and len((e.get("body") or "").strip()) > 3200
+            ),
+            None,
+        )
+        self.assertIsNotNone(multi_page_idx)
+        view.idx = multi_page_idx
+        view._rebuild_items()
+
         fake_interaction = MagicMock()
         fake_interaction.response = MagicMock()
         fake_interaction.response.edit_message = AsyncMock()

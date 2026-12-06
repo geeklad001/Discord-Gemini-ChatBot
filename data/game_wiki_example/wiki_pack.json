@@ -1,0 +1,74 @@
+{
+  "pack_name": "範例遊戲知識庫",
+  "display_title": "範例知識庫",
+  "icon": "📚",
+  "header_prefix": "範例知識庫",
+  "character_csv_file": "character_translations_tw.csv",
+  "image_catalog_file": "image_catalog.json",
+  "categories": {
+    "guide": "玩法與系統指南",
+    "slang": "黑話與術語對照",
+    "character": "角色設定",
+    "community_contrib": "社群補充與勘誤"
+  },
+  "category_aliases": {
+    "目錄": "guide",
+    "指南": "guide",
+    "攻略": "guide",
+    "黑話": "slang",
+    "術語": "slang",
+    "縮寫": "slang",
+    "角色": "character",
+    "補充": "community_contrib",
+    "社群補充": "community_contrib",
+    "群友補充": "community_contrib"
+  },
+  "domain_triggers": [
+    "範例知識庫",
+    "範例副本",
+    "示範術語"
+  ],
+  "common_kr_stopwords": [],
+  "generic_keywords": [
+    "模式",
+    "角色",
+    "劇情",
+    "攻略",
+    "基本規則",
+    "核心機制",
+    "詳細說明"
+  ],
+  "modifier_chapter_tokens": [
+    "ep0",
+    "ep1",
+    "ep2",
+    "ep3",
+    "ep4",
+    "ep.0",
+    "ep.1",
+    "ep.2",
+    "ep.3",
+    "ep.4",
+    "第一章",
+    "第二章",
+    "第三章",
+    "第四章"
+  ],
+  "query_synonyms": {},
+  "group_query_cues": [
+    "故事",
+    "劇情",
+    "主線",
+    "世界觀",
+    "時間軸"
+  ],
+  "story_overview_query_cues": [
+    "故事",
+    "劇情",
+    "主線",
+    "世界觀",
+    "時間軸"
+  ],
+  "tool_description": "查詢本地範例知識庫（Contextual-LightRAG）。可依關鍵字查詢術語對照、玩法指南與攻略導覽連結。",
+  "rag_banner": "🎯【{display_title} 參考資料（嚴格依資料回答）】"
+}

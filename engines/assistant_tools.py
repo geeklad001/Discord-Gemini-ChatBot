@@ -191,14 +191,55 @@ def add_flashcard_card(
 
 def lookup_game_wiki(query: str) -> str:
     """
-    查詢《殭屍學園 (Zombie High School / 좀비고등학교)》本地結構化知識庫（Contextual-LightRAG）。
-    當遇到《殭屍學園》角色、世界觀與各系列主線劇情（如經典篇、像素劇集、進擊的殭屍、啟示錄、Heroes 等；若某系列尚無詳細紀錄則應坦白說明而非編造細節）、遊戲模式、職業射程機制、AU 活動，
-    或韓服房間列表縮寫、韓文初聲縮寫（如 'ㄷㅋㅈ'、'34퀸'、'클모'、'오더'、'조건x'、'prace'）時，
-    必須調用此工具查詢官方設定與黑話定義，嚴禁自行猜測韓文縮寫或腦補設定！
+    查詢本地結構化遊戲／社群知識庫（Contextual-LightRAG）。
+    當遇到已掛載知識庫中的角色設定、世界觀劇情、玩法機制、攻略導覽、或社群黑話與外文縮寫時，
+    主動調用此工具查詢真實條目與術語定義，嚴禁自行猜測縮寫或腦補未收錄之設定！
     參數:
-      query: 欲查詢的關鍵字（支援繁中譯名、韓文原文、韓文初聲縮寫或房名詞彙，可同時傳入多個空白分隔的關鍵字）。
+      query: 欲查詢的關鍵字（支援繁中詞條、外文原文、縮寫或分類別名，可同時傳入多個空白分隔的關鍵字）。
     """
     return game_wiki_engine.lookup_game_wiki_tool_impl(query)
+
+
+def send_game_wiki_image(query: str) -> str:
+    """
+    查詢並排程發送已收錄之遊戲／社群攻略參考圖（地圖、數值表、機制圖解等）至目前頻道，並自動附上完整原作者與出處連結。
+    僅在使用者明確詢問需要看圖、路線圖、地圖、圖解、數值表或參考攻略圖時呼叫；若查無精選圖片，嚴禁自行捏造圖片網址或假裝圖表存在。
+    參數:
+      query: 欲尋找攻略圖片的關鍵字（例如模式名稱、關卡名稱、圖表主題或詞條名稱）。
+    """
+    imgs = game_wiki_engine.search_wiki_images(query, max_results=2)
+    if not imgs:
+        return (
+            f"目前手邊精選攻略圖庫中找不到與「{query}」相符的參考圖片。"
+            "請如實告知目前沒有收錄此主題的圖片（切勿自行捏造圖片網址或 Markdown 圖片連結）。"
+        )
+
+    queued = game_wiki_engine.queue_wiki_images(imgs, max_per_turn=2)
+    if not queued:
+        return (
+            "本回合已排程附圖達上限（最多 2 張），無法再額外附加圖片。"
+            "請直接依文字資料回覆，切勿捏造其他圖片網址。"
+        )
+
+    lines = [
+        f"已為「{query}」排程附上以下 {len(queued)} 張精選攻略圖，系統將於你回覆後自動附上／轉發圖片並標註來源出處（請勿自行輸出假圖片網址或假 Markdown 圖床連結）："
+    ]
+    for idx, item in enumerate(queued, start=1):
+        title = str(item.get("title") or "攻略參考圖").strip()
+        src_channel = str(item.get("source_channel_name") or "").strip()
+        src_label = str(item.get("source_label") or "").strip()
+        src_place = f"#{src_channel}" if src_channel else (src_label or "精選圖庫")
+        src_author = str(item.get("source_author") or "社群整理").strip()
+        note = str(item.get("note") or "").strip()
+        src_url = str(item.get("source_url") or "").strip()
+
+        detail_parts = [f"來源：{src_place}", f"作者：{src_author}"]
+        if note:
+            detail_parts.append(f"附註提醒：{note}")
+        if src_url:
+            detail_parts.append(f"原始連結：{src_url}")
+        lines.append(f"{idx}. 【{title}】（{'｜'.join(detail_parts)}）")
+    return "\n".join(lines)
 
 
 def _resolve_tool_channel_id(msg: Optional[discord.Message], *, for_lifesim: bool = False) -> int:
@@ -613,7 +654,7 @@ def get_scoped_tools(
     """
     【小模型 Tool Scoping 動態工具瘦身】
     針對 gemini-flash-lite 等輕量模型，在非 TRPG 跑團情境下自動卸載 RPG 工具，
-    並僅在啟用對應模組且處於相關情境時才掛載單字卡、《殭屍學園》知識庫與桌遊/人生模擬工具。
+    並僅在啟用對應模組且處於相關情境時才掛載單字卡、社群知識庫與桌遊/人生模擬工具。
     """
     tools = [
         record_memory,
@@ -624,6 +665,7 @@ def get_scoped_tools(
         submit_user_feedback,
     ]
     if enable_game_wiki:
+        tools.insert(0, send_game_wiki_image)
         tools.insert(0, lookup_game_wiki)
     if include_boardgames:
         tools.extend([

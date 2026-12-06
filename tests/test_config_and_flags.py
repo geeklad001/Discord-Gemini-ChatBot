@@ -66,6 +66,7 @@ class TestConfigAndFlags(unittest.TestCase):
             "ENABLE_JAPANESE_MODE": "false",
             "ENABLE_FLASHCARD_MODE": "false",
             "ENABLE_GAME_WIKI": "false",
+            "GAME_WIKI_DIR": " ../CustomWikiPack ",
             "ENABLE_VOICE_TTS": "false",
             "ENABLE_USER_VOICE_CLONE": "true",
             "ENABLE_SAFETY_GUARDRAIL": "false",
@@ -89,6 +90,7 @@ class TestConfigAndFlags(unittest.TestCase):
             self.assertFalse(s.enable_japanese_mode)
             self.assertFalse(s.enable_flashcard_mode)
             self.assertFalse(s.enable_game_wiki)
+            self.assertEqual(s.game_wiki_dir, "../CustomWikiPack")
             self.assertFalse(s.enable_voice_tts)
             self.assertTrue(s.enable_user_voice_clone)
             self.assertFalse(s.enable_safety_guardrail)
@@ -125,6 +127,7 @@ class TestConfigAndFlags(unittest.TestCase):
         )
         names_all = {fn.__name__ for fn in tools_all}
         self.assertIn("lookup_game_wiki", names_all)
+        self.assertIn("send_game_wiki_image", names_all)
         self.assertIn("add_flashcard_card", names_all)
         self.assertIn("rpg_roll_check", names_all)
         self.assertIn("boardgame_play_move", names_all)
@@ -139,6 +142,7 @@ class TestConfigAndFlags(unittest.TestCase):
         )
         names_starter = {fn.__name__ for fn in tools_starter}
         self.assertNotIn("lookup_game_wiki", names_starter)
+        self.assertNotIn("send_game_wiki_image", names_starter)
         self.assertNotIn("add_flashcard_card", names_starter)
         self.assertNotIn("rpg_roll_check", names_starter)
         self.assertNotIn("boardgame_play_move", names_starter)
@@ -163,7 +167,7 @@ class TestConfigAndFlags(unittest.TestCase):
         )
         emb = build_help_overview_embed(starter)
         field_names = [f.name for f in emb.fields]
-        self.assertFalse(any("殭屍學園" in n for n in field_names))
+        self.assertFalse(any("知識庫" in n for n in field_names))
         self.assertFalse(any("單字" in n for n in field_names))
         self.assertFalse(any("桌遊" in n for n in field_names))
         self.assertFalse(any("語音朗讀" in n for n in field_names))
@@ -183,7 +187,7 @@ class TestConfigAndFlags(unittest.TestCase):
         )
         emb_full = build_help_overview_embed(full)
         field_names_full = [f.name for f in emb_full.fields]
-        self.assertTrue(any("殭屍學園" in n for n in field_names_full))
+        self.assertTrue(any("知識庫" in n for n in field_names_full))
         self.assertTrue(any("單字" in n for n in field_names_full))
         self.assertTrue(any("桌遊" in n for n in field_names_full))
         self.assertTrue(any("語音朗讀" in n for n in field_names_full))

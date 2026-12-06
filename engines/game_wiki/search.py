@@ -7,16 +7,9 @@ import re
 from typing import Optional
 
 from engines.game_wiki.constants import (
-    _AU_EXPLICIT_CUES,
-    _CATEGORY_QUERY_ALIASES,
     _CJK_HANGUL_CHAR_RE,
     _DELIM_SPLIT_RE,
-    _EVOLUTION_EXPLICIT_CUES,
-    _GENERIC_GAME_KEYWORDS,
-    _MODIFIER_CHAPTER_TOKENS,
-    _QUERY_SYNONYMS_LOWER,
     _SHORT_QUALIFIER_STOP_CHARS,
-    _STORY_OVERVIEW_QUERY_CUES,
     _WHITESPACE_RE,
 )
 from engines.game_wiki.loader import (
@@ -35,6 +28,13 @@ from engines.game_wiki.nlp import (
     _strip_query_filler,
     _token_in_text,
 )
+from engines.game_wiki.pack import (
+    get_active_wiki_hooks,
+    get_category_aliases,
+    get_generic_keywords,
+    get_modifier_chapter_tokens,
+    get_query_synonyms_lower,
+)
 
 _TABLE_SEP_RE = re.compile(r"[\|\s:\-]+")
 _BULLET_LINE_RE = re.compile(r"^[-*]\s+")
@@ -43,28 +43,33 @@ _BOLD_TEXT_RE = re.compile(r"\*\*(.+?)\*\*")
 
 
 def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) -> dict:
-    """萃取核心查詢詞、同義詞群、韓服房名解析與三維座標消歧義提醒。"""
+    """萃取核心查詢詞、同義詞群、座標與外部 pack hooks 擴充旗標。"""
+    generic_keywords = get_generic_keywords()
+    modifier_tokens = get_modifier_chapter_tokens()
+    query_synonyms_lower = get_query_synonyms_lower()
+    hooks = get_active_wiki_hooks()
+
     text_lower = query_text.lower()
     text_compact = _WHITESPACE_RE.sub("", text_lower)
     core_query = _strip_query_filler(text_lower)
     core_tokens = [
         t for t in _DELIM_SPLIT_RE.split(core_query)
-        if len(t) >= 2 and t not in _GENERIC_GAME_KEYWORDS and t not in _MODIFIER_CHAPTER_TOKENS
+        if len(t) >= 2 and t not in generic_keywords and t not in modifier_tokens
     ]
     query_subterms = [
         st for st in _extract_chinese_subterms(core_query)
-        if st.lower() not in _MODIFIER_CHAPTER_TOKENS
+        if st.lower() not in modifier_tokens
     ]
 
     token_groups: list[tuple[str, ...]] = []
     expanded_alias_set: set[str] = set()
     for ct in core_tokens:
-        syns = _QUERY_SYNONYMS_LOWER.get(ct, ())
+        syns = query_synonyms_lower.get(ct, ())
         token_groups.append(tuple(dict.fromkeys((ct,) + syns)))
         expanded_alias_set.update(syns)
 
     if not expanded_alias_set and len(text_compact) <= 8:
-        for syn_k, syn_vals in _QUERY_SYNONYMS_LOWER.items():
+        for syn_k, syn_vals in query_synonyms_lower.items():
             if syn_k in text_lower:
                 expanded_alias_set.update(syn_vals)
                 if not token_groups:
@@ -79,46 +84,36 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
 
     dynamic_notes, extra_boost_keywords = _analyze_dynamic_room_patterns(query_text)
     coords = _detect_query_coordinates(query_text)
-    if (
-        allow_bare_chapter_disambig
-        and coords["chapters"]
-        and not coords["series"]
-        and not coords["timelines"]
-    ):
-        ch_list = "、".join(sorted(c.upper() for c in coords["chapters"]))
-        dynamic_notes.append(
-            f"🔀 **【跨系列與新舊版本章節消歧義提醒（偵測到未指明系列的章節詞：{ch_list}）】**：\n"
-            f"  * 在《殭屍學園》中，`{ch_list}` 同時存在於多個完全不同的系列與時間線：\n"
-            "    1. **經典原版《進擊的殭屍 (진격의 좀비)》** EP.0~EP.3（舊版主線故事）\n"
-            "    2. **10 週年重製版《Reboot (리부트)》** 1部《破滅的裂隙》/ 2部《絕望的種子》/ 3部《鬥志的火種》（劇情與關卡重新編排）\n"
-            "    3. **《英雄模式 (Heroes / H1~H4)》**（反派／實驗體視角副本）\n"
-            "    4. **《Division (디비전 / D1~D3)》**（第二季主線副本）\n"
-            "  * **回答原則**：在群友還沒明確講出是哪一個系列或新舊版之前，**嚴禁自行猜測並混拼不同系列的劇情或攻略**！請先簡短列出上述常見選項並反問對方想查哪一個（或請他補充模式名稱）。"
-        )
 
-    has_story_cue = any(c in text_lower for c in _STORY_OVERVIEW_QUERY_CUES)
-    has_au_cue = any(c in text_lower for c in _AU_EXPLICIT_CUES)
-    has_evo_cue = any(c in text_lower for c in _EVOLUTION_EXPLICIT_CUES)
-    is_story_overview_query = bool(
-        has_story_cue and not has_au_cue and not coords["chapters"] and not coords["series"]
-    )
-
-    return {
+    query_ctx: dict = {
         "text_lower": text_lower,
         "text_compact": text_compact,
         "core_tokens": core_tokens,
         "query_subterms": query_subterms,
         "token_groups": token_groups,
         "expanded_alias_set": expanded_alias_set,
+        "query_synonyms_lower": query_synonyms_lower,
         "short_qualifiers": short_qualifiers,
         "dynamic_notes": dynamic_notes,
         "extra_boost_keywords": extra_boost_keywords,
         "coords": coords,
-        "has_story_cue": has_story_cue,
-        "has_au_cue": has_au_cue,
-        "has_evo_cue": has_evo_cue,
-        "is_story_overview_query": is_story_overview_query,
+        "_hooks": hooks,
     }
+
+    if hooks is not None and hasattr(hooks, "prepare_search_flags"):
+        hook_flags = hooks.prepare_search_flags(query_text, query_ctx, allow_bare_chapter_disambig)
+        if isinstance(hook_flags, dict):
+            extra_notes = hook_flags.get("extra_dynamic_notes")
+            if extra_notes:
+                dynamic_notes.extend(str(n) for n in extra_notes if str(n).strip())
+            extra_kws = hook_flags.get("extra_boost_keywords")
+            if extra_kws:
+                extra_boost_keywords.update(str(k).lower() for k in extra_kws if str(k).strip())
+            for fk, fv in hook_flags.items():
+                if fk not in ("extra_dynamic_notes", "extra_boost_keywords", "_hooks"):
+                    query_ctx[fk] = fv
+
+    return query_ctx
 
 
 def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, int, bool]:
@@ -129,6 +124,7 @@ def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, i
     token_groups = query_ctx["token_groups"]
     expanded_alias_set = query_ctx["expanded_alias_set"]
     extra_boost_keywords = query_ctx["extra_boost_keywords"]
+    query_synonyms_lower = query_ctx.get("query_synonyms_lower") or {}
 
     specific_score = 0.0
     generic_score = 0.0
@@ -169,7 +165,7 @@ def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, i
                     if (
                         kw_l == text_lower
                         or kw_compact == text_compact
-                        or (text_compact in _QUERY_SYNONYMS_LOWER and kw_l in expanded_alias_set)
+                        or (text_compact in query_synonyms_lower and kw_l in expanded_alias_set)
                     ):
                         exact_kw_matched = True
                     direct_kw_hit_count += 1
@@ -191,7 +187,7 @@ def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, i
                     kw_l == text_lower
                     or kw_compact == text_compact
                     or (
-                        text_compact in _QUERY_SYNONYMS_LOWER
+                        text_compact in query_synonyms_lower
                         and (kw_l in expanded_alias_set or kw_compact in expanded_alias_set)
                     )
                 ):
@@ -381,35 +377,13 @@ def _score_single_entry(entry: dict, query_ctx: dict) -> float:
         entry, specific_score, exact_kw_matched, query_ctx
     )
 
-    if query_ctx.get("is_story_overview_query"):
-        cat = entry.get("category")
-        if cat == "story_arc" and entry.get("chapter") == "all":
-            eid = entry["id"]
-            if eid == "story_p5_timeline_architecture":
-                specific_score = max(specific_score, 12.0) + 26.0
-                matched_specific_kws = max(matched_specific_kws, 2)
-            elif eid in (
-                "story_p5_worldview_school",
-                "story_p5_pixel_drama_classic",
-                "story_p5_jinjom_classic_overview",
-                "story_p5_apo_overview_early",
-                "story_p5_heroes_overview",
-                "story_p5_reporter_p_s1_ending",
-                "story_p7_division_overview",
-                "story_p6_reboot_overview",
-            ):
-                specific_score = max(specific_score, 8.0) + 14.0
-                matched_specific_kws = max(matched_specific_kws, 1)
-        elif cat == "au_series" and not query_ctx.get("has_au_cue"):
-            specific_score *= 0.25
-        elif cat == "evolution" and not query_ctx.get("has_evo_cue"):
-            specific_score *= 0.30
-    elif (
-        query_ctx.get("has_story_cue")
-        and not query_ctx.get("has_au_cue")
-        and entry.get("category") == "au_series"
-    ):
-        specific_score *= 0.30
+    hooks = query_ctx.get("_hooks")
+    if hooks is not None and hasattr(hooks, "score_entry_adjustments"):
+        adj = hooks.score_entry_adjustments(entry, specific_score, matched_specific_kws, query_ctx)
+        if isinstance(adj, tuple) and len(adj) == 2:
+            specific_score, matched_specific_kws = float(adj[0]), int(adj[1])
+        elif isinstance(adj, (int, float)):
+            specific_score = float(adj)
 
     if specific_score <= 0:
         return 0.0
@@ -460,7 +434,7 @@ def search_wiki_entries(
 ) -> dict:
     """
     混合式精準檢索 + LightRAG 1-hop 實體關聯展開 + CRAG 精準度評分 + 三維座標消歧義：
-    1. 區分「泛用遊戲大類詞（如 殭屍學園、좀고、PVE）」與「跨系列章節修飾詞（如 EP1、第一章）」，
+    1. 區分「泛用大類詞（如 模式、攻略、PVE）」與「跨系列章節修飾詞（如 EP1、第一章）」，
        單憑命中泛用詞或孤立章節詞不計入有效專有分數，防止跨系列撞車與拿無關條目餵給小模型。
     2. 支援 YAML V2 座標鎖定（series × timeline × chapter）、subject+aspects 雙層加權，以及 supersedes 軟屏蔽。
     3. 回傳 max_specific_score 供上層判定是否應直接觸發「不知道就直說 (Selective Abstention)」拒答閘門。
@@ -495,21 +469,12 @@ def search_wiki_entries(
             else:
                 scored_lore.append((total_score, entry))
 
-    has_story_cue = bool(query_ctx.get("has_story_cue"))
+    hooks = query_ctx.get("_hooks")
 
     def _entry_rank_key(item: tuple[float, dict]) -> tuple:
-        score, item_entry = item
-        if has_story_cue:
-            eid = item_entry["id"]
-            is_story_arc = 0 if item_entry.get("category") == "story_arc" else 1
-            if eid == "story_p5_timeline_architecture":
-                arch_pri = 0
-            elif any(tok in eid for tok in ("overview", "worldview", "pixel_drama", "s1_ending")):
-                arch_pri = 1
-            else:
-                arch_pri = 2
-            return (-score, is_story_arc, arch_pri, eid)
-        return (-score, item_entry["id"])
+        if hooks is not None and hasattr(hooks, "entry_rank_key"):
+            return hooks.entry_rank_key(item, query_ctx)
+        return (-item[0], item[1]["id"])
 
     scored_slang.sort(key=lambda x: (-x[0], x[1]["id"]))
     scored_lore.sort(key=_entry_rank_key)
@@ -545,6 +510,7 @@ def search_wiki_entries(
 
 def _extract_focus_search_terms(query_text: str) -> tuple[str, list[str]]:
     """從查詢字串抽取用於長表段落摘錄的精簡檢索詞組。"""
+    query_synonyms_lower = get_query_synonyms_lower()
     q_lower = (query_text or "").strip().lower()
     q_compact = _WHITESPACE_RE.sub("", q_lower)
     core_q = _strip_query_filler(q_lower)
@@ -559,7 +525,7 @@ def _extract_focus_search_terms(query_text: str) -> tuple[str, list[str]]:
         if not t:
             continue
         raw_terms.append(t)
-        raw_terms.extend(_QUERY_SYNONYMS_LOWER.get(t, ()))
+        raw_terms.extend(query_synonyms_lower.get(t, ()))
         stem = _strip_korean_particles(t)
         if stem and stem != t:
             raw_terms.append(stem)
@@ -666,7 +632,7 @@ def extract_focused_entry_body(
     lines = body.splitlines()
     header_line = ""
     start_idx = 0
-    if lines and lines[0].startswith("【《殭屍學園》"):
+    if lines and lines[0].startswith("【") and "】" in lines[0]:
         header_line = lines[0]
         start_idx = 1
 
@@ -813,7 +779,7 @@ def search_wiki_interactive(query_text: str, max_results: int = 20) -> dict:
         }
 
     q_compact = _WHITESPACE_RE.sub("", q.lower())
-    cat_key = _CATEGORY_QUERY_ALIASES.get(q_compact)
+    cat_key = get_category_aliases().get(q_compact)
     if cat_key:
         cat_entries = list_wiki_entries_by_category(cat_key)
         return {

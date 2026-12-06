@@ -142,7 +142,7 @@
 - **🎛️ 常用功能開關（想開就寫 `true`，想關就寫 `false`）**：
   - `ENABLE_BOARD_GAMES=true`：桌遊大廳（黑白棋／西洋棋／四子棋／五子棋）與 🌍 **80億分之1** 人生模擬（新手版預設開啟）
   - `ENABLE_VOICE_TTS=true`：語音頻道免費 Edge-TTS 朗讀（新手版預設開啟；不想裝 FFmpeg 可改 `false`）
-  - `ENABLE_GAME_WIKI=false`：《殭屍學園》韓服黑話與圖鑑知識庫（有玩這款遊戲再改 `true`）
+  - `ENABLE_GAME_WIKI=false`：遊戲與社群知識庫（可搭配 `GAME_WIKI_DIR` 掛載外部知識包；想用再改 `true`）
   - `ENABLE_FLASHCARD_MODE=false`：日語 Anki 單字卡與搶答測驗（想背日文單字再改 `true`）
   - `ENABLE_JAPANESE_MODE=false`：日語雙頻道共學模式（想學日文雙語翻譯小卡再改 `true`）
   - `ENABLE_SAFETY_GUARDRAIL=false`：本地防 Prompt 注入與防白嫖護欄（大型公開社群建議改 `true`）
@@ -209,7 +209,7 @@
 ### Q7：我想改機器人的說話個性（Prompt）或擴充知識庫，每次都要重開機器人嗎？
 - **不用重開！**
   - 機器人的日常說話個性寫在 `prompts/` 資料夾中 `.env` 指定的檔案（新手版預設為 `prompts/general_prompt_starter.txt`），你可以直接用記事本修改存檔。
-  - 改完人設文字、擴充 `data/game_wiki/` 知識庫，或調整 `.env` 的動態模型開關後，直接在頻道輸入 **`!reload`**（限管理員或擁有者）就能**免重啟立即熱重載**！
+  - 改完人設文字、擴充知識庫（詳見 `data/game_wiki_example/README.md`），或調整 `.env` 的動態模型開關後，直接在頻道輸入 **`!reload`**（限管理員或擁有者）就能**免重啟立即熱重載**！
 
 ---
 祝使用愉快！快去跟你的專屬 AI 機器人聊天、跑團、玩桌遊吧！🎉

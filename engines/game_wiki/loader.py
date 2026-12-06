@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import re
-import sys
 import threading
 import urllib.parse
 from pathlib import Path
@@ -12,16 +11,19 @@ from typing import Optional
 
 from engines.game_wiki import constants
 from engines.game_wiki.constants import (
-    CATEGORY_LABELS,
     _BODY_TERM_EXTRACT_RE,
     _FRONTMATTER_BLOCK_RE,
-    _GENERIC_GAME_KEYWORDS,
     _HANGUL_RE,
     _HANGUL_SYLLABLE_ONLY_RE,
-    _MODIFIER_CHAPTER_TOKENS,
     _SUBJECT_SPLIT_RE,
     _WHITESPACE_RE,
     logger,
+)
+from engines.game_wiki.pack import (
+    get_active_wiki_pack,
+    get_generic_keywords,
+    get_modifier_chapter_tokens,
+    resolve_wiki_paths,
 )
 
 _WIKI_LOCK = threading.RLock()
@@ -32,7 +34,7 @@ _WIKI_CACHE: dict = {
     "entries": [],          # list[dict]
     "entries_by_id": {},    # dict[str, dict]
 }
-_CACHE_PATHS: tuple[str, str] = ("", "")
+_CACHE_PATHS: tuple[str, str, str] = ("", "", "")
 
 _CSV_URL_PAREN_RE = re.compile(r"\(https?://[^\)]+\)")
 _CSV_TW_TAG_RE = re.compile(r"\(\s*台服\s*\)")
@@ -127,14 +129,9 @@ def _split_csv_translation_sources(
 
 
 def _resolve_paths() -> tuple[Path, Path, Path]:
-    """動態解析知識庫路徑，相容執行期對 engines.game_wiki_engine 的 monkeypatch。"""
-    facade = sys.modules.get("engines.game_wiki_engine")
-    if facade is None:
-        return constants.WIKI_DIR, constants.CHAR_CSV_PATH, constants.COMMUNITY_WIKI_PATH
-    wiki_dir = getattr(facade, "WIKI_DIR", constants.WIKI_DIR)
-    char_csv = getattr(facade, "CHAR_CSV_PATH", constants.CHAR_CSV_PATH)
-    comm_path = getattr(facade, "COMMUNITY_WIKI_PATH", constants.COMMUNITY_WIKI_PATH)
-    return wiki_dir, char_csv, comm_path
+    """動態解析知識庫路徑，委派至 `pack.resolve_wiki_paths()` 以支援外部 pack 與 monkeypatch。"""
+    paths = resolve_wiki_paths()
+    return paths["entries_dir"], paths["char_csv_path"], paths["community_wiki_path"]
 
 
 def _strip_outer_quotes(part: str) -> str:
@@ -206,8 +203,17 @@ def parse_resource_link(raw_item: str) -> tuple[str, str]:
     return (label, url)
 
 
-def _build_entry_search_index(entry: dict) -> dict:
+def _build_entry_search_index(
+    entry: dict,
+    generic_keywords: Optional[set[str]] = None,
+    modifier_tokens: Optional[set[str]] = None,
+) -> dict:
     """於載入階段預先計算正規化檢索欄位，避免每次搜尋對全部條目重複執行正則表達式與字串清洗。"""
+    if generic_keywords is None:
+        generic_keywords = get_generic_keywords()
+    if modifier_tokens is None:
+        modifier_tokens = get_modifier_chapter_tokens()
+
     name_zh_lower = (entry.get("name_zh") or "").lower()
     name_kr_lower = (entry.get("name_kr") or "").lower()
     subject_lower = (entry.get("subject") or "").strip().lower()
@@ -230,7 +236,7 @@ def _build_entry_search_index(entry: dict) -> dict:
         keywords_compact.append(kw_c)
         if not kw_l or (len(kw_l) == 1 and ord(kw_l[0]) < 0xAC00):
             continue
-        is_generic = kw_l in _GENERIC_GAME_KEYWORDS or kw_l in _MODIFIER_CHAPTER_TOKENS
+        is_generic = kw_l in generic_keywords or kw_l in modifier_tokens
         is_short_ascii = kw_l.isascii() and kw_l.isalnum() and len(kw_l) <= 3
         has_hangul = bool(_HANGUL_RE.search(kw_l))
         keywords_index.append((kw_l, kw_c, is_generic, is_short_ascii, has_hangul))
@@ -278,10 +284,16 @@ def _build_entry_search_index(entry: dict) -> dict:
     return entry
 
 
-def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
+def _parse_markdown_wiki_file(
+    file_path: Path,
+    *,
+    pack: Optional[dict] = None,
+    generic_keywords: Optional[set[str]] = None,
+    modifier_tokens: Optional[set[str]] = None,
+) -> list[dict]:
     """
-    解析單一 data/game_wiki/*.md 檔案中的結構化條目。
-    支援標準 YAML Frontmatter，並自動確保每個條目皆具備 Contextual Retrieval 全知脈絡標頭。
+    解析單一知識庫 `.md` 檔案中的結構化條目。
+    支援標準 YAML Frontmatter（含可選 `images` 欄位），並自動確保每個條目皆具備 Contextual Retrieval 全知脈絡標頭。
     """
     try:
         content = file_path.read_text(encoding="utf-8")
@@ -292,6 +304,13 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
     matches = list(_FRONTMATTER_BLOCK_RE.finditer(content))
     if not matches:
         return []
+
+    if pack is None:
+        pack = get_active_wiki_pack()
+    categories = pack.get("categories") or constants.CATEGORY_LABELS
+    header_prefix = str(pack.get("header_prefix") or "").strip()
+    display_title = str(pack.get("display_title") or pack.get("pack_name") or "").strip()
+    prefix_part = header_prefix or (display_title if display_title and display_title != "社群知識庫" else "")
 
     parsed_entries: list[dict] = []
     for idx, match in enumerate(matches):
@@ -317,6 +336,8 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             "freshness": "stable",
             "guide_url": "",
             "resource_links": [],
+            "images": [],
+            "image_paths": [],
             "supersedes": [],
             "keywords": [],
             "related_ids": [],
@@ -331,7 +352,10 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             v = v.strip()
             if "#" in v and "http" not in v.lower():
                 v = _YAML_COMMENT_SPLIT_RE.split(v, maxsplit=1)[0].strip()
-            if k in ("keywords", "related_ids", "aspects", "supersedes", "resource_links"):
+            if k in (
+                "keywords", "related_ids", "aspects", "supersedes",
+                "resource_links", "images", "image_paths",
+            ):
                 meta[k] = _parse_list_field(v)
             elif k in (
                 "id", "category", "name_zh", "name_kr", "name_tw", "name_kr_cn",
@@ -345,7 +369,7 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             continue
 
         cat = str(meta["category"]).strip()
-        cat_label = CATEGORY_LABELS.get(cat, cat)
+        cat_label = categories.get(cat, cat)
         name_zh = str(meta["name_zh"]).strip()
         name_kr = str(meta["name_kr"]).strip()
         name_tw = str(meta["name_tw"]).strip()
@@ -360,8 +384,15 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
         freshness = str(meta["freshness"]).strip().lower() or "stable"
         guide_url = str(meta["guide_url"]).strip()
         supersedes = list(meta["supersedes"]) if isinstance(meta["supersedes"], list) else []
+        images_raw = list(meta["images"]) if isinstance(meta["images"], list) else []
+        image_paths_raw = list(meta["image_paths"]) if isinstance(meta["image_paths"], list) else []
+        if images_raw and not image_paths_raw:
+            image_paths_raw = list(images_raw)
+        elif image_paths_raw and not images_raw:
+            images_raw = list(image_paths_raw)
 
-        if not body_text.startswith("【《殭屍學園》"):
+        first_line = body_text.splitlines()[0] if body_text else ""
+        if not (first_line.startswith("【") and "】" in first_line):
             kr_part = f" ({name_kr})" if name_kr and name_kr not in name_zh else ""
             meta_tags: list[str] = []
             if timeline == "classic":
@@ -377,7 +408,10 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             elif updated_at:
                 meta_tags.append(f"基準：{updated_at}")
             meta_suffix = f"｜{'｜'.join(meta_tags)}" if meta_tags else ""
-            header = f"【《殭屍學園》[{cat_label}] — {name_zh}{kr_part}{meta_suffix}】"
+            if prefix_part:
+                header = f"【{prefix_part}[{cat_label}] — {name_zh}{kr_part}{meta_suffix}】"
+            else:
+                header = f"【[{cat_label}] — {name_zh}{kr_part}{meta_suffix}】"
             body_text = f"{header}\n{body_text}"
 
         raw_kws = list(meta["keywords"]) if isinstance(meta["keywords"], list) else []
@@ -431,6 +465,8 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             "freshness": freshness,
             "guide_url": guide_url,
             "resource_links": list(meta["resource_links"]) if isinstance(meta["resource_links"], list) else [],
+            "images": images_raw,
+            "image_paths": image_paths_raw,
             "supersedes": supersedes,
             "superseded_by": [],
             "keywords": dedup_kws,
@@ -438,18 +474,36 @@ def _parse_markdown_wiki_file(file_path: Path) -> list[dict]:
             "body": body_text,
             "source_file": file_path.name,
         }
-        parsed_entries.append(_build_entry_search_index(entry))
+        parsed_entries.append(
+            _build_entry_search_index(
+                entry,
+                generic_keywords=generic_keywords,
+                modifier_tokens=modifier_tokens,
+            )
+        )
 
     return parsed_entries
 
 
-def _load_character_csv_entries(csv_path: Path) -> list[dict]:
+def _load_character_csv_entries(
+    csv_path: Path,
+    *,
+    pack: Optional[dict] = None,
+    generic_keywords: Optional[set[str]] = None,
+    modifier_tokens: Optional[set[str]] = None,
+) -> list[dict]:
     """
     載入台韓服官方與社群常用角色譯名對照表 (character_translations_tw.csv)，
     讓全部角色的韓文原名、台服官方譯名、韓服中文圈譯名、外觀特徵與玩家俗稱皆可被精準檢索與區分。
     """
     if not csv_path.exists():
         return []
+    if pack is None:
+        pack = get_active_wiki_pack()
+    categories = pack.get("categories") or constants.CATEGORY_LABELS
+    header_prefix = str(pack.get("header_prefix") or "").strip()
+    cat_label = categories.get("character_dict", "譯名與角色對照表")
+
     entries: list[dict] = []
     try:
         with open(csv_path, "r", encoding="utf-8-sig") as f:
@@ -482,8 +536,13 @@ def _load_character_csv_entries(csv_path: Path) -> list[dict]:
                 disp_zh = primary_display or f"{kr_raw}（暫無中文譯名，俗稱：{memo or nick}）"
                 name_tw_str = " / ".join(tw_official_names)
                 name_kr_cn_str = " / ".join(kr_cn_community_names)
+                header_line = (
+                    f"【{header_prefix}[{cat_label}] — {disp_zh}（韓文：{kr_raw}）】"
+                    if header_prefix
+                    else f"【角色與譯名對照 — {disp_zh}（原文：{kr_raw}）】"
+                )
                 body_lines = [
-                    f"【《殭屍學園》[台韓服角色譯名與特徵對照] — {disp_zh}（韓文：{kr_raw}）】",
+                    header_line,
                     (
                         f"- **🇹🇼 台服官方譯名**：{name_tw_str}"
                         if tw_official_names
@@ -502,7 +561,7 @@ def _load_character_csv_entries(csv_path: Path) -> list[dict]:
                 entry = {
                     "id": f"char_csv_{idx}",
                     "category": "character_dict",
-                    "category_label": CATEGORY_LABELS["character_dict"],
+                    "category_label": cat_label,
                     "name_zh": disp_zh,
                     "name_kr": kr_raw,
                     "name_tw": name_tw_str,
@@ -517,6 +576,8 @@ def _load_character_csv_entries(csv_path: Path) -> list[dict]:
                     "freshness": "stable",
                     "guide_url": "",
                     "resource_links": [],
+                    "images": [],
+                    "image_paths": [],
                     "supersedes": [],
                     "superseded_by": [],
                     "keywords": dedup_kws,
@@ -524,7 +585,13 @@ def _load_character_csv_entries(csv_path: Path) -> list[dict]:
                     "body": "\n".join(body_lines),
                     "source_file": csv_path.name,
                 }
-                entries.append(_build_entry_search_index(entry))
+                entries.append(
+                    _build_entry_search_index(
+                        entry,
+                        generic_keywords=generic_keywords,
+                        modifier_tokens=modifier_tokens,
+                    )
+                )
     except Exception as e:
         logger.error(f"❌ 讀取角色譯名 CSV 失敗 ({csv_path.name}): {e}")
     return entries
@@ -535,13 +602,24 @@ _parse_character_csv_file = _load_character_csv_entries
 
 def load_wiki_entries(force_reload: bool = False) -> list[dict]:
     """
-    載入並快取 data/game_wiki/*.md 與 character_translations_tw.csv 所有知識庫條目。
-    當偵測到任何檔案修改時間 (mtime) 變更時自動熱重載，無須重啟 Bot。
+    載入並快取目前生效 pack 的 `*.md` 與角色譯名 CSV 所有知識庫條目。
+    當偵測到任何檔案修改時間 (mtime) 或 pack_root 變更時自動熱重載，無須重啟 Bot。
     """
     global _CACHE_PATHS
     with _WIKI_LOCK:
-        wiki_dir, char_csv_path, _ = _resolve_paths()
+        paths = resolve_wiki_paths()
+        pack_root: Path = paths["pack_root"]
+        wiki_dir: Path = paths["entries_dir"]
+        char_csv_path: Path = paths["char_csv_path"]
+        pack_json_path: Path = paths["pack_json_path"]
+        current_paths = (str(pack_root), str(wiki_dir), str(char_csv_path))
+
         if not wiki_dir.exists():
+            if _CACHE_PATHS != current_paths or _WIKI_CACHE["entries"]:
+                _WIKI_CACHE["mtimes"] = {}
+                _WIKI_CACHE["entries"] = []
+                _WIKI_CACHE["entries_by_id"] = {}
+                _CACHE_PATHS = current_paths
             return []
 
         md_files = sorted(wiki_dir.glob("*.md"))
@@ -556,8 +634,12 @@ def load_wiki_entries(force_reload: bool = False) -> list[dict]:
                 current_mtimes[char_csv_path.name] = char_csv_path.stat().st_mtime
             except OSError:
                 pass
+        if pack_json_path.is_file():
+            try:
+                current_mtimes["__wiki_pack__.json"] = pack_json_path.stat().st_mtime
+            except OSError:
+                pass
 
-        current_paths = (str(wiki_dir), str(char_csv_path))
         if (
             not force_reload
             and _WIKI_CACHE["entries"]
@@ -566,15 +648,29 @@ def load_wiki_entries(force_reload: bool = False) -> list[dict]:
         ):
             return list(_WIKI_CACHE["entries"])
 
+        pack = get_active_wiki_pack()
+        generic_keywords = get_generic_keywords()
+        modifier_tokens = get_modifier_chapter_tokens()
+
         all_entries: list[dict] = []
         by_id: dict[str, dict] = {}
         for f in md_files:
-            file_entries = _parse_markdown_wiki_file(f)
+            file_entries = _parse_markdown_wiki_file(
+                f,
+                pack=pack,
+                generic_keywords=generic_keywords,
+                modifier_tokens=modifier_tokens,
+            )
             for item in file_entries:
                 all_entries.append(item)
                 by_id[item["id"]] = item
 
-        csv_entries = _load_character_csv_entries(char_csv_path)
+        csv_entries = _load_character_csv_entries(
+            char_csv_path,
+            pack=pack,
+            generic_keywords=generic_keywords,
+            modifier_tokens=modifier_tokens,
+        )
         for item in csv_entries:
             all_entries.append(item)
             by_id[item["id"]] = item
@@ -592,9 +688,10 @@ def load_wiki_entries(force_reload: bool = False) -> list[dict]:
         _WIKI_CACHE["entries"] = all_entries
         _WIKI_CACHE["entries_by_id"] = by_id
         _CACHE_PATHS = current_paths
+        display_title = str(pack.get("display_title") or pack.get("pack_name") or "社群知識庫")
         logger.info(
-            f"📚 已載入《殭屍學園》Contextual-LightRAG 知識庫：共 {len(all_entries)} 個條目 "
-            f"({len(md_files)} 個 Markdown 檔 + {len(csv_entries)} 筆台服角色譯名)"
+            f"📚 已載入 {display_title} Contextual-LightRAG 知識庫：共 {len(all_entries)} 個條目 "
+            f"({len(md_files)} 個 Markdown 檔 + {len(csv_entries)} 筆譯名對照)"
         )
         return list(all_entries)
 

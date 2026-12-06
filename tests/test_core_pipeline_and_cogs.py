@@ -1,7 +1,10 @@
 """Async & unit tests for core.media, core.chat_pipeline, and Cogs wiring."""
 
 import io
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -504,88 +507,153 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
         from cogs.wiki_cog import WikiBrowseView, WikiOverviewView, WikiSearchView
         from engines import game_wiki_engine
 
-        game_wiki_engine.load_wiki_entries(force_reload=True)
-        res = game_wiki_engine.search_wiki_interactive("椅子")
-        self.assertEqual(res["mode"], "results")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            pack_root = Path(tmp_dir) / "sample_pack"
+            wiki_dir = pack_root / "wiki"
+            wiki_dir.mkdir(parents=True, exist_ok=True)
+            (pack_root / "wiki_pack.json").write_text(
+                json.dumps(
+                    {
+                        "pack_name": "視圖測試知識庫",
+                        "display_title": "視圖測試知識庫",
+                        "icon": "📚",
+                        "categories": {
+                            "guide": "玩法指南",
+                            "slang": "黑話與術語",
+                            "character_dict": "譯名與角色對照表",
+                            "community_contrib": "社群補充與勘誤",
+                        },
+                        "domain_triggers": ["視圖測試"],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            table_rows = "\n".join(
+                f"| 道具{i} | item_{i} | 測試長表格列 #{i} 的詳細效果與冷卻參數說明文字（加長用於測試全文分頁切割） |"
+                for i in range(1, 75)
+            )
+            (wiki_dir / "weapons.md").write_text(
+                "---\n"
+                "id: weapon_table_sample\n"
+                "category: slang\n"
+                "name_zh: 道具與武器對照總表\n"
+                "source: 測試手冊\n"
+                "updated_at: 2026-01\n"
+                "keywords: [道具, 武器, 椅子, 체어맨]\n"
+                "related_ids: []\n"
+                "---\n"
+                "【視圖測試知識庫[黑話與術語] — 道具與武器對照總表】\n"
+                "| 中文名稱 | 外文原文 | 機制說明 |\n"
+                "| :--- | :--- | :--- |\n"
+                "| 椅子 | 체어맨 | 放置障礙物阻擋追擊的測試道具說明。 |\n"
+                f"{table_rows}\n",
+                encoding="utf-8",
+            )
+            csv_lines = ["角色名 (韓文),中文翻譯,稱呼（大眾）,身分"]
+            for i in range(1, 16):
+                csv_lines.append(f"char_{i},測試角色{i} (台服),角色{i},測試分類")
+            (wiki_dir / "character_translations_tw.csv").write_text(
+                "\n".join(csv_lines) + "\n",
+                encoding="utf-8",
+            )
 
-        entries = (res["results"] + res["related_entries"])[:25]
-        view = WikiSearchView(
-            query="椅子",
-            entries=entries,
-            focused_snippets=res["focused_snippets"],
-            dynamic_notes=res["dynamic_notes"],
-            related_ids={r["id"] for r in res["related_entries"]},
-        )
-        embed = view.build_embed()
-        self.assertLessEqual(len(embed.description or ""), 4096)
-        self.assertIn("체어맨", embed.description)
-        for fld in embed.fields:
-            self.assertLessEqual(len(fld.value), 1024)
-        for child in view.children:
-            if isinstance(child, discord.ui.Select):
-                self.assertGreaterEqual(len(child.options), 1)
-                self.assertLessEqual(len(child.options), 25)
-                for opt in child.options:
-                    self.assertLessEqual(len(opt.label), 100)
-                    if opt.description:
-                        self.assertLessEqual(len(opt.description), 100)
+            orig_wiki_dir = game_wiki_engine.WIKI_DIR
+            orig_csv = game_wiki_engine.CHAR_CSV_PATH
+            orig_comm = game_wiki_engine.COMMUNITY_WIKI_PATH
+            try:
+                with patch.dict(os.environ, {"GAME_WIKI_DIR": str(pack_root)}):
+                    game_wiki_engine._WIKI_CACHE["mtimes"] = {}
+                    game_wiki_engine._WIKI_CACHE["entries"] = []
+                    game_wiki_engine._WIKI_CACHE["entries_by_id"] = {}
+                    game_wiki_engine.load_wiki_entries(force_reload=True)
+                    res = game_wiki_engine.search_wiki_interactive("椅子")
+                    self.assertEqual(res["mode"], "results")
 
-        # Toggle expanded full view on a focused multi-page mega-glossary and test full-text subpage
-        multi_page_idx = next(
-            (
-                i
-                for i, e in enumerate(view.entries)
-                if view.focused_snippets.get(e["id"], ("", False))[1]
-                and len((e.get("body") or "").strip()) > 3200
-            ),
-            None,
-        )
-        self.assertIsNotNone(multi_page_idx)
-        view.idx = multi_page_idx
-        view._rebuild_items()
+                    entries = (res["results"] + res["related_entries"])[:25]
+                    view = WikiSearchView(
+                        query="椅子",
+                        entries=entries,
+                        focused_snippets=res["focused_snippets"],
+                        dynamic_notes=res["dynamic_notes"],
+                        related_ids={r["id"] for r in res["related_entries"]},
+                    )
+                    embed = view.build_embed()
+                    self.assertLessEqual(len(embed.description or ""), 4096)
+                    self.assertIn("체어맨", embed.description)
+                    for fld in embed.fields:
+                        self.assertLessEqual(len(fld.value), 1024)
+                    for child in view.children:
+                        if isinstance(child, discord.ui.Select):
+                            self.assertGreaterEqual(len(child.options), 1)
+                            self.assertLessEqual(len(child.options), 25)
+                            for opt in child.options:
+                                self.assertLessEqual(len(opt.label), 100)
+                                if opt.description:
+                                    self.assertLessEqual(len(opt.description), 100)
 
-        fake_interaction = MagicMock()
-        fake_interaction.response = MagicMock()
-        fake_interaction.response.edit_message = AsyncMock()
-        await view._on_toggle_full(fake_interaction)
-        self.assertTrue(view.expanded_full)
-        expanded_embed = view.build_embed()
-        self.assertLessEqual(len(expanded_embed.description or ""), 4096)
-        self.assertIn("全文第 1/", expanded_embed.description)
+                    # Toggle expanded full view on a focused multi-page mega-glossary and test full-text subpage
+                    multi_page_idx = next(
+                        (
+                            i
+                            for i, e in enumerate(view.entries)
+                            if view.focused_snippets.get(e["id"], ("", False))[1]
+                            and len((e.get("body") or "").strip()) > 3200
+                        ),
+                        None,
+                    )
+                    self.assertIsNotNone(multi_page_idx)
+                    view.idx = multi_page_idx
+                    view._rebuild_items()
 
-        # Test WikiBrowseView and WikiOverviewView
-        browse_view = WikiBrowseView(category_key="character_dict", page=0)
-        browse_embed = browse_view.build_embed()
-        self.assertLessEqual(len(browse_embed.description or ""), 4096)
-        self.assertIn("第 1 /", browse_embed.footer.text)
-        await browse_view._on_next(fake_interaction)
-        self.assertEqual(browse_view.page, 1)
+                    fake_interaction = MagicMock()
+                    fake_interaction.response = MagicMock()
+                    fake_interaction.response.edit_message = AsyncMock()
+                    await view._on_toggle_full(fake_interaction)
+                    self.assertTrue(view.expanded_full)
+                    expanded_embed = view.build_embed()
+                    self.assertLessEqual(len(expanded_embed.description or ""), 4096)
+                    self.assertIn("全文第 1/", expanded_embed.description)
 
-        overview_view = WikiOverviewView()
-        self.assertTrue(any(isinstance(c, discord.ui.Select) for c in overview_view.children))
-        fake_msg = MagicMock()
-        fake_msg.edit = AsyncMock()
-        overview_view.message = fake_msg
-        select_cat_interaction = MagicMock()
-        select_cat_interaction.data = {"values": ["character_dict"]}
-        select_cat_interaction.response = MagicMock()
-        select_cat_interaction.response.edit_message = AsyncMock()
-        await overview_view._on_select_category(select_cat_interaction)
-        self.assertTrue(overview_view.is_finished())
-        self.assertIsNone(overview_view.message)
-        await overview_view.on_timeout()
-        fake_msg.edit.assert_not_awaited()
+                    # Test WikiBrowseView and WikiOverviewView
+                    browse_view = WikiBrowseView(category_key="character_dict", page=0)
+                    browse_embed = browse_view.build_embed()
+                    self.assertLessEqual(len(browse_embed.description or ""), 4096)
+                    self.assertIn("第 1 /", browse_embed.footer.text)
+                    await browse_view._on_next(fake_interaction)
+                    self.assertEqual(browse_view.page, 1)
 
-        browse_view.message = fake_msg
-        open_entry_interaction = MagicMock()
-        open_entry_interaction.data = {"values": ["0"]}
-        open_entry_interaction.response = MagicMock()
-        open_entry_interaction.response.edit_message = AsyncMock()
-        await browse_view._on_open_entry(open_entry_interaction)
-        self.assertTrue(browse_view.is_finished())
-        self.assertIsNone(browse_view.message)
-        await browse_view.on_timeout()
-        fake_msg.edit.assert_not_awaited()
+                    overview_view = WikiOverviewView()
+                    self.assertTrue(any(isinstance(c, discord.ui.Select) for c in overview_view.children))
+                    fake_msg = MagicMock()
+                    fake_msg.edit = AsyncMock()
+                    overview_view.message = fake_msg
+                    select_cat_interaction = MagicMock()
+                    select_cat_interaction.data = {"values": ["character_dict"]}
+                    select_cat_interaction.response = MagicMock()
+                    select_cat_interaction.response.edit_message = AsyncMock()
+                    await overview_view._on_select_category(select_cat_interaction)
+                    self.assertTrue(overview_view.is_finished())
+                    self.assertIsNone(overview_view.message)
+                    await overview_view.on_timeout()
+                    fake_msg.edit.assert_not_awaited()
+
+                    browse_view.message = fake_msg
+                    open_entry_interaction = MagicMock()
+                    open_entry_interaction.data = {"values": ["0"]}
+                    open_entry_interaction.response = MagicMock()
+                    open_entry_interaction.response.edit_message = AsyncMock()
+                    await browse_view._on_open_entry(open_entry_interaction)
+                    self.assertTrue(browse_view.is_finished())
+                    self.assertIsNone(browse_view.message)
+                    await browse_view.on_timeout()
+                    fake_msg.edit.assert_not_awaited()
+            finally:
+                game_wiki_engine.WIKI_DIR = orig_wiki_dir
+                game_wiki_engine.CHAR_CSV_PATH = orig_csv
+                game_wiki_engine.COMMUNITY_WIKI_PATH = orig_comm
+                game_wiki_engine._WIKI_CACHE["mtimes"] = {}
+                game_wiki_engine.load_wiki_entries(force_reload=True)
 
         # Verify resource_links rendering, clickable Markdown links, guide_url deduplication, and Discord Embed limits
         rich_entry = {

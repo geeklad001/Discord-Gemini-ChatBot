@@ -507,7 +507,7 @@ def normalize_feedback_category(raw: Optional[str], fallback_text: str = "") -> 
         return FEEDBACK_CATEGORY_ALIASES[key]
 
     combined = f"{key} {(fallback_text or '').strip().lower()}".strip()
-    if any(k in combined for k in ("wiki", "圖鑑", "黑話", "知識庫", "殭屍學園", "譯名", "條目")):
+    if any(k in combined for k in ("wiki", "圖鑑", "黑話", "知識庫", "百科", "譯名", "條目")):
         return "wiki"
     if any(k in combined for k in ("bug", "報錯", "沒反應", "壞掉", "卡住", "閃退", "失敗", "算錯", "亂碼", "當機")):
         return "bug"

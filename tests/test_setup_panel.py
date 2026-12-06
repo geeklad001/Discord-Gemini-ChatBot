@@ -386,14 +386,14 @@ class TestHealthCheckAndSetupPanel(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await view.interaction_check(owner_inter))
 
         # Click Wiki toggle button (row 1, 3rd toggle button)
-        wiki_btn = [c for c in view.children if isinstance(c, discord.ui.Button) and "學園百科" in (c.label or "")][0]
+        wiki_btn = [c for c in view.children if isinstance(c, discord.ui.Button) and "百科知識庫" in (c.label or "")][0]
         await wiki_btn.callback(owner_inter)
         self.assertFalse(settings.enable_game_wiki)
         self.assertEqual(assistant_db.get_runtime_config_overrides()["enable_game_wiki"], "false")
         self.assertNotIn("WikiCog", loaded_cogs)
 
         # Toggle back on -> WikiCog re-added
-        wiki_btn_on = [c for c in view.children if isinstance(c, discord.ui.Button) and "學園百科" in (c.label or "")][0]
+        wiki_btn_on = [c for c in view.children if isinstance(c, discord.ui.Button) and "百科知識庫" in (c.label or "")][0]
         await wiki_btn_on.callback(owner_inter)
         self.assertTrue(settings.enable_game_wiki)
         self.assertIn("WikiCog", loaded_cogs)

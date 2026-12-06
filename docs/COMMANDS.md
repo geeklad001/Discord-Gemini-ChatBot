@@ -38,7 +38,7 @@
 🎮 **桌遊大廳與 80 億分之 1 (!play / !life)**
 • `!play`：黑白棋/西洋棋/四子棋/五子棋（`!m <座標>`）｜ `!life [top|atlas]`：80億分之1
 
-🧟 **知識庫與系統指令 (!wiki / !help / !setup / !reload / !models / !reset)**
-• `!wiki [詞]`（`!圖鑑`）：查黑話設定，支援按鈕、`目錄`/`add`/`import`/`replace`/`list`/`del`、`!wiki pending`
+📚 **知識庫與系統指令 (!wiki / !help / !setup / !reload / !models / !reset)**
+• `!wiki [詞]`（`!圖鑑`）：查術語設定，支援按鈕、`目錄`/`add`/`import`/`replace`/`list`/`del`、`!wiki pending`
 • `!help [分類]`：互動選單（`wiki`/`game`/`tts`/`jp`/`rpg`/`lore`/`tools`/`admin`）
 • `!setup` / `check`（擁有者）：設定面板 ｜ `!reload` / `!models` / `!reset`

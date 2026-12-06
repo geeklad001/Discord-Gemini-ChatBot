@@ -12,7 +12,7 @@ from core.config import init_runtime_env  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="匯出與管理 DiscordGeminiBot《殭屍學園》Wiki 待審提案清單")
+    parser = argparse.ArgumentParser(description="匯出與管理 DiscordGeminiBot Wiki 待審提案清單")
     parser.add_argument("--profile", default="", help="實例設定檔（如 community 對應 .env.community）")
     parser.add_argument("--env", default="", help="指定 .env 檔案路徑")
     parser.add_argument(
@@ -59,7 +59,7 @@ def main() -> int:
     subs = game_wiki_engine.list_wiki_pending_submissions(status=args.status, limit=args.limit)
     md = game_wiki_engine.format_wiki_pending_markdown(
         subs,
-        title=f"《殭屍學園》Wiki 待審提案清單（status={args.status}）",
+        title=f"DiscordGeminiBot Wiki 待審提案清單（status={args.status}）",
     )
 
     if args.out:

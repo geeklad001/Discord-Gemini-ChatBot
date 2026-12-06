@@ -332,7 +332,7 @@ def get_safety_guardrail_prompt(enable_japanese_mode: bool = False, enable_game_
     if enable_japanese_mode:
         return base_security
 
-    group_scope = "Discord 社群與《殭屍學園》群組" if enable_game_wiki else "Discord 社群伺服器"
+    group_scope = "Discord 社群與知識庫討論群組" if enable_game_wiki else "Discord 社群伺服器"
     community_anti_abuse = (
         "\n3. **【防白嫖算力鐵律：絕對禁止寫程式、Debug 或代寫作業】**：\n"
         f"   - 你是這個{group_scope}的常駐打工機器人，**絕對不是免費的通用型 ChatGPT 或外包碼農**！\n"

@@ -4,6 +4,25 @@
 
 ---
 
+## [v2.5.0] - 2026-12-06
+
+本次更新完成 **外部知識包架構全面解耦（External Wiki Pack Architecture）** 與 **Route A 來源歸屬策展圖庫引用／Discord 原生轉發機制**：
+
+### 🌟 重點新功能與升級
+
+* **📦 外部知識包解耦架構 (`GAME_WIKI_DIR` / `data/wiki_dir.local` / `pack.py`)**
+  * **引擎模組化與動態熱重載**（[engines/game_wiki/pack.py](engines/game_wiki/pack.py)、[core/config.py](core/config.py)、[core/chat_pipeline.py](core/chat_pipeline.py)、[AGENTS.md](AGENTS.md)）：將知識庫設定、領域詞彙、系統提示規則與選用掛鉤從公開程式本體抽離；本機可透過 `GAME_WIKI_DIR` 或 gitignored 指標檔 `data/wiki_dir.local` 動態掛載獨立私有知識庫，公開倉庫僅保留中立示範包 [data/game_wiki_example/](data/game_wiki_example/)，並自動熱重載外部 `wiki_pack.json`、`prompt_rules.md` 與 `pack_hooks.py`。
+  * **工具與介面去特定化**（[engines/assistant_tools.py](engines/assistant_tools.py)、[cogs/wiki_cog.py](cogs/wiki_cog.py)、[cogs/wiki_views.py](cogs/wiki_views.py)、[cogs/setup_cog.py](cogs/setup_cog.py)、[engines/safety_guardrail.py](engines/safety_guardrail.py)）：通用查詢別名整理為 `!wiki` / `!圖鑑` / `!黑話`，並同步清理 `AGENTS.md`、說明文件與公開測試中對特定遊戲私有資料的相依性。
+* **🖼️ Route A 來源歸屬策展圖庫與 Discord 原生轉發 (`media.py` / `send_game_wiki_image`)**
+  * **強制出處檢核與跨伺服器隱私防護**（[engines/game_wiki/media.py](engines/game_wiki/media.py)、[core/chat_pipeline.py](core/chat_pipeline.py)、[engines/assistant_tools.py](engines/assistant_tools.py)）：新增 `load_image_catalog()`、`validate_image_item()` 與 `dispatch_wiki_images()`，並掛載 `send_game_wiki_image(query)` 工具；同伺服器優先發送出處 Embed 並以 `discord.MessageReference(..., type=discord.MessageReferenceType.forward)` 原生轉發（失敗時優雅降級為純連結出處卡），跨伺服器僅提供出處連結卡、絕不跨服重傳原圖；雙頻道日語模式下圖片僅派送至主頻道，不干擾 `[JP]`/`[ZH]` 與 TTS 朗讀。
+  * **`!wiki` 互動式引用按鈕**（[cogs/wiki_views.py](cogs/wiki_views.py)）：於 `WikiSearchView` 新增 `🖼️ 引用攻略圖 (N)` 按鈕與 `WikiImagePickerView` 多圖下拉選單（先 `defer(ephemeral=True)` 再派送至頻道並於私人提示確認）。
+* **🔗 1 對 1 連結歸屬防呆**
+  * 於 [engines/game_wiki/rag.py](engines/game_wiki/rag.py) 與提示詞介面強化「單一作者／單一標題 ↔ 單一網址」一對一綁定提示，防止多筆攻略或翻譯影片網址被誤併。
+* **✅ 測試與驗證**
+  * 新增 [tests/test_wiki_images_and_packs.py](tests/test_wiki_images_and_packs.py)，全套件於 **獨立無外掛包模式 (`GAME_WIKI_DIR=""`)** 與 **外部私有包掛載模式** 均實測通過 **165 項單元與回歸測試**。
+
+---
+
 ## [v2.4.1] - 2026-12-03
 
 本次更新聚焦於 **《殭屍學園》Wiki Phase 6《Reboot（重製版）》專區正式擴充入庫**、**12/02 Naver Cafe 每日增量更新**與 **知識庫健康度修復**：

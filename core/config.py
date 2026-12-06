@@ -185,6 +185,7 @@ class BotSettings:
     enable_flashcard_mode: bool = True
     enable_game_wiki: bool = True
     wiki_require_approval: bool = True
+    game_wiki_dir: str = ""
     enable_board_games: bool = True
     enable_voice_tts: bool = True
     enable_safety_guardrail: bool = True
@@ -262,6 +263,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         enable_flashcard_mode=_parse_bool(os.getenv("ENABLE_FLASHCARD_MODE"), default=True),
         enable_game_wiki=_parse_bool(os.getenv("ENABLE_GAME_WIKI"), default=True),
         wiki_require_approval=_parse_bool(os.getenv("WIKI_REQUIRE_APPROVAL"), default=True),
+        game_wiki_dir=(os.getenv("GAME_WIKI_DIR") or "").strip(),
         enable_board_games=_parse_bool(os.getenv("ENABLE_BOARD_GAMES"), default=True),
         enable_voice_tts=_parse_bool(os.getenv("ENABLE_VOICE_TTS"), default=True),
         enable_safety_guardrail=_parse_bool(os.getenv("ENABLE_SAFETY_GUARDRAIL"), default=True),

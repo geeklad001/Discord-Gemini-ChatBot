@@ -1,14 +1,28 @@
-"""Interactive UI Views and Embed builders for the Zombie High School Wiki (!wiki)."""
+"""Interactive UI Views and Embed builders for the Game/Community Wiki (!wiki)."""
 
 import asyncio
 import inspect
 import io
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import discord
 
+from core.chat_pipeline import dispatch_wiki_images
 from core.config import truncate_embed_text
 from engines import game_wiki_engine, safety_guardrail
+
+
+def _active_pack_display() -> tuple[str, str]:
+    pack = game_wiki_engine.get_active_wiki_pack()
+    icon = str(pack.get("icon") or "📚").strip() or "📚"
+    title = str(pack.get("display_title") or pack.get("pack_name") or "社群知識庫").strip() or "社群知識庫"
+    return icon, title
+
+
+def _is_contextual_header_line(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("【") and "]" in s and "】" in s
 
 
 def _safe_codeblock_content(text: str) -> str:
@@ -122,7 +136,8 @@ def _build_wiki_entry_embed(
         prefix = "🔗 延伸關聯"
         color = 0x9B59B6
     else:
-        prefix = "🔍 《殭屍學園》查詢"
+        _, pack_title = _active_pack_display()
+        prefix = f"🔍 {pack_title}查詢"
         color = 0x3498DB
 
     entry_title = (entry.get("name_zh") or entry["id"]).strip()
@@ -184,8 +199,9 @@ def _resolve_browse_categories() -> list[tuple[str, str, int]]:
     """取得可瀏覽之知識庫分類與各分類有效條目數量。"""
     stats = game_wiki_engine.get_wiki_stats()
     by_cat = stats.get("by_category", {})
+    cat_labels = game_wiki_engine.get_category_labels()
     result: list[tuple[str, str, int]] = []
-    for cat_key, label in game_wiki_engine.CATEGORY_LABELS.items():
+    for cat_key, label in cat_labels.items():
         cnt = by_cat.get(cat_key, 0)
         if cnt > 0 or cat_key == "community_contrib":
             result.append((cat_key, label, cnt))
@@ -194,21 +210,21 @@ def _resolve_browse_categories() -> list[tuple[str, str, int]]:
 
 def build_wiki_overview_embed(stats: dict) -> discord.Embed:
     """Build the main `!wiki` statistics & usage overview Embed."""
+    icon, pack_title = _active_pack_display()
+    cat_labels = game_wiki_engine.get_category_labels()
     cat_lines = []
-    for cat_key, label in game_wiki_engine.CATEGORY_LABELS.items():
+    for cat_key, label in cat_labels.items():
         cnt = stats["by_category"].get(cat_key, 0)
         if cnt > 0 or cat_key == "community_contrib":
             cat_lines.append(f"• **{label}**：共 **{cnt}** 筆")
     return discord.Embed(
-        title="🧟 《殭屍學園 (좀비고등학교)》知識庫",
+        title=f"{icon} {pack_title}",
         description=truncate_embed_text(
             f"目前共收錄 **{stats['total']}** 筆資料：\n\n"
             + "\n".join(cat_lines)
             + "\n\n🔍 **查詢與目錄用法**：\n"
-            "• `!wiki 阿修羅` / `!wiki 燒瓶 2技` / `!wiki 教室 紅房`（精準查機制、技能與報位）\n"
-            "• `!wiki ㄷㅋㅈ` / `!wiki ㅎㅇ` / `!wiki 椅子`（自動聚焦單詞釋義，長表可切換全文）\n"
-            "• `!wiki 南東進` / `!wiki 鄭東碩`（查台服角色譯名與特徵）\n"
-            "• `!wiki 目錄` / `!wiki 角色` / `!wiki 黑話`（或點下方選單直接瀏覽各分類目錄）\n\n"
+            "• `!wiki <關鍵字>`（精準查機制、術語、角色與攻略導覽，長表可切換全文）\n"
+            "• `!wiki 目錄` / `!wiki 指南` / `!wiki 黑話`（或點下方選單直接瀏覽各分類目錄）\n\n"
             "📥 **群友補充／勘誤知識庫方式**：\n"
             "• **按鈕表單投稿**：點下方 **`➕ 投稿新詞條`**，或在查詢結果頁點 **`📝 建議修改 / 勘誤`** 直接編修既有內容\n"
             "• **單筆新增**：`!wiki add 關鍵字1, 關鍵字2 | 條目內容說明`\n"
@@ -223,15 +239,16 @@ def build_wiki_overview_embed(stats: dict) -> discord.Embed:
 
 def build_wiki_list_embed(contribs: list[dict]) -> discord.Embed:
     """Build the `!wiki list` community contributions Embed."""
+    _, pack_title = _active_pack_display()
     lines = []
     for item in contribs[-25:]:
         kws_preview = "、".join(item.get("keywords", [])[:5])
-        body_lines = [ln for ln in item.get("body", "").splitlines() if not ln.startswith("【《殭屍學園》")]
+        body_lines = [ln for ln in item.get("body", "").splitlines() if not _is_contextual_header_line(ln)]
         joined_body = " ".join(body_lines)
         preview = joined_body[:80] + ("..." if len(joined_body) > 80 else "")
         lines.append(f"• **`{item['id']}`** 【{item['name_zh']}】（關鍵字：`{kws_preview}`）\n  └ {preview}")
     embed = discord.Embed(
-        title=f"📥 群友補充《殭屍學園》知識庫清單（共 {len(contribs)} 筆）",
+        title=f"📥 群友補充【{pack_title}】清單（共 {len(contribs)} 筆）",
         description=truncate_embed_text("\n".join(lines)),
         color=0x2ECC71,
     )
@@ -241,9 +258,10 @@ def build_wiki_list_embed(contribs: list[dict]) -> discord.Embed:
 
 def build_wiki_replace_embed(replaced_entry: dict, new_entry: dict) -> discord.Embed:
     """Build the `!wiki replace` hotfix confirmation Embed."""
+    _, pack_title = _active_pack_display()
     kws_str = "、".join(new_entry.get("keywords", [])[:7])
     embed = discord.Embed(
-        title="🔄 已完成《殭屍學園》知識庫勘誤覆寫！",
+        title=f"🔄 已完成【{pack_title}】條目勘誤覆寫！",
         description=truncate_embed_text(
             f"• **已覆寫並隱藏舊條目**：`{replaced_entry['id']}` 【{replaced_entry['name_zh']}】\n"
             f"• **生效中新條目**：`{new_entry['id']}` 【{new_entry['name_zh']}】\n"
@@ -259,6 +277,7 @@ def build_wiki_replace_embed(replaced_entry: dict, new_entry: dict) -> discord.E
 
 def build_wiki_import_result_embed(added: list[dict], total_count: int) -> discord.Embed:
     """Build the `!wiki add` / `!wiki import` confirmation Embed."""
+    _, pack_title = _active_pack_display()
     preview_lines = []
     for item in added[:8]:
         kws_str = "、".join(item["keywords"][:7])
@@ -267,11 +286,11 @@ def build_wiki_import_result_embed(added: list[dict], total_count: int) -> disco
         preview_lines.append(f"…以及其他 {len(added) - 8} 筆條目")
 
     embed = discord.Embed(
-        title=f"✅ 成功補充 {len(added)} 筆《殭屍學園》知識庫資料！",
+        title=f"✅ 成功補充 {len(added)} 筆【{pack_title}】資料！",
         description=truncate_embed_text(
             "已寫入本地知識庫並完成熱重載，現在直接問機器人或用 `!wiki` 都查得到囉：\n\n"
             + "\n".join(preview_lines)
-            + f"\n\n📚 目前《殭屍學園》知識庫總收錄數：**{total_count}** 筆",
+            + f"\n\n📚 目前【{pack_title}】總收錄數：**{total_count}** 筆",
             max_len=3800,
         ),
         color=0x2ECC71,
@@ -282,8 +301,9 @@ def build_wiki_import_result_embed(added: list[dict], total_count: int) -> disco
 
 def build_wiki_disambiguation_embed(query: str, dynamic_notes: list[str]) -> discord.Embed:
     """Build the disambiguation Embed when search yields dynamic notes without entries."""
+    _, pack_title = _active_pack_display()
     return discord.Embed(
-        title=f"🔀 《殭屍學園》查詢消歧義：{query[:50]}",
+        title=f"🔀 {pack_title}查詢消歧義：{query[:50]}",
         description=truncate_embed_text("\n\n".join(dynamic_notes), max_len=3800),
         color=0xF39C12,
     )
@@ -291,12 +311,13 @@ def build_wiki_disambiguation_embed(query: str, dynamic_notes: list[str]) -> dis
 
 def build_wiki_empty_search_embed(query: str) -> discord.Embed:
     """Build the empty search fallback Embed."""
+    _, pack_title = _active_pack_display()
     return discord.Embed(
-        title=f"🔍 《殭屍學園》查詢：{query[:50]}",
+        title=f"🔍 {pack_title}查詢：{query[:50]}",
         description=truncate_embed_text(
-            f"目前知識庫尚未收錄與「**{query}**」相符的《殭屍學園》條目。\n\n"
+            f"目前【{pack_title}】尚未收錄與「**{query}**」相符的條目。\n\n"
             "💡 **你可以這樣試試**：\n"
-            "• 縮短關鍵字或改查韓文縮寫（如 `!wiki 燒瓶 2技`、`!wiki ㅎㅇ`、`!wiki 椅子`）\n"
+            "• 縮短關鍵字或改用英文／外文縮寫重新查詢\n"
             "• 輸入 `!wiki 目錄` 或使用下方分類選單瀏覽全部已收錄資料\n"
             "• 點下方 **`➕ 投稿新詞條`** 或使用 `!wiki add <關鍵字> | <內容>` 補充此條目",
             max_len=3800,
@@ -431,28 +452,29 @@ class WikiEditProposalModal(discord.ui.Modal):
 
 
 class WikiNewEntryModal(discord.ui.Modal):
-    """投稿全新《殭屍學園》知識庫詞條的 Discord 表單。"""
+    """投稿全新知識庫詞條的 Discord 表單。"""
 
     def __init__(
         self,
         enable_safety_guardrail: bool = True,
         enable_japanese_mode: bool = False,
     ):
-        super().__init__(title="➕ 投稿《殭屍學園》新詞條")
+        _, pack_title = _active_pack_display()
+        super().__init__(title=f"➕ 投稿【{pack_title}】新詞條"[:45])
         self.enable_safety_guardrail = enable_safety_guardrail
         self.enable_japanese_mode = enable_japanese_mode
 
         self.title_input = discord.ui.TextInput(
             label="詞條名稱／標題",
             style=discord.TextStyle.short,
-            placeholder="例：隱藏飲料機 / 秘密商店",
+            placeholder="例：隱藏機制 / 團隊術語",
             max_length=120,
             required=True,
         )
         self.keywords_input = discord.ui.TextInput(
             label="搜尋關鍵字／別名（逗號分隔，選填）",
             style=discord.TextStyle.short,
-            placeholder="例：飲料機, 숨은 자판기, 彩蛋",
+            placeholder="例：術語, 別名, 英文縮寫",
             max_length=300,
             required=False,
         )
@@ -466,7 +488,7 @@ class WikiNewEntryModal(discord.ui.Modal):
         self.source_input = discord.ui.TextInput(
             label="資料來源／補充說明（選填）",
             style=discord.TextStyle.short,
-            placeholder="例：個人實測、Naver Cafe 攻略",
+            placeholder="例：個人實測、社群攻略整理",
             max_length=300,
             required=False,
         )
@@ -520,6 +542,50 @@ class WikiNewEntryModal(discord.ui.Modal):
         await interaction.response.send_message(
             embed=build_wiki_pending_submitted_embed(sub),
             allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class WikiImagePickerView(discord.ui.View):
+    """Epemeral dropdown picker for citing one of multiple curated wiki images on an entry."""
+
+    def __init__(self, images: list[dict], *, timeout: float = 120.0) -> None:
+        super().__init__(timeout=timeout)
+        self.images = list(images[:25])
+        options: list[discord.SelectOption] = []
+        for i, img in enumerate(self.images):
+            title = str(img.get("title") or "攻略圖").strip()
+            label = f"{i + 1}. {title}"[:95]
+            author = str(img.get("source_author") or "?").strip()
+            detail = str(img.get("note") or img.get("source_channel_name") or img.get("source_label") or "").strip()
+            desc = (f"來源：{author}｜{detail}" if detail else f"來源：{author}")[:95]
+            options.append(
+                discord.SelectOption(
+                    label=label,
+                    description=desc,
+                    value=str(i),
+                )
+            )
+        if options:
+            select = discord.ui.Select(
+                placeholder="選擇要引用到頻道的攻略圖...",
+                min_values=1,
+                max_values=1,
+                options=options,
+            )
+            select.callback = self._on_select_image
+            self.add_item(select)
+
+    async def _on_select_image(self, interaction: discord.Interaction) -> None:
+        idx = int(interaction.data["values"][0])
+        if idx < 0 or idx >= len(self.images):
+            await interaction.response.send_message("⚠️ 找不到選取的攻略圖。", ephemeral=True)
+            return
+        chosen = self.images[idx]
+        await interaction.response.defer(ephemeral=True)
+        await dispatch_wiki_images(interaction.channel, [chosen])
+        await interaction.followup.send(
+            f"✅ 已於頻道引用攻略圖「{chosen['title']}」並標註出處。",
+            ephemeral=True,
         )
 
 
@@ -673,6 +739,17 @@ class WikiSearchView(discord.ui.View):
         edit_btn.callback = self._on_propose_edit
         self.add_item(edit_btn)
 
+        current_entry = self.entries[self.idx]
+        entry_images = game_wiki_engine.get_wiki_images_for_entry(current_entry["id"])
+        if entry_images:
+            cite_btn = discord.ui.Button(
+                label=f"🖼️ 引用攻略圖 ({len(entry_images)})",
+                style=discord.ButtonStyle.primary,
+                row=3,
+            )
+            cite_btn.callback = self._on_cite_images
+            self.add_item(cite_btn)
+
     async def _refresh(self, interaction: discord.Interaction) -> None:
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
@@ -725,17 +802,41 @@ class WikiSearchView(discord.ui.View):
         )
         await interaction.response.send_modal(modal)
 
+    async def _on_cite_images(self, interaction: discord.Interaction) -> None:
+        if not self.entries:
+            await interaction.response.send_message("⚠️ 目前沒有可引用的條目。", ephemeral=True)
+            return
+        entry = self.entries[self.idx]
+        entry_images = game_wiki_engine.get_wiki_images_for_entry(entry["id"])
+        if not entry_images:
+            await interaction.response.send_message("⚠️ 此條目目前沒有可引用的攻略圖。", ephemeral=True)
+            return
+        if len(entry_images) == 1:
+            await interaction.response.defer(ephemeral=True)
+            await dispatch_wiki_images(interaction.channel, [entry_images[0]])
+            await interaction.followup.send(
+                "✅ 已於頻道引用該攻略圖並標註出處。",
+                ephemeral=True,
+            )
+            return
+        picker = WikiImagePickerView(entry_images)
+        await interaction.response.send_message(
+            "請選擇要引用到頻道的攻略圖（將自動附上來源出處）：",
+            view=picker,
+            ephemeral=True,
+        )
+
     async def on_timeout(self) -> None:
         await _disable_view_on_timeout(self)
 
 
 class WikiBrowseView(discord.ui.View):
-    """《殭屍學園》知識庫分類目錄瀏覽器（支援分類切換、分頁與點選直開條目卡片）。"""
+    """知識庫分類目錄瀏覽器（支援分類切換、分頁與點選直開條目卡片）。"""
 
     def __init__(
         self,
         *,
-        category_key: str = "evolution",
+        category_key: str = "",
         page: int = 0,
         per_page: int = 10,
         timeout: float = 180.0,
@@ -762,7 +863,7 @@ class WikiBrowseView(discord.ui.View):
     async def create(
         cls,
         *,
-        category_key: str = "evolution",
+        category_key: str = "",
         page: int = 0,
         per_page: int = 10,
         timeout: float = 180.0,
@@ -803,7 +904,9 @@ class WikiBrowseView(discord.ui.View):
     def build_embed(self) -> discord.Embed:
         entries = self._current_entries()
         page_entries, safe_page, total_pages = self._current_page_entries(entries)
-        cat_label = game_wiki_engine.CATEGORY_LABELS.get(self.category_key, self.category_key)
+        cat_labels = game_wiki_engine.get_category_labels()
+        cat_label = cat_labels.get(self.category_key, self.category_key)
+        _, pack_title = _active_pack_display()
 
         if not entries:
             desc = f"📭「**{cat_label}**」分類目前尚無有效條目。"
@@ -818,7 +921,7 @@ class WikiBrowseView(discord.ui.View):
                 body_lines = [
                     ln.strip()
                     for ln in (e.get("body") or "").splitlines()
-                    if ln.strip() and not ln.strip().startswith("【《殭屍學園》")
+                    if ln.strip() and not _is_contextual_header_line(ln)
                 ]
                 preview = " ".join(body_lines)
                 if len(preview) > 55:
@@ -827,7 +930,7 @@ class WikiBrowseView(discord.ui.View):
             desc = truncate_embed_text("\n".join(lines), max_len=3800)
 
         embed = discord.Embed(
-            title=f"📚 《殭屍學園》知識庫目錄 — {cat_label}",
+            title=f"📚 {pack_title}目錄 — {cat_label}",
             description=desc,
             color=0x2ECC71,
         )
@@ -935,7 +1038,8 @@ class WikiBrowseView(discord.ui.View):
             await self._refresh(interaction)
             return
         offset = max(0, min(offset, len(page_entries) - 1))
-        cat_label = game_wiki_engine.CATEGORY_LABELS.get(self.category_key, self.category_key)
+        cat_labels = await asyncio.to_thread(game_wiki_engine.get_category_labels)
+        cat_label = cat_labels.get(self.category_key, self.category_key)
         focused_snippets = await asyncio.to_thread(
             lambda: {
                 e["id"]: game_wiki_engine.extract_focused_entry_body(e, e.get("name_zh") or e["id"], max_chars=1200)
@@ -1213,8 +1317,9 @@ class WikiPendingReviewView(discord.ui.View):
         allowed = bool(await allowed_res) if inspect.isawaitable(allowed_res) else bool(allowed_res)
         if not allowed:
             if not interaction.response.is_done():
+                _, pack_title = _active_pack_display()
                 await interaction.response.send_message(
-                    "🔒 僅限伺服器管理員或 Bot 擁有者可操作《殭屍學園》知識庫審核面板。",
+                    f"🔒 僅限伺服器管理員或 Bot 擁有者可操作【{pack_title}】審核面板。",
                     ephemeral=True,
                 )
             return False
@@ -1232,9 +1337,10 @@ class WikiPendingReviewView(discord.ui.View):
         self._rebuild_items()
 
     def build_embed(self) -> discord.Embed:
+        _, pack_title = _active_pack_display()
         if not self.submissions:
             return discord.Embed(
-                title="📋 《殭屍學園》Wiki 待審核提案面板",
+                title=f"📋 {pack_title} Wiki 待審核提案面板",
                 description=(
                     "📭 目前沒有待審核的知識庫提案！\n\n"
                     "💡 群友透過 `!wiki add`、`!wiki import`、`!wiki replace` 或圖卡上的 "
@@ -1249,6 +1355,11 @@ class WikiPendingReviewView(discord.ui.View):
         submitter_name = sub.get("submitter_name") or "未知成員"
         submitter_id = sub.get("submitter_id") or 0
 
+        paths_info = game_wiki_engine.resolve_wiki_paths()
+        entries_dir = Path(paths_info["entries_dir"])
+        dir_label = f"{entries_dir.parent.name}/{entries_dir.name}" if entries_dir.name == "wiki" else entries_dir.name
+        comm_name = Path(paths_info["community_wiki_path"]).name
+
         meta_lines = [
             f"• **提案編號**：`#{sub['id']}` ｜ **類型**：{act_label} ｜ **投稿者**：{submitter_name} (`{submitter_id}`)",
             f"• **投稿時間**：{sub.get('created_at', '')}",
@@ -1257,10 +1368,10 @@ class WikiPendingReviewView(discord.ui.View):
             src_file = sub.get("target_source_file") or "（未知來源檔）"
             target_name = sub.get("target_entry_name") or sub["target_entry_id"]
             meta_lines.append(
-                f"• **目標條目**：`{sub['target_entry_id']}` 【{target_name}】（來源：`data/game_wiki/{src_file}`）"
+                f"• **目標條目**：`{sub['target_entry_id']}` 【{target_name}】（來源：`{dir_label}/{src_file}`）"
             )
         else:
-            meta_lines.append("• **寫入目標**：`data/game_wiki/community_contributions.md`")
+            meta_lines.append(f"• **寫入目標**：`{dir_label}/{comm_name}`")
         if sub.get("proposed_title"):
             meta_lines.append(f"• **提案標題**：【{sub['proposed_title']}】")
         if sub.get("proposed_keywords"):
@@ -1424,9 +1535,10 @@ class WikiPendingReviewView(discord.ui.View):
             await interaction.response.send_message("📭 目前沒有可下載的提案。", ephemeral=True)
             return
         sub = self.submissions[self.idx]
+        _, pack_title = _active_pack_display()
         md_report = game_wiki_engine.format_wiki_pending_markdown(
             [sub],
-            title=f"《殭屍學園》Wiki 待審提案 #{sub['id']}",
+            title=f"{pack_title} Wiki 待審提案 #{sub['id']}",
         )
         buf = io.BytesIO(md_report.encode("utf-8"))
         file_obj = discord.File(buf, filename=f"wiki_pending_{sub['id']}.diff")

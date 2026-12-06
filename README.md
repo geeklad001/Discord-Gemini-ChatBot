@@ -55,9 +55,9 @@
 * **互動式 SRS 單字卡（`!card`）**：支援按鈕翻面、Anki 真人原音或 Edge-TTS 日語朗讀、圖卡顯示、AI 家教解說、跟讀練習與 Leitner 記憶熟練度。
 * **三合一匯入＆搶答（`!card import` / `!quiz`）**：支援聊天室貼字、讀取 `data/imports/` 大型 Anki `.apkg` 牌組（支援 N1~N5 分級與高低頻篩選）或拖曳上傳；輸入 `!quiz` 就能展開 Kotoba 風格多人限時搶答！
 
-### 6. 🧟 《殭屍學園》韓服黑話與圖鑑知識庫（`!wiki`）
-* **專為輕量模型打造的防幻覺檢索**：內建韓服黑話、Cafe 攻略用語集、9 週年《魔法高中》、聖誕節活動、進擊／進化感染／越獄模式術語與台服角色譯名對照表，支援 `resource_links` 多連結攻略導覽；文字或圖片提問時會先由 Python 自動預檢索並注入精準事實（圖片支援兩階段 OCR 提取韓文與初聲縮寫如 `ㄷㅋㅈ`、`클모`），徹底避免模型亂猜。
-* **互動圖鑑＋群友共編待審機制**：輸入 `!wiki <關鍵字>` 或 `!wiki 目錄` 即可分頁瀏覽；群友可用圖卡上的 **`➕ 投稿新詞條`**／**`📝 建議修改 / 勘誤`** 按鈕表單，或用 `!wiki add` / `!wiki import`（貼文或傳 `.txt`/`.md`）與 `!wiki replace` 提交提案（預設進入 `WIKI_REQUIRE_APPROVAL` 待審佇列並產生 Git Diff，由管理員透過 `!wiki pending` 面板或 `scripts/export_wiki_pending.py` 離線審閱後熱重載生效）。
+### 6. 📚 可插拔遊戲／社群知識庫（`!wiki` ＋ `GAME_WIKI_DIR`）
+* **專為輕量模型打造的防幻覺檢索**：內建 `data/game_wiki_example/` 範例知識包，並支援透過 `.env` 的 `GAME_WIKI_DIR`（或 `data/wiki_dir.local`）掛載任何外部私有／公開知識庫（支援 `wiki_pack.json`、`prompt_rules.md`、`pack_hooks.py` 與 `resource_links` 多連結攻略導覽）；文字或圖片提問時會先由 Python 自動預檢索並注入精準事實（圖片支援兩階段 OCR 提取畫面文字與外文縮寫），大幅降低模型亂猜風險。
+* **互動圖鑑＋群友共編待審機制**：輸入 `!wiki <關鍵字>` 或 `!wiki 目錄` 即可分頁瀏覽；群友可用圖卡上的 **`🖼️ 引用攻略圖`**（附完整出處與跨服隱私保護）、**`➕ 投稿新詞條`**／**`📝 建議修改 / 勘誤`** 按鈕表單，或用 `!wiki add` / `!wiki import`（貼文或傳 `.txt`/`.md`）與 `!wiki replace` 提交提案（預設進入 `WIKI_REQUIRE_APPROVAL` 待審佇列並產生 Git Diff，由管理員透過 `!wiki pending` 面板或 `scripts/export_wiki_pending.py` 離線審閱後熱重載生效）。
 
 ### 7. 🧠 長期記憶、待辦清單、定時提醒與非即時回饋信箱（`!memory` / `!todo` / `!remind` / `!feedback`）
 * **長期記憶庫（`!memory`）**：跨重啟與 `!reset` 永久保存喜好、群規、紀念日或固定團時間，聊天時 AI 會自然記在心裡。
@@ -76,7 +76,7 @@
 | :--- | :--- | :--- | :---: |
 | `ENABLE_JAPANESE_MODE` | 開啟日語雙頻道共學（日文正文＋中文翻譯小卡） | 純繁體中文群聊與助理模式 | `false` |
 | `ENABLE_FLASHCARD_MODE` | 開啟 `!card` Anki 單字卡與 `!quiz` 日語搶答 | 關閉單字卡功能並隱藏相關指令 | `false` |
-| `ENABLE_GAME_WIKI` | 開啟 `!wiki` 《殭屍學園》韓服黑話與圖鑑知識庫 | 關閉專屬遊戲知識庫 | `false` |
+| `ENABLE_GAME_WIKI` | 開啟 `!wiki` 遊戲／社群知識庫（可搭配 `GAME_WIKI_DIR` 掛載外部知識包） | 關閉專屬遊戲知識庫 | `false` |
 | `ENABLE_BOARD_GAMES` | 開啟 `!play` 桌遊大廳（4 款棋類＋80億分之1） | 關閉桌遊與人生模擬模組 | `true` |
 | `ENABLE_VOICE_TTS` | 開啟 `!join` / `!voice` 語音頻道朗讀功能 | 關閉語音朗讀（完全免裝 FFmpeg） | `true` |
 | `ENABLE_SAFETY_GUARDRAIL` | 開啟本地防 Prompt 注入與防白嫖護欄 | 關閉本地護欄，讓群友自由暢聊 | `false` |
@@ -85,7 +85,7 @@
 >
 > 💡 **三種開箱設定範本（支援同電腦多實例完全隔離資料庫）**：
 > * **新手自架／好友分享版**（`.env.starter.example` + `prompts/general_prompt_starter.txt`）：純中文群聊＋桌遊＋80億分之1＋TRPG＋語音朗讀。
-> * **社群跑團與知識庫版**（`.env.community.example` + `prompts/general_prompt_community.txt`）：額外開啟《殭屍學園》知識庫與安全護欄，獨立使用 `data/community.db`。
+> * **社群跑團與知識庫版**（`.env.community.example` + `prompts/general_prompt_community.txt`）：額外開啟遊戲／社群知識庫（支援 `GAME_WIKI_DIR` 掛載外部知識包）與安全護欄，獨立使用 `data/community.db`。
 > * **雙語共學管家版**（`.env.example` + `prompts/system_prompt.txt`）：完整開啟日語雙頻道共學與 Anki 單字卡，獨立使用 `data/assistant.db`。
 
 ---
@@ -113,7 +113,7 @@
 | `!note <線索>` / `!journal` | 記錄或查看當前冒險旅程手記（`!rpg delnote <編號>` 刪除） | `!note 守衛怕老鼠`、`!journal` |
 | `!roll [表達式]` | TRPG 多面骰手動擲骰檢定 | `!roll`、`!roll 2d6`、`!roll 1d20+3` |
 | `!lore` / `!lore import` | 查看或批次匯入世界觀設定集（`!lore add 詞 \| 內容`、`!lore del <編號>`、`!lore clear`） | `!lore`、`!lore add 星露草 \| 解毒藥草` |
-| `!wiki [關鍵字]` | 互動分頁查詢《殭屍學園》角色、模式與韓服黑話（支援 `目錄`/`browse`、按鈕表單、`add`/`import`/`replace`/`pending`/`list`/`del`） | `!wiki 阿修羅`、`!wiki 燒瓶 2技`、`!wiki pending` |
+| `!wiki [關鍵字]` | 互動分頁查詢已掛載知識庫的術語、角色與攻略（支援 `目錄`/`browse`、按鈕表單、`add`/`import`/`replace`/`pending`/`list`/`del`） | `!wiki 術語`、`!wiki 目錄`、`!wiki pending` |
 | `!card [牌組名]` / `!decks` | 開啟互動式單字卡學習（含 `🎙️ 跟讀練習`）／ 查看所有牌組（支援 `add` / `import` / `generate`） | `!card`、`!card add 桜`、`!card import all` |
 | `!shadow [日文句]` | 日語口說跟讀評測（亦可直接於日語頻道傳送 Discord 語音訊息取得發音建議） | `!shadow`、`!shadow よろしくお願いします` |
 | `!quiz [牌組名] [題數]` | Kotoba 風格多人限時搶答測驗 | `!quiz N5 5` |

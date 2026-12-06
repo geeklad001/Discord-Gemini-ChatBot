@@ -83,14 +83,15 @@
      - `FINAL_FALLBACK_MODEL=gemini-flash-lite-latest`
    - **429 / 404 冷卻避讓（`_MODEL_COOLDOWN_UNTIL`）**：單一模型遇 `429 / RESOURCE_EXHAUSTED` 時自動進入冷卻（預設 45 秒），遇 `404 NOT_FOUND`（如部分帳號尚未開通模型）時進入冷卻（預設 600 秒）避免每次回合重複撞 404 延遲，優先嘗試其他未冷卻模型；若全鏈遇暫態限流失敗，延遲後再以 `FINAL_FALLBACK_MODEL` 進行最終保底重試（遇到 `400/401/403/404` 永久性錯誤則不於終局重試該模型）。擁有者可透過 `!models` 即時檢視輪替順序、冷卻剩餘秒數與 AI Studio 可用模型，`!reload` 會同步模型設定並清除冷卻狀態。
    - **跨世代參數自適應（`_adapt_config_for_model`）**：呼叫各模型前先深拷貝調整 `GenerateContentConfig`——針對 `gemini-2.5` / `gemini-2.0` / `gemma` 自動移除不相容的 Gemini 3+ `thinking_level`（防範 `400 INVALID_ARGUMENT`）；針對 `gemini-3` / `gemini-4` / `-latest` 將嚴格的 `temperature=0.0` 微調為 `0.1`。
-2. **Contextual-LightRAG 自動預檢索 (`engines/game_wiki_engine.py` Facade / `engines/game_wiki/`)**：
-   - 本地知識庫位於 `data/game_wiki/`，實際檔案包含 `evolution_mode.md`、`general_slang_and_weapons.md`、`ep2_terms.md`、`h1_terms.md`、`prison_ladder_terms.md`、`slang.md`、`cafe_namu_glossary.md`、`anniv9_magic_high.md`、`christmas_events.md`、`worldview_and_main_story.md`、`division_story.md`、`reboot_story.md`、`reboot_mode.md`、`character_translations_tw.csv`（以及群友透過 `!wiki add/import/replace` 擴充或勘誤時生成的 `community_contributions.md`），支援依檔案 `mtime` 自動熱重載。
-   - 每個條目皆包含全知脈絡標頭（Contextual Header）、雙語與初聲縮寫 `keywords`、以及 1-Hop 實體關聯 `related_ids`（LightRAG）。
-   - 文字或圖片訊息進入時，由 Python 先行精準檢索並自動注入 System Prompt（韓服黑話最多 8~10 筆、長篇設定嚴格限制 `Top-K <= 3` 以避免小模型分心效應 Distraction Effect）。
+2. **Contextual-LightRAG 外部知識包自動預檢索 (`engines/game_wiki_engine.py` Facade / `engines/game_wiki/`)**：
+   - 支援透過 `.env*` 之 `GAME_WIKI_DIR` 或本地 gitignored 指標檔 `data/wiki_dir.local` 動態掛載獨立外部知識庫目錄（未設定時回退至公開中立範例包 `data/game_wiki_example/`）；`engines/game_wiki/pack.py` 支援依 `mtime` 熱重載外部 `wiki_pack.json`、`prompt_rules.md` 與可選 `pack_hooks.py`（語言解析、座標消歧義與排序擴充）。
+   - `engines/game_wiki/media.py` 支援 Route A 來源歸屬檢核之策展圖片索引 (`image_catalog.json`) 與 Discord 原生轉發 (`MessageReferenceType.forward`)，嚴禁未附出處或跨伺服器轉傳原圖檔。
+   - 每個條目皆包含全知脈絡標頭（Contextual Header）、雙語與縮寫 `keywords`、以及 1-Hop 實體關聯 `related_ids`（LightRAG）。
+   - 文字或圖片訊息進入時，由 Python 先行精準檢索並自動注入 System Prompt（黑話／術語最多 8~10 筆、長篇設定嚴格限制 `Top-K <= 3` 以避免小模型分心效應 Distraction Effect）。
 3. **兩階段視覺微流水線 (`game_wiki_engine.extract_image_text_pass1`)**：
-   - 當訊息包含圖片附件時，先執行無工具、無人設、低溫的 **Pass-1 純視覺 OCR 預提取**，將圖上的韓文、初聲縮寫（如 `ㄷㅋㅈ`、`클모`、`34퀸`）與數字抄錄下來，再交由 Python 查表注入 **Pass-2 最終回覆**，解決小模型「邊看圖邊忘記查工具」的硬傷。
+   - 當訊息包含圖片附件時，先執行無工具、無人設、低溫的 **Pass-1 純視覺 OCR 預提取**，將圖上的外文、縮寫與數字抄錄下來，再交由 Python 查表注入 **Pass-2 最終回覆**，解決小模型「邊看圖邊忘記查工具」的硬傷。
 4. **CRAG (Corrective RAG) 防幻覺煞車**：
-   - 當偵測到《殭屍學園》或韓文專有名詞提問，強制要求模型遵循「**先列事實、後套人設**」的輸出結構；若遇到知識庫未收錄之縮寫，嚴禁以英文諧音（如把 `클모` 猜成 Clan Mode）自行腦補。
+   - 當偵測到已掛載知識庫領域或外文專有名詞提問，強制要求模型遵循「**先列事實、後套人設**」的輸出結構與「1 對 1 連結歸屬」原則；若遇到知識庫未收錄之縮寫，嚴禁自行諧音猜測或腦補編造。
 5. **動態工具瘦身 (`assistant_tools.get_scoped_tools`)**：
    - 在非 TRPG 冒險情境（`is_rpg_context == False`）下，自動卸載 6 個 RPG 專用工具，僅保留當前實例已啟用的常態工具，避免過多 Tool Schema 稀釋小模型注意力。
 

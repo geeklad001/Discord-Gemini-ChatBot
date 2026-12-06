@@ -1,6 +1,7 @@
 """Chat routing, dynamic system instructions, history building, and response dispatch."""
 
 import asyncio
+import io
 import logging
 import re
 from datetime import datetime
@@ -147,6 +148,10 @@ def build_dynamic_system_instruction(
     )
 
     extra_parts = [base_prompt, guardrail_info, time_info, mem_info]
+    if settings.enable_game_wiki:
+        pack_rules = game_wiki_engine.get_wiki_pack_prompt_rules()
+        if pack_rules:
+            extra_parts.append(f"\n\n【當前知識庫專屬規範】\n{pack_rules}")
     if message:
         matched_lore = rpg_engine.match_lorebook_for_text(message.clean_content)
         if matched_lore:
@@ -994,6 +999,135 @@ async def _flush_all_pending_cards(
     return sent_with_card or sent_with_life or sent_with_rpg
 
 
+def build_wiki_image_attribution_embed(
+    item: dict,
+    *,
+    cross_server: bool = False,
+    forward_failed: bool = False,
+) -> discord.Embed:
+    """Build the source-attribution Embed required for all Route A/C wiki image citations."""
+    raw_title = f"🖼️ {str(item.get('title') or '攻略參考圖').strip()}"
+    title = raw_title if len(raw_title) <= 250 else raw_title[:247] + "..."
+
+    source_channel_name = str(item.get("source_channel_name") or "").strip()
+    source_label = str(item.get("source_label") or "").strip()
+    if source_channel_name:
+        source_display = f"#{source_channel_name}"
+        if source_label and source_label not in source_channel_name:
+            source_display = f"#{source_channel_name}（{source_label}）"
+    else:
+        source_display = source_label or "社群精選資料"
+
+    source_author = str(item.get("source_author") or "").strip()
+    source_url = str(item.get("source_url") or "").strip()
+    note = str(item.get("note") or "").strip()
+
+    lines: list[str] = []
+    if note:
+        lines.append(note)
+    lines.append(f"📌 **來源出處**：{source_display}")
+    if source_author:
+        lines.append(f"✍️ **原作者／整理**：{source_author}")
+    if source_url:
+        lines.append(f"🔗 **原始訊息／出處連結**：{source_url}")
+    if cross_server:
+        lines.append("🔒 為尊重原伺服器社群來源邊界，跨伺服器僅提供出處連結引用，不轉傳原圖檔。")
+    if forward_failed:
+        lines.append("⚠️ 無法直接轉發原訊息（可能缺少權限或原訊息已被移除），請點擊上方原始連結查看。")
+
+    return discord.Embed(
+        title=title,
+        description=truncate_embed_text("\n".join(lines)),
+        color=0x3498DB,
+    )
+
+
+async def dispatch_wiki_images(
+    channel: discord.abc.Messageable,
+    items: list[dict],
+    logger: Optional[logging.Logger] = None,
+) -> int:
+    """Dispatch validated wiki images with mandatory source credit and cross-server privacy guards."""
+    if not items or channel is None:
+        return 0
+
+    dedup_items: list[dict] = []
+    seen_ids: set[str] = set()
+    for raw in items:
+        if not game_wiki_engine.validate_image_item(raw):
+            continue
+        iid = str(raw.get("id") or "").strip()
+        if not iid or iid in seen_ids:
+            continue
+        seen_ids.add(iid)
+        dedup_items.append(raw)
+        if len(dedup_items) >= 2:
+            break
+
+    dispatched = 0
+    dest_guild_id = getattr(getattr(channel, "guild", None), "id", None)
+
+    for item in dedup_items:
+        kind = str(item.get("kind") or "").strip().lower()
+        source_type = str(item.get("source_type") or "").strip().lower()
+
+        if kind == "png_bytes":
+            fname = Path(str(item.get("filename") or "chart.png")).name or "chart.png"
+            file = discord.File(io.BytesIO(bytes(item["png_bytes"])), filename=fname)
+            embed = build_wiki_image_attribution_embed(item)
+            embed.set_image(url=f"attachment://{fname}")
+            await channel.send(embed=embed, file=file)
+            dispatched += 1
+            continue
+
+        if source_type == "discord_message":
+            src_guild_id = int(item["source_guild_id"])
+            if dest_guild_id == src_guild_id:
+                await channel.send(embed=build_wiki_image_attribution_embed(item))
+                try:
+                    ref = discord.MessageReference(
+                        message_id=int(item["source_message_id"]),
+                        channel_id=int(item["source_channel_id"]),
+                        guild_id=src_guild_id,
+                        type=discord.MessageReferenceType.forward,
+                        fail_if_not_exists=True,
+                    )
+                    await channel.send(reference=ref)
+                except (discord.HTTPException, discord.Forbidden, ValueError, TypeError) as exc:
+                    if logger:
+                        logger.warning(f"⚠️ 原生轉發 Wiki 攻略圖失敗 (id={item.get('id')}): {exc}")
+                    await channel.send(
+                        embed=build_wiki_image_attribution_embed(item, forward_failed=True)
+                    )
+                dispatched += 1
+            else:
+                await channel.send(
+                    embed=build_wiki_image_attribution_embed(item, cross_server=True)
+                )
+                dispatched += 1
+            continue
+
+        if source_type == "local_file":
+            safe_path = game_wiki_engine._safe_wiki_image_path(str(item.get("local_path") or ""))
+            if safe_path is None:
+                if logger:
+                    logger.warning(
+                        f"⚠️ 本地 Wiki 攻略圖路徑無效或越權，已略過 (id={item.get('id')}, path={item.get('local_path')})"
+                    )
+                continue
+            img_bytes, fname = await asyncio.to_thread(
+                game_wiki_engine.prepare_local_image_bytes,
+                safe_path,
+            )
+            file = discord.File(io.BytesIO(img_bytes), filename=fname)
+            embed = build_wiki_image_attribution_embed(item)
+            embed.set_image(url=f"attachment://{fname}")
+            await channel.send(embed=embed, file=file)
+            dispatched += 1
+
+    return dispatched
+
+
 async def handle_general_chat(
     bot: discord.Client,
     gemini_client: genai.Client,
@@ -1010,9 +1144,11 @@ async def handle_general_chat(
         pending_cards: list = []
         pending_life: list = []
         pending_rpg_checks: list = []
+        pending_images: list[dict] = []
         bg_token = boardgame_engine.pending_board_card_updates.set(pending_cards)
         ls_token = lifesim_engine.pending_lifesim_card_updates.set(pending_life)
         rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
+        img_token = game_wiki_engine.pending_wiki_images.set(pending_images)
         try:
             contents = await build_chat_history_contents(
                 bot=bot,
@@ -1053,6 +1189,9 @@ async def handle_general_chat(
             elif logger:
                 logger.info("✅ (日常群聊) 已隨互動卡片一併送出回覆")
 
+            if pending_images:
+                await dispatch_wiki_images(message.channel, pending_images, logger=logger)
+
             tts_cog = _get_tts_cog(bot, settings)
             if tts_cog and message.guild:
                 spoken_text = _strip_hallucinated_board_card_echo(reply_text).strip() or reply_text.strip()
@@ -1076,6 +1215,7 @@ async def handle_general_chat(
             boardgame_engine.pending_board_card_updates.reset(bg_token)
             lifesim_engine.pending_lifesim_card_updates.reset(ls_token)
             rpg_engine.pending_rpg_check_requests.reset(rpg_token)
+            game_wiki_engine.pending_wiki_images.reset(img_token)
 
 
 async def handle_japanese_learning_chat(
@@ -1134,9 +1274,11 @@ async def handle_japanese_learning_chat(
         pending_cards: list = []
         pending_life: list = []
         pending_rpg_checks: list = []
+        pending_images: list[dict] = []
         bg_token = boardgame_engine.pending_board_card_updates.set(pending_cards)
         ls_token = lifesim_engine.pending_lifesim_card_updates.set(pending_life)
         rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
+        img_token = game_wiki_engine.pending_wiki_images.set(pending_images)
         try:
             contents = await build_chat_history_contents(
                 bot=bot,
@@ -1195,6 +1337,13 @@ async def handle_japanese_learning_chat(
                     await send_synchronized_response(bot, settings, message.channel, reply_text, logger=logger)
             else:
                 await send_synchronized_response(bot, settings, message.channel, reply_text, logger=logger)
+            if pending_images:
+                target_img_channel = (
+                    message.channel
+                    if isinstance(message.channel, discord.Thread)
+                    else (main_channel or message.channel)
+                )
+                await dispatch_wiki_images(target_img_channel, pending_images, logger=logger)
             if logger:
                 logger.info(f"✅ (日語共學) 已送出回覆 ({len(reply_text.strip())} 字)")
 
@@ -1210,6 +1359,7 @@ async def handle_japanese_learning_chat(
             boardgame_engine.pending_board_card_updates.reset(bg_token)
             lifesim_engine.pending_lifesim_card_updates.reset(ls_token)
             rpg_engine.pending_rpg_check_requests.reset(rpg_token)
+            game_wiki_engine.pending_wiki_images.reset(img_token)
 
 
 async def continue_rpg_after_dice_roll(

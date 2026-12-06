@@ -38,7 +38,7 @@ from engines import assistant_db
 _FEATURE_TOGGLE_SPECS: tuple[tuple[str, str, str, int], ...] = (
     ("enable_japanese_mode", "🇯🇵 日語教學", "中日雙語教學、雙頻道鏡像與自動朗讀", 1),
     ("enable_flashcard_mode", "🎴 單字測驗", "SRS 單字卡、Anki 匯入與 Kotoba 搶答", 1),
-    ("enable_game_wiki", "🧟 學園百科", "《殭屍學園》知識庫與圖片雙階段翻譯", 1),
+    ("enable_game_wiki", "📚 百科知識庫", "掛載外部百科知識庫與圖文雙階段檢索", 1),
     ("enable_board_games", "🎲 棋盤桌遊", "黑白棋/西洋棋/五子棋/四子棋 & 80億分之1", 2),
     ("enable_voice_tts", "🔊 語音TTS", "語音頻道朗讀與可選 F5-TTS 聲線克隆", 2),
     ("enable_safety_guardrail", "🛡️ 安全護欄", "防 Prompt 注入、長度限制與防濫用護欄", 2),

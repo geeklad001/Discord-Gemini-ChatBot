@@ -83,7 +83,7 @@ if not settings.enable_japanese_mode:
 if not settings.enable_flashcard_mode:
     logger.info("🎴 單字卡與搶答測驗功能已關閉。")
 if not settings.enable_game_wiki:
-    logger.info("🧟 《殭屍學園》知識庫與專屬檢索功能已關閉。")
+    logger.info("📚 遊戲與社群知識庫 (Wiki) 檢索功能已關閉。")
 if not settings.enable_board_games:
     logger.info("🎲 棋盤桌遊系統已關閉。")
 if not settings.enable_voice_tts:

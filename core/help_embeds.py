@@ -27,8 +27,8 @@ def build_help_overview_embed(
 
     if settings.enable_game_wiki:
         embed.add_field(
-            name="🧟 《殭屍學園》知識庫",
-            value="`!wiki [詞]` 查黑話／故事\n點卡片按鈕可直接建議勘誤",
+            name="📚 遊戲與社群知識庫",
+            value="`!wiki [詞]` 查術語／攻略\n點卡片按鈕可直接建議勘誤",
             inline=True,
         )
 
@@ -78,16 +78,16 @@ def build_help_overview_embed(
 def build_wiki_help_embed() -> discord.Embed:
     """Build the detailed !help wiki Embed."""
     embed = discord.Embed(
-        title="🧟 《殭屍學園》知識庫 (`!wiki`) 詳細指南",
-        description="查詢韓服黑話與設定，或透過按鈕表單／指令投稿補充（審核通過後熱重載生效）：",
+        title="📚 遊戲與社群知識庫 (`!wiki`) 詳細指南",
+        description="查詢已掛載知識庫的術語與攻略設定，或透過按鈕表單／指令投稿補充（審核通過後熱重載生效）：",
         color=0x2ECC71,
     )
     embed.add_field(
-        name="🔍 查詢指令（別名：`!圖鑑`、`!黑話`、`!좀고`）",
+        name="🔍 查詢指令（別名：`!圖鑑`、`!黑話`）",
         value=(
             "`!wiki` — 查看收錄統計、使用分類選單，或點 **`➕ 投稿新詞條`** 開啟表單投稿\n"
-            "`!wiki <關鍵字>` — 互動分頁查詢（含 **`📝 建議修改 / 勘誤`** 按鈕可直接改錯字）\n"
-            "`!wiki 目錄 [分類]` — 瀏覽全分類條目清單（也可直接輸入 `!wiki 角色`、`!wiki 黑話`）"
+            "`!wiki <關鍵字>` — 互動分頁查詢（含 **`📝 建議修改 / 勘誤`** 與 **`🖼️ 引用攻略圖`** 按鈕可附上原出處圖卡）\n"
+            "`!wiki 目錄 [分類]` — 瀏覽全分類條目清單（也可直接輸入 `!wiki 指南`、`!wiki 黑話`）"
         ),
         inline=False,
     )
@@ -348,7 +348,7 @@ def build_admin_help_embed(settings: BotSettings) -> discord.Embed:
     )
     if settings.enable_game_wiki:
         embed.add_field(
-            name="🧟 知識庫審核與管理（管理員）",
+            name="📚 知識庫審核與管理（管理員）",
             value=(
                 "`!wiki pending` — 開啟互動 Git Diff 審核面板（核准、退回、標記已合併）\n"
                 "`!wiki pending approve/reject/resolve <編號>` — 快速處理待審提案\n"
@@ -413,8 +413,8 @@ def get_available_help_topics(settings: BotSettings) -> list[dict[str, str]]:
         topics.append(
             {
                 "key": "wiki",
-                "label": "🧟 《殭屍學園》知識庫",
-                "description": "!wiki 查詢黑話、故事、投稿與勘誤",
+                "label": "📚 遊戲與社群知識庫",
+                "description": "!wiki 查詢術語、攻略、投稿與勘誤",
             }
         )
     if settings.enable_board_games:
@@ -469,7 +469,7 @@ def get_available_help_topics(settings: BotSettings) -> list[dict[str, str]]:
 
 
 _HELP_TOPIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "wiki": ("wiki", "圖鑑", "黑話", "좀고", "知識庫", "補充", "import", "replace", "勘誤", "pending", "待審", "審核"),
+    "wiki": ("wiki", "圖鑑", "黑話", "知識庫", "補充", "import", "replace", "勘誤", "pending", "待審", "審核"),
     "game": ("game", "games", "play", "bg", "boardgame", "life", "1in8b", "桌遊", "棋盤", "80億分之1", "人生", "投胎"),
     "tts": ("tts", "voice", "botvoice", "aivoice", "voiceclone", "clone", "克隆", "語音", "聲音", "朗讀", "聲線"),
     "jp": ("jp", "japanese", "card", "flashcard", "decks", "shadow", "quiz", "kotoba", "日語", "單字", "跟讀", "搶答", "測驗"),
@@ -480,7 +480,7 @@ _HELP_TOPIC_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 _DISABLED_TOPIC_NOTICES: dict[str, str] = {
-    "wiki": "ℹ️ 此伺服器目前未啟用《殭屍學園》知識庫模組。",
+    "wiki": "ℹ️ 此伺服器目前未啟用知識庫模組。",
     "game": "ℹ️ 此伺服器目前未啟用桌遊與 80 億分之 1 模組。",
     "tts": "ℹ️ 此伺服器目前未啟用語音朗讀模組。",
     "jp": "ℹ️ 此伺服器目前未啟用日語單字與跟讀模組。",

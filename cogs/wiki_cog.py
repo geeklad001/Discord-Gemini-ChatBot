@@ -1,4 +1,4 @@
-"""Game Wiki Cog: !wiki command for Zombie High School Contextual-LightRAG knowledge base."""
+"""Game Wiki Cog: !wiki command for Contextual-LightRAG knowledge base."""
 
 import asyncio
 import logging
@@ -29,25 +29,32 @@ from core.chat_pipeline import is_target_channel
 from core.config import MAX_TEXT_ATTACHMENT_BYTES, BotSettings, is_bot_owner
 from engines import game_wiki_engine, safety_guardrail
 
-_WIKI_IMPORT_GUIDE = (
-    "📥 **《殭屍學園》知識庫補充教學**：\n"
-    "1️⃣ **單筆快速補充**：\n"
-    "`!wiki add 關鍵字1, 關鍵字2 | 這裡填寫詳細設定、機制或攻略說明`\n\n"
-    "2️⃣ **多段文本直接貼上**：\n"
-    "```text\n"
-    "!wiki import\n"
-    "【條目一標題 / 別名】\n"
-    "這裡寫條目一的詳細內容...\n\n"
-    "【條目二標題 / 韓文名】\n"
-    "這裡寫條目二的詳細內容...\n"
-    "```\n"
-    "3️⃣ **直接上傳 `.txt` / `.md` 檔案**：\n"
-    "在訊息框輸入 `!wiki import [主題名稱]` 並**夾帶 `.txt` 或 `.md` 檔案**發送，系統會自動分段建立索引！"
-)
+def _active_wiki_title() -> str:
+    pack = game_wiki_engine.get_active_wiki_pack()
+    return str(pack.get("display_title") or pack.get("pack_name") or "社群知識庫").strip() or "社群知識庫"
+
+
+def _build_wiki_import_guide() -> str:
+    title = _active_wiki_title()
+    return (
+        f"📥 **【{title}】補充教學**：\n"
+        "1️⃣ **單筆快速補充**：\n"
+        "`!wiki add 關鍵字1, 關鍵字2 | 這裡填寫詳細設定、機制或攻略說明`\n\n"
+        "2️⃣ **多段文本直接貼上**：\n"
+        "```text\n"
+        "!wiki import\n"
+        "【條目一標題 / 別名】\n"
+        "這裡寫條目一的詳細內容...\n\n"
+        "【條目二標題 / 外文原名】\n"
+        "這裡寫條目二的詳細內容...\n"
+        "```\n"
+        "3️⃣ **直接上傳 `.txt` / `.md` 檔案**：\n"
+        "在訊息框輸入 `!wiki import [主題名稱]` 並**夾帶 `.txt` 或 `.md` 檔案**發送，系統會自動分段建立索引！"
+    )
 
 
 class WikiCog(commands.Cog):
-    """《殭屍學園 (좀비고등학교)》知識庫查詢與補充管理指令。"""
+    """遊戲／社群知識庫查詢與補充管理指令。"""
 
     def __init__(
         self,
@@ -88,14 +95,16 @@ class WikiCog(commands.Cog):
         overview_view.message = sent_msg
 
     async def _handle_wiki_browse(self, ctx: commands.Context, rest: str) -> None:
-        target_cat = "evolution"
+        cat_labels = await asyncio.to_thread(game_wiki_engine.get_category_labels)
+        cat_aliases = await asyncio.to_thread(game_wiki_engine.get_category_aliases)
+        target_cat = next(iter(cat_labels), "")
         if rest:
             rest_compact = "".join(rest.lower().split())
-            alias_hit = game_wiki_engine._CATEGORY_QUERY_ALIASES.get(rest_compact)
+            alias_hit = cat_aliases.get(rest_compact)
             if alias_hit:
                 target_cat = alias_hit
             else:
-                for ck, clabel in game_wiki_engine.CATEGORY_LABELS.items():
+                for ck, clabel in cat_labels.items():
                     if rest_compact in ck.lower() or rest_compact in "".join(clabel.lower().split()):
                         target_cat = ck
                         break
@@ -135,7 +144,7 @@ class WikiCog(commands.Cog):
         ok = await asyncio.to_thread(game_wiki_engine.delete_community_wiki_entry, rest)
         if ok:
             await ctx.reply(
-                f"🗑️ 已從《殭屍學園》知識庫刪除群友補充條目 **`{rest}`**，並即時更新檢索索引！",
+                f"🗑️ 已從【{_active_wiki_title()}】刪除群友補充條目 **`{rest}`**，並即時更新檢索索引！",
                 mention_author=False,
             )
         else:
@@ -154,9 +163,9 @@ class WikiCog(commands.Cog):
             return
         if not rest or ("|" not in rest and "｜" not in rest):
             await ctx.reply(
-                "🔄 **《殭屍學園》知識庫條目勘誤更新用法**：\n"
+                f"🔄 **【{_active_wiki_title()}】條目勘誤更新用法**：\n"
                 "• `!wiki replace <舊條目ID或關鍵字> | <更新後的內容>`\n"
-                "• 範例：`!wiki replace slang_dkj | 最新改版說明...`\n"
+                "• 範例：`!wiki replace example_slang_gg | 最新補充與說明...`\n"
                 "💡 若不確定舊條目 ID，可先輸入 `!wiki <關鍵字>` 查看該條目底部的 `ID: ...`（或直接點條目卡片上的 **`📝 建議修改 / 勘誤`** 按鈕）。",
                 mention_author=False,
             )
@@ -383,7 +392,7 @@ class WikiCog(commands.Cog):
             await self._handle_wiki_import(ctx, rest)
             return
         if not rest.strip():
-            await ctx.reply(_WIKI_IMPORT_GUIDE, mention_author=False)
+            await ctx.reply(_build_wiki_import_guide(), mention_author=False)
             return
         await self._commit_wiki_entries(ctx, rest.strip(), action_type="add")
 
@@ -393,14 +402,14 @@ class WikiCog(commands.Cog):
             return
         combined_text, default_title = collected
         if not combined_text:
-            await ctx.reply(_WIKI_IMPORT_GUIDE, mention_author=False)
+            await ctx.reply(_build_wiki_import_guide(), mention_author=False)
             return
         await self._commit_wiki_entries(ctx, combined_text, default_title=default_title, action_type="import")
 
     async def _handle_wiki_pending(self, ctx: commands.Context, rest: str) -> None:
         if not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                "🔒 僅限伺服器管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可審核《殭屍學園》知識庫待審提案！",
+                f"🔒 僅限伺服器管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可審核【{_active_wiki_title()}】待審提案！",
                 mention_author=False,
             )
             return
@@ -541,14 +550,14 @@ class WikiCog(commands.Cog):
         sent_msg = await ctx.send(embed=build_wiki_empty_search_embed(raw_arg), view=overview_view)
         overview_view.message = sent_msg
 
-    @commands.command(name="wiki", aliases=["圖鑑", "黑話", "좀고"])
+    @commands.command(name="wiki", aliases=["圖鑑", "黑話"])
     async def wiki_command(self, ctx: commands.Context, *, query: Optional[str] = None):
-        """查詢與擴充《殭屍學園 (좀비고등학교)》知識庫。"""
+        """查詢與擴充遊戲／社群知識庫。"""
         if not is_target_channel(ctx.channel, self.settings):
             return
 
         if not self.settings.enable_game_wiki:
-            await ctx.send("ℹ️ 此伺服器目前未啟用《殭屍學園》知識庫功能。")
+            await ctx.send("ℹ️ 此伺服器目前未啟用社群知識庫功能。")
             return
 
         raw_arg = (query or "").strip()

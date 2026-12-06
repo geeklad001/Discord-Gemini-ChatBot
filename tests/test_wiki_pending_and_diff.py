@@ -81,7 +81,7 @@ class _WikiTempMixin:
             "keywords: [燒瓶, 藥水瓶, 플라스크]\n"
             "related_ids: []\n"
             "---\n"
-            "【《殭屍學園》[進化感染] — 燒瓶】\n"
+            "【《範例遊戲》[進化感染] — 燒瓶】\n"
             "- **角色定位**：遠程控場與治療支援。\n"
             "- **技能說明**：1技可投擲酸液瓶造成持續傷害，2技可回復範圍內隊友體力並解除異常狀態。\n",
             encoding="utf-8",
@@ -203,7 +203,7 @@ class TestWikiDiffAndStagingEngine(unittest.TestCase, _WikiTempMixin):
         sub_rep = game_wiki_engine.create_wiki_pending_submission(
             action_type="replace",
             target_query="燒瓶",
-            proposed_body="【《殭屍學園》[進化感染] — 燒瓶】\n- **技能說明**：2技冷卻調整為 8 秒。",
+            proposed_body="【《範例遊戲》[進化感染] — 燒瓶】\n- **技能說明**：2技冷卻調整為 8 秒。",
             reason_or_source="改版更新",
             submitter_id=102,
             submitter_name="小華",
@@ -218,7 +218,7 @@ class TestWikiDiffAndStagingEngine(unittest.TestCase, _WikiTempMixin):
             sub_rep["id"],
             reviewer_id=9000,
             reviewer_name="Owner",
-            override_body="【《殭屍學園》[進化感染] — 燒瓶】\n- **技能說明**：2技冷卻調整為 7.5 秒（已驗證）。",
+            override_body="【《範例遊戲》[進化感染] — 燒瓶】\n- **技能說明**：2技冷卻調整為 7.5 秒（已驗證）。",
         )
         self.assertTrue(res_rep["success"])
         hotfix_id = res_rep["applied_entries"][0]["id"]
@@ -246,7 +246,7 @@ class TestWikiDiffAndStagingEngine(unittest.TestCase, _WikiTempMixin):
         sub_ext = game_wiki_engine.create_wiki_pending_submission(
             action_type="replace",
             target_entry_id="contrib_1",
-            proposed_body="【《殭屍學園》[群友補充資料] — 隱藏飲料機】\n最新補充說明。",
+            proposed_body="【《範例遊戲》[群友補充資料] — 隱藏飲料機】\n最新補充說明。",
             reason_or_source="PR #99",
             submitter_id=104,
             submitter_name="編輯者",
@@ -367,7 +367,7 @@ class TestWikiCogAndViewsPendingWorkflow(unittest.IsolatedAsyncioTestCase, _Wiki
 
         # Modal on_submit creates pending submission & guards prompt injection
         edit_modal = WikiEditProposalModal(entries[0], enable_safety_guardrail=True)
-        edit_modal.body_input._value = "【《殭屍學園》[進化感染] — 燒瓶】\n- **技能說明**：1技2技數值勘誤測試。"
+        edit_modal.body_input._value = "【《範例遊戲》[進化感染] — 燒瓶】\n- **技能說明**：1技2技數值勘誤測試。"
         edit_modal.reason_input._value = "實測更新"
         inter = MagicMock()
         inter.user = SimpleNamespace(id=301, display_name="ModalUser")

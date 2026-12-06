@@ -6,6 +6,7 @@ import difflib
 import re
 import threading
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from engines import assistant_db
@@ -18,6 +19,7 @@ from engines.game_wiki.community import (
 )
 from engines.game_wiki.constants import logger
 from engines.game_wiki.loader import load_wiki_entries
+from engines.game_wiki.pack import _BASE_DIR, get_active_wiki_pack, resolve_wiki_paths
 from engines.game_wiki.search import search_wiki_entries
 
 WIKI_PENDING_STATUSES: tuple[str, ...] = ("pending", "approved", "rejected", "applied_externally")
@@ -527,15 +529,39 @@ def _safe_markdown_fence(text: str, lang: str = "") -> str:
     return f"{fence}{lang}\n{text}\n{fence}"
 
 
+def _format_source_display_path(entries_dir: Path, filename: str) -> str:
+    """組合相對於專案或知識庫目錄的乾淨檔案顯示路徑，避免寫死 data/game_wiki。"""
+    if not filename:
+        return "（未知來源檔）"
+    try:
+        rel_dir = entries_dir.resolve().relative_to(_BASE_DIR.resolve()).as_posix()
+        return f"{rel_dir}/{filename}"
+    except ValueError:
+        return f"{entries_dir.name}/{filename}" if entries_dir.name else filename
+
+
 def format_wiki_pending_markdown(
     submissions: list[dict],
     *,
-    title: str = "《殭屍學園》Wiki 待審提案清單",
+    title: Optional[str] = None,
 ) -> str:
     """將 Wiki 待審提案清單匯出為含 Git Diff 與原始全文的 Markdown 審閱報告。"""
+    pack = get_active_wiki_pack()
+    paths = resolve_wiki_paths()
+    entries_dir: Path = paths["entries_dir"]
+    comm_path: Path = paths["community_wiki_path"]
+
+    icon = str(pack.get("icon") or "📚").strip()
+    pack_title = str(pack.get("display_title") or pack.get("pack_name") or "社群知識庫").strip()
+    resolved_title = title if title is not None else (
+        f"{pack_title} Wiki 待審提案清單"
+        if pack_title and pack_title != "社群知識庫"
+        else "社群知識庫待審提案清單"
+    )
+
     now_str = datetime.now(assistant_db.TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
     lines = [
-        f"# 🧟 {title}",
+        f"# {icon} {resolved_title}",
         f"- 匯出時間：{now_str} (UTC+8) ｜ 筆數：{len(submissions)}",
         "",
     ]
@@ -552,10 +578,12 @@ def format_wiki_pending_markdown(
         lines.append(f"## #{sub['id']}｜{act_label}｜{heading_subject}")
         lines.append(f"- **狀態**：{st_label} (`{st}`) ｜ **動作**：`{act}`")
         if sub.get("target_entry_id"):
-            src_file = sub.get("target_source_file") or "（未知來源檔）"
-            lines.append(f"- **目標條目**：`{sub['target_entry_id']}`（來源檔：`data/game_wiki/{src_file}`）")
+            src_file = sub.get("target_source_file") or ""
+            src_disp = _format_source_display_path(entries_dir, src_file) if src_file else "（未知來源檔）"
+            lines.append(f"- **目標條目**：`{sub['target_entry_id']}`（來源檔：`{src_disp}`）")
         else:
-            lines.append("- **目標檔案**：`data/game_wiki/community_contributions.md`")
+            comm_disp = _format_source_display_path(entries_dir, comm_path.name)
+            lines.append(f"- **目標檔案**：`{comm_disp}`")
         if sub.get("proposed_title"):
             lines.append(f"- **提案標題**：{sub['proposed_title']}")
         if sub.get("proposed_keywords"):

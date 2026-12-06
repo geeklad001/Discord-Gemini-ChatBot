@@ -1,12 +1,12 @@
 """
-《殭屍學園》離線知識庫防幻覺檢驗與發布工具 (Wiki Staging Linter & Promoter)
+通用離線知識庫防幻覺檢驗與發布工具 (Wiki Staging Linter & Promoter)
 
 提供可重用的 Python API 與 CLI 子命令：
 1. `check`：檢查 `.review.md` 或 `.md` 知識卡片的 YAML V2 必填欄位、重複 ID、
    `gemini-flash-lite-latest` 潔淨字數上限、泛用／章節修飾詞污染、中韓混雜錯字、
-   `character_translations_tw.csv` 台服譯名對齊，以及未解決之 `> ⚠️` 人工確認標記。
+   角色譯名對齊（若有掛載譯名表），以及未解決之 `> ⚠️` 人工確認標記。
 2. `promote`：通過 Linter 驗證後，自動剝除 `status: pending_review` 與 `> 🔍` / `> ⚠️`
-   審核輔助行，依 `id` 安全合併至 `data/game_wiki/*.md` 並觸發快取熱重載。
+   審核輔助行，依 `id` 安全合併至目標知識庫目錄（預設 `resolve_wiki_paths()["entries_dir"]`）並觸發快取熱重載。
 """
 
 from __future__ import annotations
@@ -23,19 +23,18 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engines.game_wiki_engine import (
-    CHAR_CSV_PATH,
-    WIKI_DIR,
     _GENERIC_GAME_KEYWORDS,
     _MODIFIER_CHAPTER_TOKENS,
     _parse_list_field,
     load_wiki_entries,
+    resolve_wiki_paths,
 )
 
 DEFAULT_STAGING_REVIEW_DIR = REPO_ROOT / "data" / "wiki_staging" / "02_review"
 DEFAULT_MAX_BODY_CHARS = 450
 WARN_BODY_CHARS = 380
 REQUIRED_YAML_FIELDS = ("id", "category", "name_zh", "keywords")
-LIST_YAML_FIELDS = {"keywords", "related_ids", "aspects", "supersedes", "resource_links"}
+LIST_YAML_FIELDS = {"keywords", "related_ids", "aspects", "supersedes", "resource_links", "images", "image_paths"}
 KNOWN_YAML_KEYS = {
     "id",
     "category",
@@ -46,6 +45,8 @@ KNOWN_YAML_KEYS = {
     "aspects",
     "name_zh",
     "name_kr",
+    "name_tw",
+    "name_kr_cn",
     "source",
     "updated_at",
     "freshness",
@@ -53,6 +54,8 @@ KNOWN_YAML_KEYS = {
     "status",
     "guide_url",
     "resource_links",
+    "images",
+    "image_paths",
     "keywords",
     "related_ids",
 }
@@ -63,7 +66,7 @@ _UNRESOLVED_REVIEW_LINE_RE = re.compile(r"^\s*>\s*(?:\*\*)?\u26a0\ufe0f?")
 _MIXED_ZH_KR_RE = re.compile(
     r"[\u4e00-\u9fff]+[\uac00-\ud7a3]+|[\uac00-\ud7a3]+[\u4e00-\u9fff]+"
 )
-_CONTEXTUAL_HEADER_RE = re.compile(r"^【《殭屍學園》[^\r\n]*】\s*")
+_CONTEXTUAL_HEADER_RE = re.compile(r"^【[^】\r\n]*(?:—|｜|\[)[^】\r\n]*】\s*")
 
 
 def _is_yaml_block(candidate_lines: list[str]) -> bool:
@@ -210,9 +213,9 @@ def strip_review_markers(body: str) -> str:
 
 
 def _strip_contextual_header(cleaned_body: str) -> str:
-    """扣除開頭的 `【《殭屍學園》...】` 全知脈絡標頭，供評估純內文字數上限。"""
+    """扣除開頭的 `【...】` 全知脈絡標頭，供評估純內文字數上限。"""
     text = (cleaned_body or "").strip()
-    if text.startswith("【《殭屍學園》"):
+    if text.startswith("【"):
         text = _CONTEXTUAL_HEADER_RE.sub("", text, count=1).strip()
     return text
 
@@ -234,10 +237,10 @@ def load_character_translation_map(
     csv_path: Path | None = None,
 ) -> dict[str, dict[str, str]]:
     """
-    讀取 `data/game_wiki/character_translations_tw.csv`，
-    建立 `{韓文角色名: {"tw_name": ..., "nick": ..., "role": ...}}` 對照字典。
+    讀取目前知識包之角色譯名對照表 CSV（若有），
+    建立 `{原文角色名: {"tw_name": ..., "nick": ..., "role": ...}}` 對照字典。
     """
-    target_csv = Path(csv_path) if csv_path is not None else CHAR_CSV_PATH
+    target_csv = Path(csv_path) if csv_path is not None else Path(resolve_wiki_paths()["char_csv_path"])
     if not target_csv.exists():
         return {}
 
@@ -546,7 +549,7 @@ def promote_review_file(
     驗證 `.review.md` 草稿並正式入庫至 `target_path`：
     - 若存在 Linter Error，或仍有 `> ⚠️` 未解決標記且未指定 `force=True`，拒絕發布。
     - 剝除 `status: pending_review` 與 `> 🔍` / `> ⚠️` 審核行。
-    - 依 `id` 覆蓋更新既有條目或附加新條目，並於寫入 `data/game_wiki/` 時觸發熱重載。
+    - 依 `id` 覆蓋更新既有條目或附加新條目，並於寫入目前生效之知識庫目錄時觸發熱重載。
     """
     r_path = Path(review_path)
     t_path = Path(target_path)
@@ -634,7 +637,8 @@ def promote_review_file(
     t_path.write_text(output_text, encoding="utf-8")
 
     try:
-        if t_path.parent.resolve() == WIKI_DIR.resolve():
+        active_entries_dir = Path(resolve_wiki_paths()["entries_dir"]).resolve()
+        if t_path.parent.resolve() == active_entries_dir:
             load_wiki_entries(force_reload=True)
     except Exception as exc:
         warnings.append(f"寫入完成，但觸發 `load_wiki_entries(force_reload=True)` 時發生警告：{exc}")
@@ -648,11 +652,12 @@ def promote_review_file(
     }
 
 
-def _resolve_target_path(target_arg: str) -> Path:
-    """若 `--target` 為純檔名（如 `evolution_mode.md`），預設解析至 `data/game_wiki/`。"""
+def _resolve_target_path(target_arg: str, wiki_dir: str = "") -> Path:
+    """若 `--target` 為純檔名（如 `sample_guide.md`），預設解析至 `--wiki-dir` 或目前生效之知識庫條目目錄。"""
     p = Path(target_arg)
     if len(p.parts) == 1:
-        return WIKI_DIR / p.name
+        base_entries_dir = Path(wiki_dir).expanduser() if wiki_dir.strip() else Path(resolve_wiki_paths()["entries_dir"])
+        return base_entries_dir / p.name
     return p
 
 
@@ -671,7 +676,12 @@ def _print_lint_report(res: dict[str, Any]) -> None:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="《殭屍學園》知識庫離線審核稿 Linter 與入庫發布工具"
+        description="通用遊戲／社群知識庫離線審核稿 Linter 與入庫發布工具"
+    )
+    parser.add_argument(
+        "--wiki-dir",
+        default="",
+        help="知識庫條目目錄路徑（預設使用 GAME_WIKI_DIR / data/wiki_dir.local 解析之 entries_dir）",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -683,6 +693,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "paths",
         nargs="*",
         help="待檢查的檔案路徑清單",
+    )
+    check_parser.add_argument(
+        "--wiki-dir",
+        dest="sub_wiki_dir",
+        default="",
+        help="知識庫條目目錄路徑（覆蓋頂層 --wiki-dir，用於自動尋找角色譯名 CSV）",
     )
     check_parser.add_argument(
         "--max-body-chars",
@@ -702,7 +718,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     promote_parser.add_argument(
         "--target",
         required=True,
-        help="目標檔案（若只給檔名如 evolution_mode.md，將自動寫入 data/game_wiki/）",
+        help="目標檔案（若只給檔名，將自動寫入 --wiki-dir 或目前生效之知識庫條目目錄）",
+    )
+    promote_parser.add_argument(
+        "--wiki-dir",
+        dest="sub_wiki_dir",
+        default="",
+        help="知識庫條目目錄路徑（覆蓋頂層 --wiki-dir）",
     )
     promote_parser.add_argument(
         "--force",
@@ -727,6 +749,11 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    wiki_dir_arg = (getattr(args, "sub_wiki_dir", "") or getattr(args, "wiki_dir", "") or "").strip()
+    csv_override: Path | None = None
+    if wiki_dir_arg:
+        csv_name = Path(resolve_wiki_paths()["char_csv_path"]).name
+        csv_override = Path(wiki_dir_arg).expanduser() / csv_name
 
     if args.command == "check":
         if args.paths:
@@ -745,19 +772,20 @@ def main(argv: list[str] | None = None) -> int:
 
         has_error = False
         for fpath in target_files:
-            res = lint_wiki_file(fpath, max_body_chars=args.max_body_chars)
+            res = lint_wiki_file(fpath, max_body_chars=args.max_body_chars, csv_path=csv_override)
             _print_lint_report(res)
             if not res["ok"]:
                 has_error = True
         return 1 if has_error else 0
 
     if args.command == "promote":
-        target_path = _resolve_target_path(args.target)
+        target_path = _resolve_target_path(args.target, wiki_dir=wiki_dir_arg)
         res = promote_review_file(
             Path(args.review_file),
             target_path,
             force=args.force,
             max_body_chars=args.max_body_chars,
+            csv_path=csv_override,
         )
         for warn in res["warnings"]:
             print(f"  WARN : {warn}")

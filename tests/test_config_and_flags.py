@@ -126,6 +126,7 @@ class TestConfigAndFlags(unittest.TestCase):
             enable_flashcards=True, include_rpg=True, enable_game_wiki=True, include_boardgames=True, include_lifesim=True
         )
         names_all = {fn.__name__ for fn in tools_all}
+        self.assertIn("forget_memory", names_all)
         self.assertIn("lookup_game_wiki", names_all)
         self.assertIn("send_game_wiki_image", names_all)
         self.assertIn("add_flashcard_card", names_all)
@@ -149,7 +150,15 @@ class TestConfigAndFlags(unittest.TestCase):
         self.assertNotIn("lifesim_start", names_starter)
         self.assertEqual(
             names_starter,
-            {"record_memory", "create_todo", "finish_todo", "query_todos", "set_reminder", "submit_user_feedback"},
+            {
+                "record_memory",
+                "forget_memory",
+                "create_todo",
+                "finish_todo",
+                "query_todos",
+                "set_reminder",
+                "submit_user_feedback",
+            },
         )
 
     def test_help_embed_dynamic_sections(self):
@@ -365,6 +374,83 @@ class TestConfigAndFlags(unittest.TestCase):
                 self.assertNotIn("ENABLE_USER_VOICE_CLONE", os.environ)
                 s = load_settings(env_file=env_file_name)
                 self.assertFalse(s.enable_user_voice_clone)
+
+    def test_context_and_rolling_summary_defaults_and_clamping(self):
+        base_env = {
+            "DISCORD_BOT_TOKEN": "tok",
+            "GEMINI_API_KEY": "key",
+            "TARGET_CHANNEL_ID": "123456",
+        }
+        with patch.dict(os.environ, base_env, clear=True):
+            s_def = load_settings()
+            self.assertEqual(s_def.sliding_window_limit, 50)
+            self.assertEqual(s_def.thread_window_limit, 100)
+            self.assertTrue(s_def.enable_rolling_summary)
+            self.assertEqual(s_def.rolling_summary_recent_limit, 35)
+            self.assertEqual(s_def.rolling_summary_trigger_messages, 20)
+            self.assertEqual(s_def.reply_chain_max_depth, 3)
+
+        # Valid overrides within bounds
+        with patch.dict(
+            os.environ,
+            {
+                **base_env,
+                "SLIDING_WINDOW_LIMIT": "65",
+                "THREAD_WINDOW_LIMIT": "150",
+                "ENABLE_ROLLING_SUMMARY": "false",
+                "ROLLING_SUMMARY_RECENT_LIMIT": "45",
+                "ROLLING_SUMMARY_TRIGGER_MESSAGES": "30",
+                "REPLY_CHAIN_MAX_DEPTH": "4",
+            },
+            clear=True,
+        ):
+            s_override = load_settings()
+            self.assertEqual(s_override.sliding_window_limit, 65)
+            self.assertEqual(s_override.thread_window_limit, 150)
+            self.assertFalse(s_override.enable_rolling_summary)
+            self.assertEqual(s_override.rolling_summary_recent_limit, 45)
+            self.assertEqual(s_override.rolling_summary_trigger_messages, 30)
+            self.assertEqual(s_override.reply_chain_max_depth, 4)
+
+        # Lower-bound clamping
+        with patch.dict(
+            os.environ,
+            {
+                **base_env,
+                "SLIDING_WINDOW_LIMIT": "1",
+                "THREAD_WINDOW_LIMIT": "5",
+                "ROLLING_SUMMARY_RECENT_LIMIT": "2",
+                "ROLLING_SUMMARY_TRIGGER_MESSAGES": "1",
+                "REPLY_CHAIN_MAX_DEPTH": "-3",
+            },
+            clear=True,
+        ):
+            s_low = load_settings()
+            self.assertEqual(s_low.sliding_window_limit, 10)
+            self.assertEqual(s_low.thread_window_limit, 20)
+            self.assertEqual(s_low.rolling_summary_recent_limit, 15)
+            self.assertEqual(s_low.rolling_summary_trigger_messages, 10)
+            self.assertEqual(s_low.reply_chain_max_depth, 0)
+
+        # Upper-bound clamping
+        with patch.dict(
+            os.environ,
+            {
+                **base_env,
+                "SLIDING_WINDOW_LIMIT": "999",
+                "THREAD_WINDOW_LIMIT": "999",
+                "ROLLING_SUMMARY_RECENT_LIMIT": "999",
+                "ROLLING_SUMMARY_TRIGGER_MESSAGES": "999",
+                "REPLY_CHAIN_MAX_DEPTH": "99",
+            },
+            clear=True,
+        ):
+            s_high = load_settings()
+            self.assertEqual(s_high.sliding_window_limit, 120)
+            self.assertEqual(s_high.thread_window_limit, 200)
+            self.assertEqual(s_high.rolling_summary_recent_limit, 80)
+            self.assertEqual(s_high.rolling_summary_trigger_messages, 60)
+            self.assertEqual(s_high.reply_chain_max_depth, 5)
 
 
 if __name__ == "__main__":

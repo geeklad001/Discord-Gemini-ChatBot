@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from cogs.setup_cog import SetupCog, SetupPanelView, run_environment_health_check
+from core.owner_views import OwnerOnlyDetailView
 from core.config import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_FINAL_FALLBACK_MODEL,
@@ -498,7 +499,7 @@ class TestHealthCheckAndSetupPanel(unittest.IsolatedAsyncioTestCase):
         await cog.setup_command.callback(cog, non_owner_ctx)
         self.assertIn("🔒", non_owner_ctx.send.call_args.args[0])
 
-        # Owner !setup check opens health tab with API ping
+        # Owner !setup check in Guild sends only OwnerOnlyDetailView launcher button (no leaked details)
         owner_ctx = MagicMock()
         owner_ctx.author = SimpleNamespace(id=9000)
         owner_ctx.channel = self._make_mock_channel(1001, "jp-chat")
@@ -513,10 +514,53 @@ class TestHealthCheckAndSetupPanel(unittest.IsolatedAsyncioTestCase):
         bot.get_channel.side_effect = lambda cid: owner_ctx.channel if cid == 1001 else None
         with patch("cogs.setup_cog.shutil.which", return_value="ffmpeg"):
             await cog.setup_command.callback(cog, owner_ctx, action="check")
-        sent_view = owner_ctx.send.call_args.kwargs["view"]
-        self.assertIsInstance(sent_view, SetupPanelView)
-        self.assertEqual(sent_view.active_tab, "health")
-        self.assertIs(sent_view.message, sent_msg)
+        send_kwargs = owner_ctx.send.call_args.kwargs
+        self.assertNotIn("embed", send_kwargs)
+        public_content = send_kwargs.get("content", "")
+        for hidden_tok in (".env", "gemini-", "ffmpeg", "FFmpeg", "環境健檢"):
+            self.assertNotIn(hidden_tok, public_content)
+        launcher_view = send_kwargs["view"]
+        self.assertIsInstance(launcher_view, OwnerOnlyDetailView)
+        self.assertIs(launcher_view.message, sent_msg)
+
+        # Non-owner clicking launcher button is rejected ephemerally
+        launcher_btn = next(c for c in launcher_view.children if isinstance(c, discord.ui.Button))
+        non_owner_inter = MagicMock()
+        non_owner_inter.user = SimpleNamespace(id=555)
+        non_owner_inter.response = MagicMock()
+        non_owner_inter.response.send_message = AsyncMock()
+        await launcher_btn.callback(non_owner_inter)
+        self.assertTrue(non_owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+        self.assertIn("僅限機器人擁有者", non_owner_inter.response.send_message.call_args.args[0])
+
+        # Owner clicking launcher button receives ephemeral SetupPanelView(active_tab="health")
+        ephem_msg = MagicMock()
+        owner_inter = MagicMock()
+        owner_inter.user = SimpleNamespace(id=9000)
+        owner_inter.response = MagicMock()
+        owner_inter.response.send_message = AsyncMock()
+        owner_inter.original_response = AsyncMock(return_value=ephem_msg)
+        await launcher_btn.callback(owner_inter)
+        inter_kwargs = owner_inter.response.send_message.call_args.kwargs
+        self.assertTrue(inter_kwargs["ephemeral"])
+        self.assertIsInstance(inter_kwargs["view"], SetupPanelView)
+        self.assertEqual(inter_kwargs["view"].active_tab, "health")
+        self.assertIs(inter_kwargs["view"].message, ephem_msg)
+
+        # Owner !setup check in DM directly sends SetupPanelView
+        dm_ctx = MagicMock()
+        dm_ctx.author = SimpleNamespace(id=9000)
+        dm_ctx.channel = self._make_mock_channel(1001, "dm")
+        dm_ctx.guild = None
+        dm_ctx.typing = MagicMock(return_value=None)
+        dm_msg = MagicMock()
+        dm_ctx.send = AsyncMock(return_value=dm_msg)
+        with patch("cogs.setup_cog.shutil.which", return_value="ffmpeg"):
+            await cog.setup_command.callback(cog, dm_ctx, action="check")
+        dm_view = dm_ctx.send.call_args.kwargs["view"]
+        self.assertIsInstance(dm_view, SetupPanelView)
+        self.assertEqual(dm_view.active_tab, "health")
+        self.assertIs(dm_view.message, dm_msg)
 
 
 if __name__ == "__main__":

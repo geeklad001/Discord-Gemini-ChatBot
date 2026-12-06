@@ -12,6 +12,7 @@ from discord.ext import commands
 from google import genai
 from google.genai import types
 
+from core.access_control import GuardedView
 from core.chat_pipeline import is_target_channel
 from core.config import BotSettings, resolve_bot_display_name, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
@@ -131,7 +132,7 @@ def build_leaderboard_embed(metric: str = "age", rows: Optional[list[dict]] = No
     return embed
 
 
-class LifeSimLeaderboardView(discord.ui.View):
+class LifeSimLeaderboardView(GuardedView):
     """排行榜互動切換面板（壽命榜／寒門逆襲榜／世界圖鑑榜）。"""
 
     def __init__(self, initial_metric: str = "age"):
@@ -342,7 +343,7 @@ def create_lifesim_option_selects(era: str, draw_method: str, story_mode: str, s
     return era_select, method_select, story_select
 
 
-class LifeSimSetupView(discord.ui.View):
+class LifeSimSetupView(GuardedView):
     """《80億分之1》獨立設定面板（供 !life 與 !play 1in8b 直接呼叫）。"""
 
     def __init__(self, cog: "LifeSimCog", owner_id: int):
@@ -524,7 +525,7 @@ class LifeSimCustomDecisionModal(discord.ui.Modal, title="✍️ 自訂你的人
             )
 
 
-class LifeSimActiveView(discord.ui.View):
+class LifeSimActiveView(GuardedView):
     """《80億分之1》進行中互動卡片：A/B/C、自訂行動、階段副行動、重心與排行榜。"""
 
     def __init__(self, cog: "LifeSimCog", run: dict):
@@ -749,7 +750,7 @@ class LifeSimActiveView(discord.ui.View):
             )
 
 
-class LifeSimFinishedView(discord.ui.View):
+class LifeSimFinishedView(GuardedView):
     """《80億分之1》終局謝幕卡片按鈕。"""
 
     def __init__(self, cog: "LifeSimCog", run: dict):

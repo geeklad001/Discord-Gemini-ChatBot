@@ -40,6 +40,7 @@ def _make_wav_bytes(duration_sec: float, samplerate: int = 24000) -> bytes:
     return buf.getvalue()
 from core.chat_pipeline import is_target_channel
 from core.config import BotSettings
+from core.owner_views import OwnerOnlyDetailView
 from engines import assistant_db, flashcard_engine, rpg_engine, tts_engine
 
 
@@ -765,7 +766,8 @@ class TestTtsEngineAndCog(unittest.IsolatedAsyncioTestCase):
 
         foreign_owner_ctx.send.reset_mock()
         await asst_cog.reload_command.callback(asst_cog, foreign_owner_ctx)
-        self.assertIn("已重新載入", foreign_owner_ctx.send.call_args.args[0])
+        self.assertIn("已重新載入", foreign_owner_ctx.send.call_args.kwargs["content"])
+        self.assertIsInstance(foreign_owner_ctx.send.call_args.kwargs["view"], OwnerOnlyDetailView)
 
         foreign_owner_ctx.send.reset_mock()
         await asst_cog.reset_context.callback(asst_cog, foreign_owner_ctx)
@@ -1726,7 +1728,8 @@ finally:
         for tok in forbidden:
             self.assertNotIn(tok, corrupt_reply)
 
-        # 6. Non-owner !tts status hides GPU hardware name, VRAM & private totals; owner sees them
+        # 6. Guild !tts status hides GPU hardware name, VRAM & private totals for BOTH non-owner and owner;
+        #    owner gets OwnerOnlyDetailView button (ephemeral) in Guild, and direct owner_embed in DM
         cog.synthesizer.fetch_f5_voices = AsyncMock(return_value=[])
         cog.synthesizer.check_f5_health = AsyncMock(
             return_value={
@@ -1744,16 +1747,53 @@ finally:
         await cog.tts_command.callback(cog, non_owner_ctx, action="status")
         non_owner_embed = non_owner_ctx.send.call_args.kwargs["embed"]
         non_owner_text = " ".join(f"{f.name} {f.value}" for f in non_owner_embed.fields)
+        self.assertNotIn("NVIDIA", non_owner_text)
         self.assertNotIn("RTX 4090", non_owner_text)
         self.assertNotIn("2.5 GB", non_owner_text)
+        self.assertNotIn("總計 `8`", non_owner_text)
+        self.assertNotIn("view", non_owner_ctx.send.call_args.kwargs)
         self.assertIn("3", non_owner_text)
 
         owner_ctx = _make_ctx(user_id=9000, guild_id=500, channel_id=1001)
         await cog.tts_command.callback(cog, owner_ctx, action="status")
-        owner_embed = owner_ctx.send.call_args.kwargs["embed"]
-        owner_text = " ".join(f"{f.name} {f.value}" for f in owner_embed.fields)
-        self.assertIn("NVIDIA RTX 4090", owner_text)
-        self.assertIn("2.5 GB", owner_text)
+        owner_public_embed = owner_ctx.send.call_args.kwargs["embed"]
+        owner_public_text = " ".join(f"{f.name} {f.value}" for f in owner_public_embed.fields)
+        self.assertNotIn("NVIDIA", owner_public_text)
+        self.assertNotIn("RTX 4090", owner_public_text)
+        self.assertNotIn("2.5 GB", owner_public_text)
+        self.assertNotIn("總計 `8`", owner_public_text)
+        detail_view = owner_ctx.send.call_args.kwargs["view"]
+        self.assertIsInstance(detail_view, OwnerOnlyDetailView)
+
+        detail_btn = next(c for c in detail_view.children if isinstance(c, discord.ui.Button))
+        non_owner_inter = MagicMock()
+        non_owner_inter.user = SimpleNamespace(id=555)
+        non_owner_inter.response = MagicMock()
+        non_owner_inter.response.send_message = AsyncMock()
+        await detail_btn.callback(non_owner_inter)
+        self.assertTrue(non_owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+
+        owner_inter = MagicMock()
+        owner_inter.user = SimpleNamespace(id=9000)
+        owner_inter.response = MagicMock()
+        owner_inter.response.send_message = AsyncMock()
+        await detail_btn.callback(owner_inter)
+        self.assertTrue(owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+        owner_detail_embed = owner_inter.response.send_message.call_args.kwargs["embed"]
+        owner_detail_text = f"{owner_detail_embed.title} {owner_detail_embed.description}"
+        self.assertIn("NVIDIA RTX 4090", owner_detail_text)
+        self.assertIn("2.5 GB", owner_detail_text)
+        self.assertIn("8", owner_detail_text)
+
+        owner_dm_ctx = _make_ctx(user_id=9000, guild_id=500, channel_id=1001)
+        owner_dm_ctx.guild = None
+        await cog.tts_command.callback(cog, owner_dm_ctx, action="status")
+        dm_embeds = owner_dm_ctx.send.call_args.kwargs["embeds"]
+        self.assertEqual(len(dm_embeds), 2)
+        dm_owner_text = f"{dm_embeds[1].title} {dm_embeds[1].description}"
+        self.assertIn("NVIDIA RTX 4090", dm_owner_text)
+        self.assertIn("2.5 GB", dm_owner_text)
+        self.assertIn("8", dm_owner_text)
 
     async def test_edge_tts_prosody_fallback_prevents_silence(self):
         from edge_tts.exceptions import NoAudioReceived

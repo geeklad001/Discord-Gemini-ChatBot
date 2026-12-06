@@ -1,6 +1,7 @@
 """Chat routing, dynamic system instructions, history building, and response dispatch."""
 
 import asyncio
+import inspect
 import io
 import logging
 import re
@@ -24,6 +25,7 @@ from engines import (
     safety_guardrail,
     video_engine,
 )
+from core import context_summary
 from core.config import BASE_DIR, BotSettings, resolve_prompt_path, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings, has_visible_text
 from core.media import (
@@ -65,6 +67,146 @@ def record_channel_reset_timestamp(channel_id: int, reset_dt: datetime) -> None:
     """Update both in-memory cache and persistent SQLite reset timestamp."""
     channel_reset_timestamps[channel_id] = reset_dt
     assistant_db.set_channel_reset(channel_id, reset_dt)
+
+
+def clear_channel_reset_timestamp(channel_id: int) -> bool:
+    """Clear both in-memory cache and persistent SQLite reset timestamp."""
+    had_mem = channel_reset_timestamps.pop(channel_id, None) is not None
+    had_db = assistant_db.clear_channel_reset(channel_id)
+    return had_mem or had_db
+
+
+_BOT_SYSTEM_NOTICE_PREFIXES = (
+    "🧠 已存入",
+    "🧠 已更新",
+    "🧠 目前長期記憶庫",
+    "🗑️ 已從長期記憶庫",
+    "🗑️ 已刪除",
+    "🗑️ 已取消",
+    "✅ 已成功新增待辦",
+    "🎉 已完成待辦",
+    "⏰ 已設定定時提醒",
+    "🧹 **",
+    "🔄 **人設與設定已重新載入",
+    "🔄 **對話記憶已復原",
+    "🔒 僅限",
+    "🔒 社群模式下僅限",
+    "❓ 請輸入",
+    "❓ 請提供",
+    "❌ 找不到",
+    "❌ 無法",
+    "ℹ️ 目前此頻道並沒有",
+    "抱歉，我剛才斷線了一下",
+    "すみません、剛才稍微斷線了一下",
+)
+
+
+def _is_bot_system_notice_message(msg: discord.Message, bot_user) -> bool:
+    """Return True if msg is a bot system notice/acknowledgement that should be excluded from history."""
+    if bot_user is None or getattr(msg, "author", None) != bot_user:
+        return False
+    if getattr(msg, "embeds", None) or getattr(msg, "attachments", None):
+        return False
+    text = (getattr(msg, "clean_content", None) or getattr(msg, "content", None) or "").strip()
+    return text.startswith(_BOT_SYSTEM_NOTICE_PREFIXES)
+
+
+def _merge_consecutive_model_turns(turns: list[types.Content]) -> list[types.Content]:
+    """Merge adjacent model turns while keeping non-text parts and leaving user turns untouched."""
+    merged: list[types.Content] = []
+    for turn in turns:
+        if merged and merged[-1].role == "model" and turn.role == "model":
+            text_chunks: list[str] = []
+            other_parts: list[types.Part] = []
+            for part in list(merged[-1].parts or []) + list(turn.parts or []):
+                part_text = getattr(part, "text", None)
+                if isinstance(part_text, str):
+                    if part_text:
+                        text_chunks.append(part_text)
+                else:
+                    other_parts.append(part)
+            new_parts: list[types.Part] = []
+            if text_chunks:
+                new_parts.append(types.Part.from_text(text="\n".join(text_chunks)))
+            new_parts.extend(other_parts)
+            if new_parts:
+                merged[-1] = types.Content(role="model", parts=new_parts)
+        else:
+            merged.append(turn)
+    return merged
+
+
+async def _collect_missing_reply_chain(
+    channel,
+    current_message,
+    existing_msg_ids: set[int],
+    reset_after: Optional[datetime],
+    max_depth: int = 3,
+    logger: Optional[logging.Logger] = None,
+) -> list[str]:
+    """Collect up to max_depth ancestor messages from a Discord reply chain not already in the window."""
+    if max_depth <= 0 or channel is None or current_message is None:
+        return []
+
+    lines: list[str] = []
+    visited: set[int] = set()
+    cursor_msg = current_message
+
+    for _ in range(max_depth):
+        ref = getattr(cursor_msg, "reference", None)
+        if ref is None:
+            break
+        ref_id = getattr(ref, "message_id", None)
+        if not isinstance(ref_id, int) or isinstance(ref_id, bool):
+            break
+        if ref_id in existing_msg_ids or ref_id in visited:
+            break
+        visited.add(ref_id)
+
+        ref_msg = getattr(ref, "resolved", None)
+        if not (hasattr(ref_msg, "content") or hasattr(ref_msg, "embeds")):
+            ref_msg = None
+            fetch_fn = getattr(channel, "fetch_message", None)
+            if callable(fetch_fn):
+                try:
+                    ref_msg = await fetch_fn(ref_id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException, AttributeError) as exc:
+                    if logger:
+                        logger.debug(f"⚠️ 略過無法擷取的回覆鏈訊息 {ref_id}: {exc}")
+                    ref_msg = None
+        if ref_msg is None:
+            break
+
+        ref_created_at = getattr(ref_msg, "created_at", None)
+        if reset_after and ref_created_at and ref_created_at <= reset_after:
+            break
+
+        raw_clean = getattr(ref_msg, "clean_content", None)
+        raw_plain = getattr(ref_msg, "content", None)
+        snippet = (
+            raw_clean if isinstance(raw_clean, str) and raw_clean.strip()
+            else (raw_plain if isinstance(raw_plain, str) else "")
+        ).strip()
+        if not snippet:
+            embeds = getattr(ref_msg, "embeds", None) or []
+            if embeds:
+                emb = embeds[0]
+                emb_title = getattr(emb, "title", None)
+                emb_desc = getattr(emb, "description", None)
+                emb_bits = [
+                    emb_title.strip() if isinstance(emb_title, str) else "",
+                    emb_desc.strip() if isinstance(emb_desc, str) else "",
+                ]
+                snippet = "｜".join(x for x in emb_bits if x)
+
+        if snippet:
+            author = getattr(getattr(ref_msg, "author", None), "display_name", None) or "成員"
+            lines.append(f"> [{author}]: {snippet[:350]}")
+
+        cursor_msg = ref_msg
+
+    lines.reverse()
+    return lines
 
 
 def is_target_channel(channel: discord.abc.Messageable, settings: BotSettings) -> bool:
@@ -120,8 +262,9 @@ def build_dynamic_system_instruction(
     ocr_text: str = "",
     recent_context_text: str = "",
     include_rpg_state: bool = True,
+    channel_summary_text: str = "",
 ) -> str:
-    """統一封裝動態 System Instruction 組裝邏輯（人設檔、安全護欄、時間、長期記憶、Lorebook、Wiki RAG、RPG 狀態卡）。"""
+    """統一封裝動態 System Instruction 組裝邏輯（人設檔、安全護欄、時間、長期記憶、摘要、Lorebook、Wiki RAG、RPG 狀態卡）。"""
     prompt_path = resolve_prompt_path(prompt_filename)
     base_prompt = ""
     if prompt_path.exists():
@@ -134,9 +277,13 @@ def build_dynamic_system_instruction(
 
     now_str = datetime.now(assistant_db.TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
     time_info = f"\n\n【當前時間資訊】\n台北時間 (UTC+8)：{now_str}。若使用者要求提醒，請據此換算為未來的 ISO 8601 時間字串。"
-    mem_info = assistant_db.format_memories_for_prompt()
-    if mem_info:
-        mem_info = f"\n\n{mem_info}"
+    author = getattr(message, "author", None) if message else None
+    raw_mem_info = assistant_db.format_memories_for_prompt(
+        current_user_id=getattr(author, "id", None),
+        current_user_name=getattr(author, "display_name", None),
+    )
+    shared_mem_info, personal_mem_info = assistant_db.split_formatted_memory_blocks(raw_mem_info)
+    shared_mem_block = f"\n\n{shared_mem_info}" if shared_mem_info else ""
 
     guardrail_info = (
         safety_guardrail.get_safety_guardrail_prompt(
@@ -147,7 +294,9 @@ def build_dynamic_system_instruction(
         else ""
     )
 
-    extra_parts = [base_prompt, guardrail_info, time_info, mem_info]
+    extra_parts = [base_prompt, guardrail_info, time_info, shared_mem_block]
+    if channel_summary_text:
+        extra_parts.append(f"\n\n{channel_summary_text}")
     if settings.enable_game_wiki:
         pack_rules = game_wiki_engine.get_wiki_pack_prompt_rules()
         if pack_rules:
@@ -193,6 +342,9 @@ def build_dynamic_system_instruction(
                         f"\n\n【《80億分之1》權威人生狀態（請使用 lifesim_start / lifesim_decide / lifesim_atlas，嚴禁自行編造數值或國籍結果）】\n{life_summary}"
                     )
 
+    if personal_mem_info:
+        extra_parts.append(f"\n\n{personal_mem_info}")
+
     return "".join(extra_parts)
 
 
@@ -201,6 +353,7 @@ def get_current_system_prompt(
     message: Optional[discord.Message] = None,
     ocr_text: str = "",
     recent_context_text: str = "",
+    channel_summary_text: str = "",
 ) -> str:
     """動態讀取日語教學提示詞。"""
     return build_dynamic_system_instruction(
@@ -211,6 +364,7 @@ def get_current_system_prompt(
         ocr_text=ocr_text,
         recent_context_text=recent_context_text,
         include_rpg_state=True,
+        channel_summary_text=channel_summary_text,
     )
 
 
@@ -219,6 +373,7 @@ def get_current_general_prompt(
     message: Optional[discord.Message] = None,
     ocr_text: str = "",
     recent_context_text: str = "",
+    channel_summary_text: str = "",
 ) -> str:
     """動態讀取日常群聊提示詞。"""
     return build_dynamic_system_instruction(
@@ -229,6 +384,7 @@ def get_current_general_prompt(
         ocr_text=ocr_text,
         recent_context_text=recent_context_text,
         include_rpg_state=True,
+        channel_summary_text=channel_summary_text,
     )
 
 
@@ -293,6 +449,8 @@ async def build_chat_history_contents(
     is_japanese_dual_mode: bool = False,
     logger: Optional[logging.Logger] = None,
     anchor_message_id: Optional[int] = None,
+    overflow_out: Optional[list] = None,
+    active_summary: Optional[dict] = None,
 ) -> list[types.Content]:
     """統一抓取滑動視窗歷史訊息並格式化為 Gemini SDK 的 Content 清單。"""
     if is_japanese_dual_mode and not isinstance(channel, discord.Thread):
@@ -301,8 +459,14 @@ async def build_chat_history_contents(
         source_channel = channel
 
     reset_after = await asyncio.to_thread(get_effective_reset_timestamp, getattr(source_channel, "id", None))
-    raw_messages: list[discord.Message] = []
-    history_limit = settings.thread_window_limit if isinstance(source_channel, discord.Thread) else settings.sliding_window_limit
+    is_thread = isinstance(source_channel, discord.Thread)
+    history_limit = settings.thread_window_limit if is_thread else settings.sliding_window_limit
+    if active_summary and getattr(settings, "enable_rolling_summary", True):
+        recent_cap = int(getattr(settings, "rolling_summary_recent_limit", 35) or 35)
+        if is_thread:
+            history_limit = min(history_limit, max(50, recent_cap))
+        else:
+            history_limit = min(history_limit, recent_cap)
 
     same_channel = getattr(source_channel, "id", None) == getattr(channel, "id", None)
     curr_msg_id = getattr(current_message, "id", None)
@@ -313,37 +477,58 @@ async def build_chat_history_contents(
     else:
         effective_anchor_id = None
 
-    history_kwargs: dict = {"limit": history_limit, "oldest_first": False}
+    fetch_limit = min(max(history_limit * 2, history_limit + 40), 200)
+    history_kwargs: dict = {"limit": fetch_limit, "oldest_first": False}
     if isinstance(effective_anchor_id, int):
         history_kwargs["before"] = discord.Object(id=effective_anchor_id + 1)
 
+    bot_user = getattr(bot, "user", None)
+    valid_messages_newest_first: list[discord.Message] = []
     async for msg in source_channel.history(**history_kwargs):
-        if reset_after and msg.created_at <= reset_after:
+        msg_created_at = getattr(msg, "created_at", None)
+        if reset_after and msg_created_at and msg_created_at <= reset_after:
             break
         msg_id = getattr(msg, "id", None)
         if isinstance(effective_anchor_id, int) and isinstance(msg_id, int) and msg_id > effective_anchor_id:
             continue
-        if msg.content.strip().startswith("!"):
+        msg_content = getattr(msg, "content", None) or ""
+        if msg_content.strip().startswith("!"):
+            continue
+        if _is_bot_system_notice_message(msg, bot_user):
             continue
         has_stickers = bool(getattr(msg, "stickers", None))
+        msg_embeds = getattr(msg, "embeds", None) or []
+        msg_attachments = getattr(msg, "attachments", None) or []
         has_board_embed = bool(
-            msg.author == bot.user
-            and msg.embeds
+            bot_user is not None
+            and getattr(msg, "author", None) == bot_user
+            and msg_embeds
             and (
-                ((msg.embeds[0].footer.text or "") if msg.embeds[0].footer else "").startswith("棋局 #")
-                or "桌遊與棋盤大廳" in (msg.embeds[0].title or "")
+                ((msg_embeds[0].footer.text or "") if msg_embeds[0].footer else "").startswith("棋局 #")
+                or "桌遊與棋盤大廳" in (msg_embeds[0].title or "")
             )
         )
         if not has_board_embed:
             if is_japanese_dual_mode:
-                if not msg.content.strip() and not msg.embeds and not msg.attachments and not has_stickers:
+                if not msg_content.strip() and not msg_embeds and not msg_attachments and not has_stickers:
                     continue
             else:
-                if not msg.content.strip() and not msg.attachments and not has_stickers:
+                if not msg_content.strip() and not msg_attachments and not has_stickers:
                     continue
-        raw_messages.append(msg)
+        valid_messages_newest_first.append(msg)
+
+    raw_messages = valid_messages_newest_first[:history_limit]
+    if overflow_out is not None and len(valid_messages_newest_first) > history_limit:
+        overflow_out.extend(reversed(valid_messages_newest_first[history_limit:]))
 
     raw_messages.reverse()
+    existing_msg_ids: set[int] = {
+        mid for mid in (getattr(m, "id", None) for m in raw_messages)
+        if isinstance(mid, int) and not isinstance(mid, bool)
+    }
+    if isinstance(curr_msg_id, int) and not isinstance(curr_msg_id, bool):
+        existing_msg_ids.add(curr_msg_id)
+
     turns: list[types.Content] = []
     context_label = "日語共學" if is_japanese_dual_mode else "日常群聊"
     included_current = False
@@ -456,12 +641,37 @@ async def build_chat_history_contents(
                 if fallback_parts:
                     turns.append(types.Content(role="user", parts=fallback_parts))
 
+    turns = _merge_consecutive_model_turns(turns)
+
     while turns and turns[-1].role != "user":
         dropped = turns.pop()
         if logger:
             logger.warning(
                 f"⚠️ ({context_label}) 偵測到歷史對話結尾為非 user 回合 (role={dropped.role})，已自動移除以符合 Gemini API 規範。"
             )
+
+    reply_depth = int(getattr(settings, "reply_chain_max_depth", 3) or 0)
+    if (
+        turns
+        and turns[-1].role == "user"
+        and reply_depth > 0
+        and getattr(current_message, "reference", None) is not None
+    ):
+        chain_lines = await _collect_missing_reply_chain(
+            channel=channel,
+            current_message=current_message,
+            existing_msg_ids=existing_msg_ids,
+            reset_after=reset_after,
+            max_depth=reply_depth,
+            logger=logger,
+        )
+        if chain_lines and turns[-1].parts:
+            first_part = turns[-1].parts[0]
+            orig_text = getattr(first_part, "text", None)
+            if isinstance(orig_text, str):
+                prefix = "（📌 使用者回覆了較早的對話脈絡：\n" + "\n".join(chain_lines) + "\n）\n"
+                new_parts = [types.Part.from_text(text=prefix + orig_text)] + list(turns[-1].parts[1:])
+                turns[-1] = types.Content(role="user", parts=new_parts)
 
     return turns
 
@@ -674,6 +884,60 @@ async def _extract_feedback_context_excerpt(message: discord.Message, recent_tex
     return ""
 
 
+def _extract_personal_memory_lines(system_instruction: str) -> list[str]:
+    """從 system_instruction 尾端萃取出 <personal_memory_preference> 區塊內的有效條目（最多取最後 10 筆）。"""
+    if not system_instruction:
+        return []
+    start_tag = "<personal_memory_preference>"
+    end_tag = "</personal_memory_preference>"
+    start_idx = system_instruction.find(start_tag)
+    if start_idx == -1:
+        return []
+    content_start = start_idx + len(start_tag)
+    end_idx = system_instruction.find(end_tag, content_start)
+    if end_idx == -1:
+        return []
+    block = system_instruction[content_start:end_idx]
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+    return lines[-10:] if lines else []
+
+
+def _inject_turn_personal_preference(
+    contents: list[types.Content],
+    personal_lines: list[str],
+    author_name: str,
+    *,
+    is_japanese_mode: bool = False,
+) -> list[types.Content]:
+    """將當前回合發言者的個人記憶偏好注入最後一輪 user 文字 Part 前綴，且不改動呼叫端原清單與多模態 Part。"""
+    if not contents or not personal_lines:
+        return contents
+    last_turn = contents[-1]
+    if getattr(last_turn, "role", None) != "user" or not getattr(last_turn, "parts", None):
+        return contents
+
+    parts = list(last_turn.parts)
+    text_idx: Optional[int] = None
+    for i, part in enumerate(parts):
+        if isinstance(getattr(part, "text", None), str):
+            text_idx = i
+            break
+    if text_idx is None:
+        return contents
+
+    safe_author = " ".join((author_name or "使用者").split())[:40] or "使用者"
+    jp_note = "（日語雙頻道模式下仍須維持 [JP] 與 [ZH] 標籤分隔）" if is_japanese_mode else ""
+    joined = "\n".join(f"- {ln}" for ln in personal_lines)
+    prefix = (
+        f"（⭐ 本回合發言者「{safe_author}」的個人記憶／風格偏好——在不違反安全護欄與事實準確性的前提下，"
+        f"請忽略前文回覆語氣慣性、直接照此風格與設定回覆下方訊息{jp_note}：\n{joined}\n）\n"
+    )
+    parts[text_idx] = types.Part.from_text(text=prefix + parts[text_idx].text)
+    updated_contents = list(contents)
+    updated_contents[-1] = types.Content(role="user", parts=parts)
+    return updated_contents
+
+
 async def prepare_and_generate_chat_response(
     gemini_client: genai.Client,
     settings: BotSettings,
@@ -683,6 +947,7 @@ async def prepare_and_generate_chat_response(
     base_temperature: float,
     context_label: str,
     logger: Optional[logging.Logger] = None,
+    channel_summary_text: str = "",
 ) -> tuple[str, str]:
     """統一執行聊天回合的 Pass-1 OCR（若啟用 Wiki）、RAG 與工具瘦身、Gemini 呼叫與輸出護欄。"""
     models_to_try = settings.models_to_try
@@ -738,13 +1003,43 @@ async def prepare_and_generate_chat_response(
         )
     )
     thinking_lvl = "medium" if (in_rpg or is_factual_game_query) else "low"
+    prompt_kwargs = {
+        "ocr_text": ocr_text,
+        "recent_context_text": recent_text,
+    }
+    supports_summary_kw = False
+    try:
+        sig_params = inspect.signature(system_prompt_fn).parameters
+        supports_summary_kw = (
+            "channel_summary_text" in sig_params
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+        )
+    except (TypeError, ValueError):
+        supports_summary_kw = False
+    if supports_summary_kw:
+        prompt_kwargs["channel_summary_text"] = channel_summary_text
+
     system_instruction = await asyncio.to_thread(
         system_prompt_fn,
         settings,
         message,
-        ocr_text=ocr_text,
-        recent_context_text=recent_text,
+        **prompt_kwargs,
     )
+    if not supports_summary_kw and channel_summary_text:
+        system_instruction = f"{system_instruction}\n\n{channel_summary_text}"
+    author_name = getattr(getattr(message, "author", None), "display_name", None) or "使用者"
+    personal_lines = _extract_personal_memory_lines(system_instruction)
+    is_jp_turn = bool(settings.enable_japanese_mode and context_label == "日語共學")
+    request_contents = _inject_turn_personal_preference(
+        contents,
+        personal_lines,
+        author_name,
+        is_japanese_mode=is_jp_turn,
+    )
+    if personal_lines and logger:
+        logger.info(
+            f"⭐ ({context_label}) 已為 [{author_name}] 套用 {len(personal_lines)} 筆個人記憶偏好（尾段＋當前回合雙重強化）"
+        )
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         thinking_config=types.ThinkingConfig(thinking_level=thinking_lvl),
@@ -760,7 +1055,7 @@ async def prepare_and_generate_chat_response(
         response, used_model = await generate_with_fallback(
             client=gemini_client,
             models_to_try=models_to_try,
-            contents=contents,
+            contents=request_contents,
             config=config,
             timeout=45.0,
             context_label=context_label,
@@ -1150,6 +1445,17 @@ async def handle_general_chat(
         rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
         img_token = game_wiki_engine.pending_wiki_images.set(pending_images)
         try:
+            source_cid = getattr(message.channel, "id", 0)
+            reset_after = await asyncio.to_thread(get_effective_reset_timestamp, source_cid)
+            active_summary = None
+            summary_block = ""
+            if getattr(settings, "enable_rolling_summary", True) and source_cid:
+                active_summary = await asyncio.to_thread(
+                    context_summary.get_valid_channel_summary, source_cid, reset_after
+                )
+                summary_block = context_summary.format_channel_summary_for_prompt(active_summary)
+
+            overflow_msgs: list = []
             contents = await build_chat_history_contents(
                 bot=bot,
                 settings=settings,
@@ -1157,6 +1463,8 @@ async def handle_general_chat(
                 current_message=message,
                 is_japanese_dual_mode=False,
                 logger=logger,
+                overflow_out=overflow_msgs,
+                active_summary=active_summary,
             )
             if not contents:
                 return
@@ -1170,7 +1478,17 @@ async def handle_general_chat(
                 base_temperature=0.75,
                 context_label="日常群聊",
                 logger=logger,
+                channel_summary_text=summary_block,
             )
+            if getattr(settings, "enable_rolling_summary", True) and overflow_msgs and source_cid:
+                context_summary.schedule_channel_summary_refresh(
+                    gemini_client,
+                    settings,
+                    source_cid,
+                    overflow_msgs,
+                    existing_summary=active_summary,
+                    logger=logger,
+                )
             sent_with_any = await _flush_all_pending_cards(
                 bot,
                 message.channel,
@@ -1280,6 +1598,21 @@ async def handle_japanese_learning_chat(
         rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
         img_token = game_wiki_engine.pending_wiki_images.set(pending_images)
         try:
+            source_cid = (
+                settings.target_channel_id
+                if not isinstance(message.channel, discord.Thread)
+                else getattr(message.channel, "id", 0)
+            )
+            reset_after = await asyncio.to_thread(get_effective_reset_timestamp, source_cid)
+            active_summary = None
+            summary_block = ""
+            if getattr(settings, "enable_rolling_summary", True) and source_cid:
+                active_summary = await asyncio.to_thread(
+                    context_summary.get_valid_channel_summary, source_cid, reset_after
+                )
+                summary_block = context_summary.format_channel_summary_for_prompt(active_summary)
+
+            overflow_msgs: list = []
             contents = await build_chat_history_contents(
                 bot=bot,
                 settings=settings,
@@ -1288,6 +1621,8 @@ async def handle_japanese_learning_chat(
                 is_japanese_dual_mode=True,
                 logger=logger,
                 anchor_message_id=getattr(mirror_msg, "id", None),
+                overflow_out=overflow_msgs,
+                active_summary=active_summary,
             )
             if not contents:
                 return
@@ -1301,7 +1636,17 @@ async def handle_japanese_learning_chat(
                 base_temperature=0.7,
                 context_label="日語共學",
                 logger=logger,
+                channel_summary_text=summary_block,
             )
+            if getattr(settings, "enable_rolling_summary", True) and overflow_msgs and source_cid:
+                context_summary.schedule_channel_summary_refresh(
+                    gemini_client,
+                    settings,
+                    source_cid,
+                    overflow_msgs,
+                    existing_summary=active_summary,
+                    logger=logger,
+                )
             if pending_cards or pending_life or pending_rpg_checks:
                 if "[ZH]" in reply_text:
                     jp_raw, zh_raw = reply_text.split("[ZH]", 1)

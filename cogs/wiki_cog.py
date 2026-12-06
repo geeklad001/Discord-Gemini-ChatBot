@@ -131,7 +131,7 @@ class WikiCog(commands.Cog):
     async def _handle_wiki_del(self, ctx: commands.Context, rest: str) -> None:
         if not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                "🔒 僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可刪除知識庫條目！",
+                "🔒 僅限具備管理訊息或管理伺服器權限的管理員或 Bot 擁有者可刪除知識庫條目！",
                 mention_author=False,
             )
             return
@@ -157,7 +157,7 @@ class WikiCog(commands.Cog):
         require_approval = getattr(self.settings, "wiki_require_approval", True)
         if not require_approval and not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                "🔒 目前設定為直接覆寫模式，僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可執行知識庫勘誤更新！",
+                "🔒 目前設定為直接覆寫模式，僅限具備管理訊息或管理伺服器權限的管理員或 Bot 擁有者可執行知識庫勘誤更新！",
                 mention_author=False,
             )
             return
@@ -360,7 +360,7 @@ class WikiCog(commands.Cog):
 
         if not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                "🔒 目前設定為直接寫入模式，僅限管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可直接新增或匯入知識庫條目！",
+                "🔒 目前設定為直接寫入模式，僅限具備管理訊息或管理伺服器權限的管理員或 Bot 擁有者可直接新增或匯入知識庫條目！",
                 mention_author=False,
             )
             return
@@ -409,7 +409,7 @@ class WikiCog(commands.Cog):
     async def _handle_wiki_pending(self, ctx: commands.Context, rest: str) -> None:
         if not await self._has_community_mod_or_owner(ctx):
             await ctx.reply(
-                f"🔒 僅限伺服器管理員（`manage_messages` / `manage_guild` / `administrator`）或 Bot 擁有者可審核【{_active_wiki_title()}】待審提案！",
+                f"🔒 僅限具備管理訊息或管理伺服器權限的伺服器管理員或 Bot 擁有者可審核【{_active_wiki_title()}】待審提案！",
                 mention_author=False,
             )
             return
@@ -422,6 +422,8 @@ class WikiCog(commands.Cog):
             view = WikiPendingReviewView(
                 submissions=subs,
                 is_reviewer_fn=lambda inter: self._is_reviewer_user(inter.user),
+                bot=self.bot,
+                settings=self.settings,
             )
             sent_msg = await ctx.send(embed=view.build_embed(), view=view)
             view.message = sent_msg

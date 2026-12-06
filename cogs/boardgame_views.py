@@ -11,6 +11,7 @@ from cogs.lifesim_cog import (
     build_lifesim_setup_embed,
     create_lifesim_option_selects,
 )
+from core.access_control import GuardedView
 from core.config import resolve_bot_display_name, truncate_embed_text
 from engines import boardgame_engine as bg
 from engines import lifesim_engine as ls
@@ -245,7 +246,7 @@ def build_stats_embed(target_user: Optional[discord.abc.User] = None) -> discord
     return discord.Embed(title=title, description=truncate_embed_text("\n".join(lines), max_len=3800), color=0xF1C40F)
 
 
-class GameLobbyView(discord.ui.View):
+class GameLobbyView(GuardedView):
     """互動式遊戲大廳：依所選遊戲動態切換「棋盤對戰設定」或「80億分之1投胎設定」。"""
 
     def __init__(
@@ -520,7 +521,7 @@ class GameLobbyView(discord.ui.View):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-class LobbyChallengeView(discord.ui.View):
+class LobbyChallengeView(GuardedView):
     """PvP 等待對手加入卡片按鈕。"""
 
     def __init__(self, cog: "BoardGameCog", game_id: int, bot_name: str = "機器人"):
@@ -604,7 +605,7 @@ class LobbyChallengeView(discord.ui.View):
             self.stop()
 
 
-class FinishedBoardView(discord.ui.View):
+class FinishedBoardView(GuardedView):
     """對局結束後的一鍵再戰／戰績／回大廳按鈕。"""
 
     def __init__(self, cog: "BoardGameCog", game: dict):
@@ -712,7 +713,7 @@ class FinishedBoardView(discord.ui.View):
             pass
 
 
-class ActiveBoardView(discord.ui.View):
+class ActiveBoardView(GuardedView):
     """進行中棋局的互動控制面板（自動依遊戲類型長出按鈕/選單）。"""
 
     def __init__(self, cog: "BoardGameCog", game: dict, selected_sq: Optional[str] = None):

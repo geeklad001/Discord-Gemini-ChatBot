@@ -11,6 +11,7 @@ from discord.ext import commands
 from google import genai
 from google.genai import types
 
+from core.access_control import GuardedView
 from core.config import BotSettings, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
 from engines import flashcard_engine, shadowing_engine, tts_engine
@@ -54,7 +55,7 @@ def build_shadowing_prompt_embed(session: dict, *, is_retry: bool = False) -> di
     return embed
 
 
-class FlashcardStudyView(discord.ui.View):
+class FlashcardStudyView(GuardedView):
     """日語單字卡互動複習檢視 (支援翻面、TTS 朗讀、AI 解說、SRS 熟練度更新與下拉一鍵換牌組)。"""
 
     def __init__(
@@ -87,6 +88,8 @@ class FlashcardStudyView(discord.ui.View):
         self.update_components()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
         if interaction.user and interaction.user.id != self.user_id:
             await interaction.response.send_message(
                 "🔒 這張單字複習卡屬於原發起人，請輸入 `!card` 開啟你自己的複習面板喔！",
@@ -445,7 +448,7 @@ class FlashcardStudyView(discord.ui.View):
         )
 
 
-class ShadowingResultView(discord.ui.View):
+class ShadowingResultView(GuardedView):
     """日語跟讀評測結果互動視圖（提供標準發音試聽與一鍵再練一次）。"""
 
     def __init__(
@@ -466,6 +469,8 @@ class ShadowingResultView(discord.ui.View):
         self.message: Optional[discord.Message] = None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
         if interaction.user and interaction.user.id != self.owner_id:
             await interaction.response.send_message(
                 "🔒 這是對方的跟讀評測面板，輸入 `!shadow` 即可開始你自己的日語口說練習！",

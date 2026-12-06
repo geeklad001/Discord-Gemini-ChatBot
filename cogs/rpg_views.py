@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Optional
 
 import discord
 
+from core.access_control import GuardedView
 from core.config import truncate_embed_text
 from engines import rpg_engine
 
@@ -61,7 +62,7 @@ def _build_roll_result_embed(res: dict) -> discord.Embed:
     return embed
 
 
-class RpgRollCheckView(discord.ui.View):
+class RpgRollCheckView(GuardedView):
     """互動式 TRPG 檢定按鈕列（Row 0 命運檢定按鈕 + Row 1 個人背包/手記/小隊捷徑）。"""
 
     def __init__(self, cog: Optional["RpgCog"], check_requests: list[dict], *, timeout: int = 900):

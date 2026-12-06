@@ -5,6 +5,7 @@ from typing import Optional
 
 import discord
 
+from core.access_control import GuardedView
 from core.config import truncate_embed_text
 from engines import assistant_db
 
@@ -155,7 +156,7 @@ def build_feedback_detail_embed(report: dict) -> discord.Embed:
     return embed
 
 
-class FeedbackListView(discord.ui.View):
+class FeedbackListView(GuardedView):
     """公開互動分頁與篩選視圖（全體成員皆可操作，匿名展示回饋進度）。"""
 
     def __init__(

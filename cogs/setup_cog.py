@@ -33,6 +33,7 @@ from core.llm_client import (
     get_active_model_cooldowns,
     reset_model_cooldowns,
 )
+from core.owner_views import send_with_owner_details
 from engines import assistant_db
 
 _FEATURE_TOGGLE_SPECS: tuple[tuple[str, str, str, int], ...] = (
@@ -1152,7 +1153,7 @@ class SetupCog(commands.Cog):
         """擁有者專用：開啟互動式設定與環境健檢面板（!setup / !setup check）。"""
         if not await is_bot_owner(self.bot, self.settings, ctx.author):
             if is_target_channel(ctx.channel, self.settings):
-                await ctx.send("🔒 僅限機器人擁有者（Bot Owner）可使用 `!setup` 設定與健檢面板。")
+                await ctx.send("🔒 此指令僅限機器人擁有者使用。")
             return
 
         arg_lower = (action or "").strip().lower()
@@ -1187,5 +1188,13 @@ class SetupCog(commands.Cog):
             view = SetupPanelView(self, active_tab="features")
 
         embed = view.build_embed()
-        msg = await ctx.send(embed=embed, view=view)
-        view.message = msg
+        await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="🔐 **系統設定與診斷面板已就緒**，請點擊下方按鈕開啟僅你可見的互動面板。",
+            owner_embed=embed,
+            owner_view_factory=lambda: view,
+            button_label="⚙️ 開啟設定面板（僅擁有者）",
+            owner_only_command=True,
+        )

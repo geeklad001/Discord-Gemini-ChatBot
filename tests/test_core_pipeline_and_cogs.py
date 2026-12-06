@@ -35,6 +35,7 @@ from core.chat_pipeline import (
     send_synchronized_response,
 )
 from core.config import BotSettings
+from core.owner_views import OwnerOnlyDetailView
 from core.llm_client import (
     _adapt_config_for_model,
     generate_with_fallback,
@@ -962,6 +963,7 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
     async def test_assistant_cog_models_and_reload_permissions(self):
         bot = MagicMock()
         bot.is_owner = AsyncMock(return_value=False)
+        bot.get_cog = MagicMock(return_value=None)
         settings = _make_settings(bot_owner_ids=(9000,))
 
         async def _fake_model_pager():
@@ -970,44 +972,108 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
             yield SimpleNamespace(name="models/gemini-4-hydrogen", supported_actions=["generateContent"])
 
         fake_client = SimpleNamespace(
-            aio=SimpleNamespace(models=SimpleNamespace(list=AsyncMock(return_value=_fake_model_pager())))
+            aio=SimpleNamespace(models=SimpleNamespace(list=MagicMock(side_effect=lambda: _fake_model_pager())))
         )
         cog = AssistantCog(bot, settings, MagicMock(), gemini_client=fake_client)
 
-        def _make_ctx(uid: int, cid: int, *, is_admin: bool = False):
+        def _make_ctx(uid: int, cid: int, *, is_admin: bool = False, in_guild: bool = True):
             ctx = MagicMock()
             ctx.author = SimpleNamespace(
                 id=uid,
                 display_name=f"U{uid}",
                 guild_permissions=SimpleNamespace(administrator=is_admin, manage_guild=is_admin, manage_messages=False),
             )
+            ctx.guild = SimpleNamespace(id=500, name="TestGuild") if in_guild else None
             ctx.channel = SimpleNamespace(id=cid)
             ctx.send = AsyncMock()
             return ctx
 
-        # 1. !models allowed for owner
-        owner_ctx = _make_ctx(9000, 1001)
-        await cog.models_command.callback(cog, owner_ctx)
-        owner_ctx.send.assert_awaited_once()
-        emb = owner_ctx.send.call_args.kwargs["embed"]
+        # 1a. !models in Guild: public text hides model names & env keys; OwnerOnlyDetailView button reveals ephemerally
+        owner_guild_ctx = _make_ctx(9000, 1001, in_guild=True)
+        await cog.models_command.callback(cog, owner_guild_ctx)
+        owner_guild_ctx.send.assert_awaited_once()
+        public_content = owner_guild_ctx.send.call_args.kwargs.get("content", "")
+        self.assertNotIn("embed", owner_guild_ctx.send.call_args.kwargs)
+        for hidden_tok in ("gemini-", "PRIMARY_MODEL", "FALLBACK_MODELS", ".txt", ".env"):
+            self.assertNotIn(hidden_tok, public_content)
+        models_view = owner_guild_ctx.send.call_args.kwargs["view"]
+        self.assertIsInstance(models_view, OwnerOnlyDetailView)
+
+        models_btn = next(c for c in models_view.children if isinstance(c, discord.ui.Button))
+        non_owner_inter = MagicMock()
+        non_owner_inter.user = SimpleNamespace(id=123)
+        non_owner_inter.response = MagicMock()
+        non_owner_inter.response.send_message = AsyncMock()
+        await models_btn.callback(non_owner_inter)
+        self.assertTrue(non_owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+        self.assertIn("僅限機器人擁有者", non_owner_inter.response.send_message.call_args.args[0])
+
+        owner_inter = MagicMock()
+        owner_inter.user = SimpleNamespace(id=9000)
+        owner_inter.response = MagicMock()
+        owner_inter.response.send_message = AsyncMock()
+        await models_btn.callback(owner_inter)
+        self.assertTrue(owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+        emb = owner_inter.response.send_message.call_args.kwargs["embed"]
         fields_text = " ".join(f"{f.name} {f.value}" for f in emb.fields)
         self.assertIn(settings.primary_model, fields_text)
         self.assertIn("gemini-3.5-flash-lite", fields_text)
         self.assertIn("gemini-4-hydrogen", fields_text)
 
+        # 1b. !models in DM: directly sends embed with model details
+        owner_dm_ctx = _make_ctx(9000, 1001, in_guild=False)
+        await cog.models_command.callback(cog, owner_dm_ctx)
+        owner_dm_ctx.send.assert_awaited_once()
+        self.assertNotIn("view", owner_dm_ctx.send.call_args.kwargs)
+        dm_emb = owner_dm_ctx.send.call_args.kwargs["embed"]
+        dm_fields_text = " ".join(f"{f.name} {f.value}" for f in dm_emb.fields)
+        self.assertIn(settings.primary_model, dm_fields_text)
+        self.assertIn("gemini-3.5-flash-lite", dm_fields_text)
+        self.assertIn("gemini-4-hydrogen", dm_fields_text)
+
         # 2. !models rejected for non-owner in target channel, silent in non-target channel
-        non_owner_ctx = _make_ctx(123, 1001)
+        non_owner_ctx = _make_ctx(123, 1001, in_guild=True)
         await cog.models_command.callback(cog, non_owner_ctx)
         self.assertIn("🔒", non_owner_ctx.send.call_args.args[0])
 
-        other_ch_ctx = _make_ctx(123, 99999)
+        other_ch_ctx = _make_ctx(123, 99999, in_guild=True)
         await cog.models_command.callback(cog, other_ch_ctx)
         other_ch_ctx.send.assert_not_awaited()
 
-        # 3. !reload rejected for non-owner non-admin in target channel
+        # 3. !reload rejected for non-owner non-admin; Guild hides details behind OwnerOnlyDetailView; DM sends directly
         non_owner_ctx.send.reset_mock()
         await cog.reload_command.callback(cog, non_owner_ctx)
         self.assertIn("🔒", non_owner_ctx.send.call_args.args[0])
+
+        with patch("cogs.assistant_cog.assistant_db.get_runtime_config_overrides", return_value={}), \
+             patch("cogs.assistant_cog.game_wiki_engine.load_wiki_entries", return_value=[{"id": "1"}]):
+            owner_guild_ctx.send.reset_mock()
+            await cog.reload_command.callback(cog, owner_guild_ctx)
+            reload_public = owner_guild_ctx.send.call_args.kwargs.get("content", "")
+            self.assertNotIn("embed", owner_guild_ctx.send.call_args.kwargs)
+            for hidden_tok in (".txt", "字", "筆條目", ".env", "gemini-"):
+                self.assertNotIn(hidden_tok, reload_public)
+            reload_view = owner_guild_ctx.send.call_args.kwargs["view"]
+            self.assertIsInstance(reload_view, OwnerOnlyDetailView)
+
+            reload_btn = next(c for c in reload_view.children if isinstance(c, discord.ui.Button))
+            await reload_btn.callback(non_owner_inter)
+            self.assertTrue(non_owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+
+            owner_inter.response.send_message.reset_mock()
+            await reload_btn.callback(owner_inter)
+            self.assertTrue(owner_inter.response.send_message.call_args.kwargs["ephemeral"])
+            reload_emb = owner_inter.response.send_message.call_args.kwargs["embed"]
+            reload_fields = " ".join(f"{f.name} {f.value}" for f in reload_emb.fields)
+            self.assertIn(".txt", reload_fields)
+            self.assertIn("1 筆條目", reload_fields)
+
+            owner_dm_ctx.send.reset_mock()
+            await cog.reload_command.callback(cog, owner_dm_ctx)
+            self.assertNotIn("view", owner_dm_ctx.send.call_args.kwargs)
+            dm_reload_emb = owner_dm_ctx.send.call_args.kwargs["embed"]
+            dm_reload_fields = " ".join(f"{f.name} {f.value}" for f in dm_reload_emb.fields)
+            self.assertIn(".txt", dm_reload_fields)
 
     async def test_rpg_roll_command_natural_20_vs_modified_total_20(self):
         bot = MagicMock()

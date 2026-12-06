@@ -103,7 +103,7 @@ def build_wiki_help_embed() -> discord.Embed:
     embed.add_field(
         name="🛡️ 管理員待審審核與條目管理",
         value=(
-            "`!wiki pending` — 開啟互動 Git Diff 審核面板（核准、微調後核准、退回、下載 `.diff`）\n"
+            "`!wiki pending` — 開啟待審提案審核面板（核准、微調後核准、退回）\n"
             "`!wiki pending approve/reject/resolve <編號>` — 快速核准、退回或標記為已離線合併\n"
             "`!wiki list` / `!wiki del <編號>` — 查看群友補充編號，或刪除條目／撤銷覆寫"
         ),
@@ -225,11 +225,13 @@ def build_lore_help_embed() -> discord.Embed:
         inline=False,
     )
     embed.add_field(
-        name="🧠 全群常駐記憶（每次對話固定載入，適合簡短共識）",
+        name="🧠 長期記憶庫（個人專屬＋共用共識，支援衝突原地更新）",
         value=(
-            "`!memory` — 查看常駐記憶清單\n"
-            "`!remember <內容>` — 新增一筆常駐記憶\n"
-            "`!forget <編號>` — 刪除指定編號的記憶"
+            "`!memory [me|shared]` — 查看個人與共用長期記憶清單\n"
+            "`!remember [shared|me] <內容>` — 新增記憶（預設為個人專屬；加 `shared` 寫入共用共識）\n"
+            "`!memory edit <編號> <新內容>` — 原地更新指定記憶\n"
+            "`!forget <編號>` — 刪除指定編號記憶\n"
+            "💡 一般成員可自由維護、編輯與刪除共用記憶；個人記憶僅限本人或管理員管理"
         ),
         inline=False,
     )
@@ -281,9 +283,9 @@ def build_tts_help_embed(settings: BotSettings) -> discord.Embed:
         else "🔒 私人語音克隆目前僅限機器人擁有者設定，不開放線上申請。"
     )
     embed.add_field(
-        name="👑 機器人擁有者專用（主機資源與克隆審核）",
+        name="👑 機器人擁有者專用（語音服務進階控制與克隆審核）",
         value=(
-            "`!tts preload` / `!tts unload` / `!tts keepalive` — 管理語音服務資源與駐留模式\n"
+            "`!tts preload` / `!tts unload` / `!tts keepalive` — **擁有者專用**：語音服務進階控制\n"
             "`!tts reloadvoices` — 重新載入特色聲線清單\n"
             + owner_clone_line
         ),
@@ -332,17 +334,20 @@ def build_admin_help_embed(settings: BotSettings) -> discord.Embed:
     """Build the detailed !help admin Embed for server admins and bot owners."""
     embed = discord.Embed(
         title="⚙️ 管理員與擁有者設定 (`!setup` / `!reload` / `!models`) 指南",
-        description="包含對話重置、人設重載、意見審核、系統診斷與已啟用模組的管理指令。",
+        description="包含對話重置、重載設定、黑名單封鎖、意見審核與已啟用模組的管理指令。",
         color=0x95A5A6,
     )
     embed.add_field(
         name="🛡️ 管理員與擁有者常用指令",
         value=(
             "`!reset` (`!clear`) — 清除當前頻道或討論串的對話上下文（社群模式限管理員／擁有者）\n"
-            "`!reload` (`!重載`) — 熱重載人設提示詞、知識庫與設定（管理員／擁有者）\n"
+            "`!reset undo` / `!unreset` (`!復原記憶`) — 撤銷重設、恢復先前對話上下文\n"
+            "`!context [clear]` (`!ctx`) — 查看對話狀態或清除較早對話摘要（`clear` 在社群模式限管理員）\n"
+            "`!reload` (`!重載`) — 重新載入設定與知識庫（管理員／擁有者）\n"
+            "`!blacklist [add|remove|list]` (`!bl`、`!黑名單`、`!封鎖`) — 管理員／擁有者可設定黑名單使該成員無法使用機器人（擁有者可加 `global` 設全服黑名單）\n"
             "`!feedback done/triage/close/reopen <編號> [備註]` / `export` / `del` — 管理與匯出使用者回饋\n"
-            "`!setup` / `!setup check` — **擁有者專用**：互動設定面板（功能開關、頻道選擇與狀態健檢）\n"
-            "`!models` (`!模型`) — **擁有者專用**：檢視模型輪替順序、冷卻與系統運行狀態"
+            "`!setup` / `!setup check` — **擁有者專用**：開啟系統設定與狀態健檢面板\n"
+            "`!models` (`!模型`) — **擁有者專用**：檢視系統運行狀態"
         ),
         inline=False,
     )
@@ -350,7 +355,7 @@ def build_admin_help_embed(settings: BotSettings) -> discord.Embed:
         embed.add_field(
             name="📚 知識庫審核與管理（管理員）",
             value=(
-                "`!wiki pending` — 開啟互動 Git Diff 審核面板（核准、退回、標記已合併）\n"
+                "`!wiki pending` — 開啟待審提案審核面板（核准、退回、標記已合併）\n"
                 "`!wiki pending approve/reject/resolve <編號>` — 快速處理待審提案\n"
                 "`!wiki list` / `!wiki del <編號>` — 查看群友補充清單或刪除條目／覆寫"
             ),
@@ -358,13 +363,13 @@ def build_admin_help_embed(settings: BotSettings) -> discord.Embed:
         )
     if settings.enable_voice_tts:
         embed.add_field(
-            name="🔊 語音頻道與資源管理（管理員／擁有者）",
+            name="🔊 語音頻道與聲線管理（管理員／擁有者）",
             value=(
                 "`!tts channel add/remove/clear [#頻道]` — 設定代說對象頻道\n"
                 "`!tts bind [#頻道]` / `!tts unbind` — 單頻道綁定 ／ 恢復語音內建文字區\n"
                 "`!tts ignore [#頻道]` / `!tts unignore [#頻道]` — 忽略或解除忽略頻道\n"
                 "`!tts ai` / `!tts proxy` / `!tts vconly` / `!tts clear` — 切換朗讀策略與清佇列\n"
-                "`!tts preload` / `!tts unload` / `!tts keepalive` / `!tts reloadvoices` — **擁有者專用**資源管理"
+                "`!tts preload` / `!tts unload` / `!tts keepalive` / `!tts reloadvoices` — **擁有者專用**：語音服務進階控制"
             ),
             inline=False,
         )
@@ -390,10 +395,13 @@ def build_system_help_embed(settings: Optional[BotSettings] = None) -> discord.E
             name="🛡️ 管理員與擁有者系統指令",
             value=(
                 "`!reset` (`!clear`) — 清除當前頻道或討論串的對話上下文（社群模式限管理員／擁有者）\n"
-                "`!reload` (`!重載`) — 熱重載人設提示詞、知識庫與設定（管理員／擁有者）\n"
+                "`!reset undo` / `!unreset` (`!復原記憶`) — 撤銷重設、恢復先前對話上下文\n"
+                "`!context [clear]` (`!ctx`) — 查看對話狀態或清除較早對話摘要（`clear` 在社群模式限管理員）\n"
+                "`!reload` (`!重載`) — 重新載入設定與知識庫（管理員／擁有者）\n"
+                "`!blacklist [add|remove|list]` (`!bl`、`!黑名單`、`!封鎖`) — 管理員／擁有者可設定黑名單使該成員無法使用機器人\n"
                 "`!feedback done/triage/close/reopen <編號> [備註]` / `export` / `del` — **管理員／擁有者**管理與匯出\n"
-                "`!setup` / `!setup check` — **擁有者專用**：互動設定面板（功能開關、頻道選擇與狀態健檢）\n"
-                "`!models` (`!模型`) — **擁有者專用**：檢視系統運行狀態與可用項目"
+                "`!setup` / `!setup check` — **擁有者專用**：開啟系統設定與狀態健檢面板\n"
+                "`!models` (`!模型`) — **擁有者專用**：檢視系統運行狀態"
             ),
             inline=False,
         )
@@ -461,7 +469,7 @@ def get_available_help_topics(settings: BotSettings) -> list[dict[str, str]]:
             {
                 "key": "admin",
                 "label": "⚙️ 管理與設定",
-                "description": "管理員與擁有者系統指令（!setup / !reload / !models）",
+                "description": "管理員與擁有者系統指令（!blacklist / !setup / !reload）",
             },
         ]
     )
@@ -476,7 +484,7 @@ _HELP_TOPIC_ALIASES: dict[str, tuple[str, ...]] = {
     "rpg": ("rpg", "trpg", "adv", "adventure", "sheet", "party", "roll", "save", "load", "跑團", "冒險", "角色卡", "小隊", "存檔"),
     "lore": ("lore", "memory", "mem", "remember", "world", "設定", "世界觀", "記憶"),
     "tools": ("tools", "tool", "todo", "todos", "remind", "reminds", "reminder", "feedback", "fb", "回報", "建議", "意見", "待辦", "提醒"),
-    "admin": ("admin", "system", "sys", "owner", "models", "model", "setup", "config", "reload", "reset", "健檢", "面板", "系統", "擁有者", "模型", "管理"),
+    "admin": ("admin", "system", "sys", "owner", "models", "model", "setup", "config", "reload", "reset", "blacklist", "bl", "黑名單", "封鎖", "健檢", "面板", "系統", "擁有者", "模型", "管理"),
 }
 
 _DISABLED_TOPIC_NOTICES: dict[str, str] = {

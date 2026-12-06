@@ -5,6 +5,7 @@ import io
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 import discord
@@ -17,7 +18,13 @@ from cogs.feedback_views import (
 )
 from cogs.help_views import HelpView
 from engines import assistant_db, assistant_tools, game_wiki_engine, safety_guardrail
-from core.chat_pipeline import is_target_channel, record_channel_reset_timestamp
+from core import context_summary
+from core.chat_pipeline import (
+    clear_channel_reset_timestamp,
+    get_effective_reset_timestamp,
+    is_target_channel,
+    record_channel_reset_timestamp,
+)
 from core.config import (
     BASE_DIR,
     BotSettings,
@@ -40,6 +47,57 @@ from core.help_embeds import (
     resolve_help_topic_key,
 )
 from core.llm_client import get_active_model_cooldowns, reset_model_cooldowns
+from core.owner_views import send_with_owner_details
+
+_EXPLICIT_MEMORY_SCOPE_TOKENS: frozenset[str] = frozenset({
+    "shared",
+    "group",
+    "public",
+    "guild",
+    "common",
+    "群組",
+    "共用",
+    "共同",
+    "大家",
+    "personal",
+    "me",
+    "private",
+    "self",
+    "個人",
+    "私人",
+    "自己",
+})
+
+
+def _parse_user_id(token: Optional[str]) -> Optional[int]:
+    """Parse a Discord user mention (<@123> / <@!123>) or numeric ID into a positive int."""
+    raw = (token or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("<@") and raw.endswith(">"):
+        raw = raw[2:-1]
+        if raw.startswith("!"):
+            raw = raw[1:]
+    if raw.isdigit():
+        uid = int(raw)
+        return uid if uid > 0 else None
+    return None
+
+
+def _format_blacklist_lines(entries: list[dict]) -> str:
+    lines: list[str] = []
+    for entry in entries:
+        uid = entry.get("user_id")
+        uname = str(entry.get("user_name") or "").strip()
+        name_part = f"（{uname}）" if uname else ""
+        reason = str(entry.get("reason") or "").strip()
+        reason_part = f"｜原因：{reason}" if reason else ""
+        added_by = str(entry.get("added_by_name") or "").strip()
+        by_part = f"｜操作者：{added_by}" if added_by else ""
+        created = str(entry.get("created_at") or "")[:16]
+        time_part = f"｜{created}" if created else ""
+        lines.append(f"• <@{uid}> (`{uid}`){name_part}{reason_part}{by_part}{time_part}")
+    return truncate_embed_text("\n".join(lines), max_len=3500)
 
 
 class AssistantCog(commands.Cog):
@@ -154,8 +212,8 @@ class AssistantCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     @commands.command(name="reset", aliases=["clear", "重設", "重置"])
-    async def reset_context(self, ctx: commands.Context):
-        """手動重設當前頻道或討論串的上下文記憶（並持久化至 SQLite）。"""
+    async def reset_context(self, ctx: commands.Context, action: Optional[str] = None):
+        """手動重設（或復原）當前頻道或討論串的上下文記憶（並持久化至 SQLite）。"""
         if not is_target_channel(ctx.channel, self.settings) and not await is_bot_owner(
             self.bot, self.settings, ctx.author
         ):
@@ -165,8 +223,38 @@ class AssistantCog(commands.Cog):
             await ctx.send("🔒 社群模式下僅限管理員（管理訊息權限）或機器人擁有者可重設對話記憶。")
             return
 
-        now = datetime.now(timezone.utc)
         cid = ctx.channel.id
+        act = (action or "").strip().lower()
+        if act in ("undo", "restore", "cancel", "revert", "復原", "撤銷", "取消"):
+            if (
+                self.settings.enable_japanese_mode
+                and not isinstance(ctx.channel, discord.Thread)
+                and cid in (self.settings.target_channel_id, self.settings.tts_channel_id)
+            ):
+                cleared_main = await asyncio.to_thread(
+                    clear_channel_reset_timestamp, self.settings.target_channel_id
+                )
+                cleared_tts = False
+                if self.settings.tts_channel_id and self.settings.tts_channel_id != self.settings.target_channel_id:
+                    cleared_tts = await asyncio.to_thread(
+                        clear_channel_reset_timestamp, self.settings.tts_channel_id
+                    )
+                if cleared_main or cleared_tts:
+                    await ctx.send("🔄 **對話記憶已復原！** 已撤銷先前的重設標記，接下來會重新接續重設前的頻道上下文。")
+                    self.logger.info("已復原日語學習雙頻道上下文記憶。")
+                else:
+                    await ctx.send("ℹ️ 目前此頻道並沒有生效中的重設標記，本來就會讀取先前對話歷史。")
+                return
+
+            cleared = await asyncio.to_thread(clear_channel_reset_timestamp, cid)
+            if cleared:
+                await ctx.send("🔄 **對話記憶已復原！** 已撤銷先前的重設標記，接下來會重新接續重設前的頻道上下文。")
+                self.logger.info(f"頻道/討論串 {cid} 已復原上下文記憶。")
+            else:
+                await ctx.send("ℹ️ 目前此頻道並沒有生效中的重設標記，本來就會讀取先前對話歷史。")
+            return
+
+        now = datetime.now(timezone.utc)
 
         if isinstance(ctx.channel, discord.Thread):
             await asyncio.to_thread(record_channel_reset_timestamp, cid, now)
@@ -200,6 +288,11 @@ class AssistantCog(commands.Cog):
 
         self.logger.info("已重設日語學習雙頻道上下文記憶。")
 
+    @commands.command(name="unreset", aliases=["restore", "復原記憶"])
+    async def unreset_context(self, ctx: commands.Context):
+        """撤銷先前的 !reset 記憶重設標記，恢復讀取重設前的頻道上下文。"""
+        await self.reset_context(ctx, action="undo")
+
     @commands.command(name="reload", aliases=["重載"])
     async def reload_command(self, ctx: commands.Context):
         """熱重載人設提示詞檔案與知識庫索引（修改 .txt / wiki 後可立即檢查生效）。"""
@@ -228,19 +321,19 @@ class AssistantCog(commands.Cog):
                 content = await asyncio.to_thread(_read_prompt_sync, p_path)
             except Exception as e:
                 self.logger.error(f"❌ 讀取提示詞檔案 {p_path} 失敗: {e}", exc_info=True)
-                await ctx.send("⚠️ 重新載入部分提示詞設定失敗，請查看後台日誌。")
+                await ctx.send("⚠️ 部分設定重新載入失敗，請稍後再試或聯絡擁有者。")
                 return
             if content is not None:
                 checked.append(f"`{p_path.name}`（{len(content)} 字）")
             else:
                 checked.append(f"`{p_path.name}`（未找到，將使用內建預設人設）")
 
-        wiki_msg = ""
+        wiki_detail = ""
         if self.settings.enable_game_wiki:
             entries = await asyncio.to_thread(game_wiki_engine.load_wiki_entries, force_reload=True)
-            wiki_msg = f"\n📚 遊戲知識庫已重新載入（共 {len(entries)} 筆條目）"
+            wiki_detail = f"已重新載入（共 {len(entries)} 筆條目）"
 
-        env_msg = ""
+        env_detail = ""
         env_path = BASE_DIR / self.settings.env_file
         has_env_file = await asyncio.to_thread(env_path.is_file)
         if self.settings.discord_bot_token != "tok" and has_env_file:
@@ -260,12 +353,13 @@ class AssistantCog(commands.Cog):
                 self.settings.bot_owner_ids = refreshed.bot_owner_ids
                 reset_model_cooldowns()
                 clone_state = "開啟" if self.settings.enable_user_voice_clone else "關閉"
-                env_msg = (
-                    f"\n⚙️ `.env` 動態開關已同步（首選模型：`{self.settings.primary_model}`"
+                env_detail = (
+                    f"已同步（首選模型：`{self.settings.primary_model}`"
                     f"｜語音克隆：**{clone_state}**）"
                 )
             except Exception as e:
                 self.logger.warning(f"⚠️ 重新載入 .env 動態設定失敗: {e}")
+                env_detail = "⚠️ 重新載入 .env 動態設定失敗（詳情見後台日誌）"
 
         overrides = await asyncio.to_thread(assistant_db.get_runtime_config_overrides)
         applied_overrides = apply_runtime_overrides(self.settings, overrides)
@@ -275,13 +369,32 @@ class AssistantCog(commands.Cog):
                 await setup_cog.sync_feature_cogs()
             except Exception as e:
                 self.logger.warning(f"⚠️ !setup 模組狀態同步失敗: {e}")
-        override_msg = (
-            f"\n🧩 已保留 {len(applied_overrides)} 項 `!setup` 互動面板動態覆寫"
+        override_detail = (
+            f"已保留 {len(applied_overrides)} 項 `!setup` 互動面板動態覆寫"
             if applied_overrides
-            else ""
+            else "無（0 項）"
         )
 
-        await ctx.send(f"🔄 **人設與設定已重新載入！**\n• 提示詞：{', '.join(checked)}{wiki_msg}{env_msg}{override_msg}")
+        owner_embed = discord.Embed(title="🔄 重載系統詳情（僅擁有者可見）", color=0x38BDF8)
+        owner_embed.add_field(
+            name="📝 提示詞檔案",
+            value=truncate_embed_text("\n".join(f"• {c}" for c in checked), max_len=950),
+            inline=False,
+        )
+        if wiki_detail:
+            owner_embed.add_field(name="📚 遊戲知識庫", value=wiki_detail, inline=False)
+        if env_detail:
+            owner_embed.add_field(name="⚙️ .env 動態設定", value=env_detail, inline=False)
+        owner_embed.add_field(name="🧩 !setup 動態覆寫", value=override_detail, inline=False)
+
+        await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="🔄 **設定與資料已重新載入完成！**",
+            owner_embed=owner_embed,
+            button_label="🔒 檢視重載詳情（僅擁有者）",
+        )
 
     @commands.command(name="models", aliases=["模型"])
     async def models_command(self, ctx: commands.Context):
@@ -289,7 +402,7 @@ class AssistantCog(commands.Cog):
         is_owner = await is_bot_owner(self.bot, self.settings, ctx.author)
         if not is_owner:
             if is_target_channel(ctx.channel, self.settings):
-                await ctx.send("🔒 僅限機器人擁有者（Bot Owner）可使用 `!models` 查看模型診斷資訊。")
+                await ctx.send("🔒 此指令僅限機器人擁有者使用。")
             return
 
         cooldowns = get_active_model_cooldowns()
@@ -349,7 +462,15 @@ class AssistantCog(commands.Cog):
                     inline=False,
                 )
 
-        await ctx.send(embed=embed)
+        await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="🔐 **系統運行狀態報告已就緒**，請點擊下方按鈕以私人卡片檢視。",
+            owner_embed=embed,
+            button_label="🔒 檢視系統詳情（僅擁有者）",
+            owner_only_command=True,
+        )
 
     @commands.command(name="todo", aliases=["td", "todos"])
     async def todo_command(self, ctx: commands.Context, action: str = None, *, arg: str = None):
@@ -372,7 +493,15 @@ class AssistantCog(commands.Cog):
                 color=0x48CAE4,
             )
             embed.set_footer(text="💡 完成請輸入 !todo done <編號>，或直接跟機器人說「我做完了」")
-            await ctx.send(embed=embed)
+            await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="🔐 **系統運行狀態報告已就緒**，請點擊下方按鈕以私人卡片檢視。",
+            owner_embed=embed,
+            button_label="🔒 檢視系統詳情（僅擁有者）",
+            owner_only_command=True,
+        )
             return
 
         act = action.lower()
@@ -430,7 +559,15 @@ class AssistantCog(commands.Cog):
                 description=truncate_embed_text("\n".join(desc_lines)),
                 color=0x48CAE4,
             )
-            await ctx.send(embed=embed)
+            await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="🔐 **系統運行狀態報告已就緒**，請點擊下方按鈕以私人卡片檢視。",
+            owner_embed=embed,
+            button_label="🔒 檢視系統詳情（僅擁有者）",
+            owner_only_command=True,
+        )
         else:
             full_content = f"{action} {arg}" if arg else action
             clean_todo = full_content.strip()
@@ -465,7 +602,15 @@ class AssistantCog(commands.Cog):
                 color=0xFFD166,
             )
             embed.set_footer(text="💡 取消提醒請輸入 !remind del <編號>")
-            await ctx.send(embed=embed)
+            await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="🔐 **系統運行狀態報告已就緒**，請點擊下方按鈕以私人卡片檢視。",
+            owner_embed=embed,
+            button_label="🔒 檢視系統詳情（僅擁有者）",
+            owner_only_command=True,
+        )
             return
 
         if time_spec.lower() in ("del", "delete", "rm", "cancel"):
@@ -511,86 +656,413 @@ class AssistantCog(commands.Cog):
         """查看預約中的提醒清單。"""
         await self.remind_command(ctx, time_spec="list")
 
+    async def _handle_memory_add(self, ctx: commands.Context, raw_input: Optional[str]) -> None:
+        """解析分層範圍前綴、驗證安全護欄後寫入雙層長期記憶。"""
+        no_mention = discord.AllowedMentions.none()
+        raw_text = (raw_input or "").strip()
+        if not raw_text:
+            example_text = "女友最愛吃抹茶" if self.settings.enable_japanese_mode else "我對海鮮過敏"
+            await ctx.send(
+                f"❓ 請輸入要記住的事實，例如：`!remember {example_text}` 或 `!remember shared 每週六晚上八點固定打團`",
+                allowed_mentions=no_mention,
+            )
+            return
+
+        default_scope = (
+            assistant_db.MEMORY_SCOPE_SHARED
+            if self.settings.enable_japanese_mode
+            else assistant_db.MEMORY_SCOPE_PERSONAL
+        )
+        target_scope = default_scope
+        clean_mem = raw_text
+
+        parts = raw_text.split(None, 1)
+        first_tok = parts[0].strip().lower()
+        if first_tok in _EXPLICIT_MEMORY_SCOPE_TOKENS:
+            if len(parts) == 1 or not parts[1].strip():
+                await ctx.send(
+                    f"❓ 請在 `{parts[0]}` 後面輸入要記住的內容，例如：`!remember {parts[0]} 每週六晚上八點固定打團`",
+                    allowed_mentions=no_mention,
+                )
+                return
+            parsed_scope = assistant_db.normalize_memory_scope(first_tok)
+            if parsed_scope:
+                target_scope = parsed_scope
+                clean_mem = parts[1].strip()
+
+        if self.settings.enable_safety_guardrail:
+            inj = safety_guardrail.check_memory_content_safety(
+                clean_mem,
+                enable_japanese_mode=self.settings.enable_japanese_mode,
+                max_chars=assistant_db.MAX_MEMORY_CONTENT_CHARS,
+            )
+            if not inj.allowed:
+                await ctx.send(
+                    inj.reply or "⚠️ 內容包含不允許的指令語法或過長。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+        is_mod_or_owner = await self._has_community_mod_or_owner(ctx)
+        res = await asyncio.to_thread(
+            assistant_db.save_memory,
+            clean_mem,
+            user_name=ctx.author.display_name,
+            user_id=ctx.author.id,
+            scope=target_scope,
+            is_admin_or_owner=is_mod_or_owner,
+            enable_japanese_mode=self.settings.enable_japanese_mode,
+        )
+        scope_label = (
+            "個人記憶"
+            if res.get("scope") == assistant_db.MEMORY_SCOPE_PERSONAL
+            else "共用記憶"
+        )
+        status = res.get("status")
+        if status == "created":
+            await ctx.send(
+                f"🧠 已存入**{scope_label}** **#{res['id']}**：{str(res['content'])[:1500]}",
+                allowed_mentions=no_mention,
+            )
+        elif status == "duplicate":
+            await ctx.send(
+                f"♻️ **{scope_label}**已有相同內容（**#{res['id']}**），已更新時間戳：{str(res['content'])[:1500]}",
+                allowed_mentions=no_mention,
+            )
+        elif status == "quota_exceeded":
+            await ctx.send(
+                f"⚠️ {res.get('message') or '長期記憶數量已達上限。'}",
+                allowed_mentions=no_mention,
+            )
+        else:
+            prefix = "🧠" if res.get("ok") else "❌"
+            await ctx.send(
+                f"{prefix} {res.get('message') or '無法儲存長期記憶。'}",
+                allowed_mentions=no_mention,
+            )
+
     @commands.command(name="memory", aliases=["mem", "memories"])
     async def memory_command(self, ctx: commands.Context, action: str = None, *, arg: str = None):
-        """長期記憶庫管理指令。"""
+        """雙層長期記憶庫管理指令（個人記憶與共用記憶）。"""
         if not is_target_channel(ctx.channel, self.settings):
             return
 
-        if not action or action.lower() in ("list", "show", "ls"):
-            memories = await asyncio.to_thread(assistant_db.get_all_memories)
-            if not memories:
-                await ctx.send("🧠 目前長期記憶庫是空的。可以在聊天中隨口說「記住喔，我喜歡...」，或輸入 `!remember <事情>` 來記錄！")
-                return
-            lines = []
-            for m in memories:
-                user_part = f"[{m['user_name']}] " if m["user_name"] else ""
-                lines.append(f"**#{m['id']}** {user_part}{m['content']}\n└ *存於 {m['created_at'][5:16]}*")
-            mem_title = "🧠 情侶長期記憶庫" if self.settings.enable_japanese_mode else "🧠 群組長期記憶與共識庫"
-            embed = discord.Embed(
-                title=mem_title,
-                description=truncate_embed_text("\n".join(lines)),
-                color=0xBDB2FF,
+        no_mention = discord.AllowedMentions.none()
+        act = (action or "").strip().lower()
+        arg_clean = (arg or "").strip()
+
+        list_actions = ("", "list", "show", "ls", "all", "全部")
+        scope_list_actions = ("me", "personal", "個人", "shared", "group", "群組")
+        is_list_request = (act in list_actions) or (act in scope_list_actions and not arg_clean)
+
+        if is_list_request:
+            scope_filter = act
+            if act in ("list", "show", "ls") and arg_clean.lower() in scope_list_actions:
+                scope_filter = arg_clean.lower()
+
+            show_personal = scope_filter not in ("shared", "group", "群組")
+            show_shared = scope_filter not in ("me", "personal", "個人")
+
+            personal_mems = (
+                await asyncio.to_thread(
+                    assistant_db.get_all_memories,
+                    scope=assistant_db.MEMORY_SCOPE_PERSONAL,
+                    user_id=ctx.author.id,
+                )
+                if show_personal
+                else []
             )
-            embed.set_footer(text="💡 刪除記憶請輸入 !forget <編號>，或隨時在對話中更新")
-            await ctx.send(embed=embed)
+            shared_mems = (
+                await asyncio.to_thread(
+                    assistant_db.get_all_memories,
+                    scope=assistant_db.MEMORY_SCOPE_SHARED,
+                )
+                if show_shared
+                else []
+            )
+
+            if not personal_mems and not shared_mems:
+                if show_personal and not show_shared:
+                    await ctx.send(
+                        "🧠 你目前還沒有個人長期記憶。可以輸入 `!remember <事實>` 來記錄！",
+                        allowed_mentions=no_mention,
+                    )
+                elif show_shared and not show_personal:
+                    await ctx.send(
+                        "🧠 目前共用長期記憶庫是空的。可以輸入 `!remember shared <共識>` 來記錄！",
+                        allowed_mentions=no_mention,
+                    )
+                else:
+                    await ctx.send(
+                        "🧠 目前長期記憶庫是空的。可以在聊天中隨口說「記住喔，我喜歡...」，"
+                        "或輸入 `!remember <事實>`（個人）／`!remember shared <共識>`（共用）來記錄！",
+                        allowed_mentions=no_mention,
+                    )
+                return
+
+            mem_title = "🧠 情侶長期記憶庫" if self.settings.enable_japanese_mode else "🧠 群組長期記憶與共識庫"
+            embed = discord.Embed(title=mem_title, color=0xBDB2FF)
+
+            if show_personal:
+                p_name = (
+                    f"👤 {ctx.author.display_name} 的個人長期記憶"
+                    f"（{len(personal_mems)}/{assistant_db.MAX_PERSONAL_MEMORIES_PER_USER}）"
+                )
+                if personal_mems:
+                    p_lines = []
+                    for m in personal_mems:
+                        mm_dd = str(m.get("updated_at") or m.get("created_at") or "")[5:10]
+                        date_part = f"[{mm_dd}] " if mm_dd else ""
+                        p_lines.append(f"**#{m['id']}** {date_part}{m['content']}")
+                    p_val = truncate_embed_text("\n".join(p_lines), max_len=950)
+                else:
+                    p_val = "（尚無個人長期記憶，可用 `!remember personal <內容>` 新增）"
+                embed.add_field(name=truncate_embed_text(p_name, max_len=250), value=p_val, inline=False)
+
+            if show_shared:
+                s_prefix = "💑 情侶共同長期記憶" if self.settings.enable_japanese_mode else "🌐 群組共用長期記憶"
+                s_name = f"{s_prefix}（{len(shared_mems)}/{assistant_db.MAX_SHARED_MEMORIES_TOTAL}）"
+                if shared_mems:
+                    s_lines = []
+                    for m in shared_mems:
+                        mm_dd = str(m.get("updated_at") or m.get("created_at") or "")[5:10]
+                        date_part = f"[{mm_dd}] " if mm_dd else ""
+                        uname = str(m.get("user_name") or "").strip()
+                        user_part = f"[{uname}] " if uname else ""
+                        s_lines.append(f"**#{m['id']}** {date_part}{user_part}{m['content']}")
+                    s_val = truncate_embed_text("\n".join(s_lines), max_len=950)
+                else:
+                    s_val = "（尚無共用長期記憶，可用 `!remember shared <內容>` 新增）"
+                embed.add_field(name=truncate_embed_text(s_name, max_len=250), value=s_val, inline=False)
+
+            embed.set_footer(
+                text="💡 新增個人/共用：!remember [shared] <內容>｜更新：!memory edit <編號> <新內容>｜刪除：!forget <編號>"
+            )
+            await ctx.send(embed=embed, allowed_mentions=no_mention)
             return
 
-        act = action.lower()
         if act in ("add", "new", "+"):
-            if not arg or not arg.strip():
-                example_text = "女友最愛吃抹茶" if self.settings.enable_japanese_mode else "每週六晚上八點固定打團"
-                await ctx.send(f"❓ 請輸入要記住的事實，例如：`!remember {example_text}`")
+            await self._handle_memory_add(ctx, arg)
+
+        elif act in ("edit", "update", "replace", "修改", "更新"):
+            parts = arg_clean.split(None, 1)
+            id_tok = parts[0].lstrip("#") if parts else ""
+            new_content = parts[1].strip() if len(parts) > 1 else ""
+            if not id_tok.isdigit() or not new_content:
+                await ctx.send(
+                    "❓ 用法：`!memory edit <編號> <新內容>`，例如：`!memory edit 3 改為每週日晚上八點打團`",
+                    allowed_mentions=no_mention,
+                )
                 return
-            clean_mem = arg.strip()
+
+            mid = int(id_tok)
             if self.settings.enable_safety_guardrail:
-                inj = safety_guardrail.check_prompt_injection(
-                    clean_mem,
+                inj = safety_guardrail.check_memory_content_safety(
+                    new_content,
                     enable_japanese_mode=self.settings.enable_japanese_mode,
-                    max_chars=500,
+                    max_chars=assistant_db.MAX_MEMORY_CONTENT_CHARS,
                 )
                 if not inj.allowed:
-                    await ctx.send(inj.reply or "⚠️ 內容包含不允許的指令語法或過長。")
+                    await ctx.send(
+                        inj.reply or "⚠️ 內容包含不允許的指令語法或過長。",
+                        allowed_mentions=no_mention,
+                    )
                     return
-            mid = await asyncio.to_thread(assistant_db.add_memory, clean_mem, user_name=ctx.author.display_name)
-            await ctx.send(f"🧠 已存入長期記憶庫 **#{mid}**：{clean_mem[:1500]}")
 
-        elif act in ("del", "delete", "rm", "forget", "-"):
-            if not self.settings.enable_japanese_mode and not await self._has_community_mod_or_owner(ctx):
-                await ctx.send("🔒 社群模式下僅限管理員（管理訊息權限）或機器人擁有者可刪除長期記憶。")
-                return
-            if not arg or not arg.strip().isdigit():
-                await ctx.send("❓ 請輸入要刪除的記憶編號，例如：`!forget 1`")
-                return
-            mid = int(arg.strip())
-            if await asyncio.to_thread(assistant_db.delete_memory, mid):
-                await ctx.send(f"🗑️ 已從長期記憶庫刪除 **#{mid}**。")
+            is_mod_or_owner = await self._has_community_mod_or_owner(ctx)
+            res = await asyncio.to_thread(
+                assistant_db.save_memory,
+                new_content,
+                user_name=ctx.author.display_name,
+                user_id=ctx.author.id,
+                replace_id=mid,
+                is_admin_or_owner=is_mod_or_owner,
+                enable_japanese_mode=self.settings.enable_japanese_mode,
+            )
+            if res.get("ok"):
+                scope_label = (
+                    "個人記憶"
+                    if res.get("scope") == assistant_db.MEMORY_SCOPE_PERSONAL
+                    else "共用記憶"
+                )
+                await ctx.send(
+                    f"✏️ 已更新**{scope_label}** **#{res['id']}**：{str(res['content'])[:1500]}",
+                    allowed_mentions=no_mention,
+                )
+            elif res.get("status") == "forbidden":
+                await ctx.send(f"🔒 {res.get('message')}", allowed_mentions=no_mention)
             else:
-                await ctx.send(f"❌ 找不到記憶編號 **#{mid}**。")
+                await ctx.send(
+                    f"❌ {res.get('message') or f'找不到記憶編號 #{mid}。'}",
+                    allowed_mentions=no_mention,
+                )
+
+        elif act in ("del", "delete", "rm", "forget", "-", "刪除"):
+            id_tok = arg_clean.lstrip("#")
+            if not id_tok.isdigit():
+                await ctx.send("❓ 請輸入要刪除的記憶編號，例如：`!forget 1`", allowed_mentions=no_mention)
+                return
+            mid = int(id_tok)
+            is_mod_or_owner = await self._has_community_mod_or_owner(ctx)
+            ok, msg, deleted_row = await asyncio.to_thread(
+                assistant_db.delete_memory_with_permission,
+                mid,
+                requester_id=ctx.author.id,
+                requester_name=ctx.author.display_name,
+                is_admin_or_owner=is_mod_or_owner,
+                enable_japanese_mode=self.settings.enable_japanese_mode,
+            )
+            if ok:
+                scope_label = (
+                    "個人"
+                    if (deleted_row or {}).get("scope") == assistant_db.MEMORY_SCOPE_PERSONAL
+                    else "共用"
+                )
+                await ctx.send(f"🗑️ 已從{scope_label}長期記憶庫刪除 **#{mid}**。", allowed_mentions=no_mention)
+            elif deleted_row is not None:
+                await ctx.send(f"🔒 {msg}", allowed_mentions=no_mention)
+            else:
+                await ctx.send(f"❌ {msg}", allowed_mentions=no_mention)
         else:
             full_content = f"{action} {arg}" if arg else action
-            clean_mem = full_content.strip()
-            if self.settings.enable_safety_guardrail:
-                inj = safety_guardrail.check_prompt_injection(
-                    clean_mem,
-                    enable_japanese_mode=self.settings.enable_japanese_mode,
-                    max_chars=500,
-                )
-                if not inj.allowed:
-                    await ctx.send(inj.reply or "⚠️ 內容包含不允許的指令語法或過長。")
-                    return
-            mid = await asyncio.to_thread(assistant_db.add_memory, clean_mem, user_name=ctx.author.display_name)
-            await ctx.send(f"🧠 已存入長期記憶庫 **#{mid}**：{clean_mem[:1500]}")
+            await self._handle_memory_add(ctx, full_content)
 
     @commands.command(name="remember")
     async def remember_shortcut(self, ctx: commands.Context, *, content: Optional[str] = None):
-        """快速存入長期記憶：!remember <事實>"""
+        """快速存入長期記憶：!remember [shared|personal] <事實>"""
         await self.memory_command(ctx, action="add", arg=content)
 
     @commands.command(name="forget")
     async def forget_shortcut(self, ctx: commands.Context, memory_id: Optional[str] = None):
         """快速刪除長期記憶：!forget <編號>"""
         await self.memory_command(ctx, action="del", arg=str(memory_id) if memory_id is not None else None)
+
+    @commands.command(name="context", aliases=["ctx", "摘要"])
+    async def context_command(self, ctx: commands.Context, action: Optional[str] = None):
+        """檢視或清除當前頻道的視窗記憶、!reset 狀態與滾動對話摘要。"""
+        if not is_target_channel(ctx.channel, self.settings):
+            return
+
+        no_mention = discord.AllowedMentions.none()
+        is_thread = isinstance(ctx.channel, discord.Thread)
+        source_cid = (
+            self.settings.target_channel_id
+            if (
+                self.settings.enable_japanese_mode
+                and not is_thread
+                and ctx.channel.id == self.settings.tts_channel_id
+            )
+            else ctx.channel.id
+        )
+
+        act = (action or "").strip().lower()
+        if act in ("clear", "reset", "del", "清除"):
+            if not self.settings.enable_japanese_mode and not await self._has_community_mod_or_owner(ctx):
+                await ctx.send(
+                    "🔒 社群模式下僅限管理員（管理訊息權限）或機器人擁有者可清除滾動對話摘要。",
+                    allowed_mentions=no_mention,
+                )
+                return
+            deleted = await asyncio.to_thread(assistant_db.delete_channel_summary, source_cid)
+            if deleted:
+                await ctx.send(
+                    "🧹 已清除此頻道的滾動對話摘要快取（不會影響既有的近期原文視窗與長期記憶）。",
+                    allowed_mentions=no_mention,
+                )
+            else:
+                await ctx.send("ℹ️ 此頻道目前沒有已儲存的滾動對話摘要。", allowed_mentions=no_mention)
+            return
+
+        reset_after = await asyncio.to_thread(get_effective_reset_timestamp, source_cid)
+        summary_row = await asyncio.to_thread(
+            context_summary.get_valid_channel_summary,
+            source_cid,
+            reset_after,
+        )
+        personal_mems = await asyncio.to_thread(
+            assistant_db.get_all_memories,
+            scope=assistant_db.MEMORY_SCOPE_PERSONAL,
+            user_id=ctx.author.id,
+        )
+        shared_mems = await asyncio.to_thread(
+            assistant_db.get_all_memories,
+            scope=assistant_db.MEMORY_SCOPE_SHARED,
+        )
+
+        base_limit = (
+            self.settings.thread_window_limit
+            if is_thread
+            else self.settings.sliding_window_limit
+        )
+        summary_active = bool(self.settings.enable_rolling_summary and summary_row)
+        effective_recent_limit = (
+            min(base_limit, self.settings.rolling_summary_recent_limit)
+            if summary_active
+            else base_limit
+        )
+        window_label = "討論串視窗 (`THREAD_WINDOW_LIMIT`)" if is_thread else "頻道視窗 (`SLIDING_WINDOW_LIMIT`)"
+        window_val = (
+            f"• 類型：{window_label}\n"
+            f"• 原始上限：**{base_limit}** 則｜目前實際載入近期原文上限：**{effective_recent_limit}** 則\n"
+            f"• 回覆鏈追蹤深度：`{self.settings.reply_chain_max_depth}` 層"
+        )
+
+        if reset_after is not None:
+            reset_taipei = (
+                reset_after.astimezone(assistant_db.TZ_TAIPEI)
+                if reset_after.tzinfo is not None
+                else reset_after
+            )
+            reset_val = f"⛔ 生效中（`{reset_taipei.strftime('%Y-%m-%d %H:%M:%S')}` 起，可用 `!unreset` 復原）"
+        else:
+            reset_val = "✅ 無生效中的重設標記（正常接續對話歷史）"
+
+        if not self.settings.enable_rolling_summary:
+            summary_val = "⚪ 目前未啟用較早對話摘要"
+            owner_summary_val = "⚪ 已停用（`ENABLE_ROLLING_SUMMARY=false`）"
+        elif summary_row:
+            covered_count = int(summary_row.get("covered_msg_count") or 0)
+            updated_at = str(summary_row.get("updated_at") or "").strip() or "未知"
+            raw_sum = str(summary_row.get("summary_text") or "").strip()
+            preview = truncate_embed_text(raw_sum, max_len=min(context_summary.SUMMARY_MAX_CHARS, 700))
+            quoted_preview = "\n".join(f"> {line}" for line in preview.splitlines()) if preview else "> （空白）"
+            summary_val = f"🟢 生效中（更新於 `{updated_at}`）\n{quoted_preview}"
+            owner_summary_val = (
+                f"🟢 生效中（已壓縮 **{covered_count}** 則較早訊息｜"
+                f"觸發閾值：`{self.settings.rolling_summary_trigger_messages}` 則｜"
+                f"摘要啟用後近期原文上限：`{self.settings.rolling_summary_recent_limit}` 則）"
+            )
+        else:
+            summary_val = "🟡 尚未產生摘要（累積較多對話後會自動整理）"
+            owner_summary_val = (
+                f"🟡 尚未產生（觸發閾值：`{self.settings.rolling_summary_trigger_messages}` 則溢出舊訊息｜"
+                f"摘要啟用後近期原文上限：`{self.settings.rolling_summary_recent_limit}` 則）"
+            )
+
+        quota_val = (
+            f"• 個人記憶（{ctx.author.display_name}）：**{len(personal_mems)} / {assistant_db.MAX_PERSONAL_MEMORIES_PER_USER}** 筆\n"
+            f"• 共用記憶：**{len(shared_mems)} / {assistant_db.MAX_SHARED_MEMORIES_TOTAL}** 筆"
+        )
+
+        embed = discord.Embed(title="🧭 頻道記憶與上下文狀態", color=0x60A5FA)
+        embed.add_field(name="🔄 !reset 重設狀態", value=truncate_embed_text(reset_val, max_len=950), inline=False)
+        embed.add_field(name="🗜️ 滾動對話摘要", value=truncate_embed_text(summary_val, max_len=950), inline=False)
+        embed.add_field(name="🧠 長期記憶配額", value=truncate_embed_text(quota_val, max_len=950), inline=False)
+        embed.set_footer(text="💡 復原重設：!unreset｜清除摘要：!context clear｜管理記憶：!memory")
+
+        owner_embed = discord.Embed(title="🔍 上下文視窗與摘要參數（僅擁有者可見）", color=0x38BDF8)
+        owner_embed.add_field(name="🪟 滑動視窗設定", value=truncate_embed_text(window_val, max_len=950), inline=False)
+        owner_embed.add_field(name="🗜️ 滾動摘要參數", value=truncate_embed_text(owner_summary_val, max_len=950), inline=False)
+
+        await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_embed=embed,
+            owner_embed=owner_embed,
+            button_label="🔒 檢視視窗參數（僅擁有者）",
+            allowed_mentions=no_mention,
+        )
 
     async def _extract_reply_context_for_feedback(self, message: discord.Message) -> str:
         """從使用者回覆的訊息截取現場脈絡摘錄（不顯示任何回報者身分）。"""
@@ -876,3 +1348,262 @@ class AssistantCog(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
         view.message = sent_msg
+
+    @commands.command(name="blacklist", aliases=["bl", "黑名單", "封鎖"])
+    async def blacklist_command(
+        self,
+        ctx: commands.Context,
+        action: Optional[str] = None,
+        *,
+        arg: Optional[str] = None,
+    ):
+        """管理機器人黑名單（!blacklist [list|add|remove] ...）。"""
+        no_mention = discord.AllowedMentions.none()
+        is_owner = await is_bot_owner(self.bot, self.settings, ctx.author)
+        is_admin = is_owner or await self._has_admin_or_owner(ctx)
+        if not is_admin:
+            if is_target_channel(ctx.channel, self.settings):
+                await ctx.send(
+                    "🔒 僅限伺服器管理員或機器人擁有者可使用黑名單指令。",
+                    allowed_mentions=no_mention,
+                )
+            return
+
+        guild_id = ctx.guild.id if ctx.guild else 0
+        act = (action or "").strip().lower()
+
+        if not act or act in ("list", "ls", "show", "清單"):
+            guild_entries = (
+                await asyncio.to_thread(
+                    assistant_db.list_bot_blacklist,
+                    guild_id=guild_id,
+                    include_global=False,
+                )
+                if guild_id
+                else []
+            )
+            guild_title = (
+                f"🚫 {ctx.guild.name} 機器人黑名單"
+                if ctx.guild is not None
+                else "🚫 機器人黑名單管理"
+            )
+            if guild_entries:
+                guild_desc = _format_blacklist_lines(guild_entries)
+            elif ctx.guild is not None:
+                guild_desc = "目前本伺服器沒有黑名單紀錄。"
+            else:
+                guild_desc = "ℹ️ 請於目標伺服器頻道執行以檢視該伺服器黑名單。"
+
+            public_embed = discord.Embed(
+                title=guild_title,
+                description=guild_desc,
+                color=0xEF4444 if guild_entries else 0x64748B,
+            )
+            public_embed.set_footer(text="💡 新增：!blacklist add @使用者 [原因]｜解除：!blacklist remove @使用者")
+
+            global_entries: list[dict] = []
+            if is_owner:
+                raw_global = await asyncio.to_thread(
+                    assistant_db.list_bot_blacklist,
+                    guild_id=0,
+                    include_global=True,
+                )
+                global_entries = [e for e in raw_global if int(e.get("guild_id") or 0) == 0]
+
+            if is_owner and global_entries:
+                owner_embed = discord.Embed(
+                    title="🌐 全服機器人黑名單（僅擁有者可見）",
+                    description=_format_blacklist_lines(global_entries),
+                    color=0xDC2626,
+                )
+                await send_with_owner_details(
+                    ctx,
+                    bot=self.bot,
+                    settings=self.settings,
+                    public_embed=public_embed,
+                    owner_embed=owner_embed,
+                    button_label="🔒 檢視全服黑名單（僅擁有者）",
+                    allowed_mentions=no_mention,
+                )
+            else:
+                await ctx.send(embed=public_embed, allowed_mentions=no_mention)
+            return
+
+        if act in ("add", "ban", "block", "+", "新增", "加入"):
+            is_global = False
+            rest_str = (arg or "").strip()
+            if rest_str:
+                first_tok, *tail = rest_str.split(None, 1)
+                if first_tok.lower() in ("global", "全服"):
+                    if not is_owner:
+                        await ctx.send(
+                            "🔒 僅限機器人擁有者可設定全服黑名單。",
+                            allowed_mentions=no_mention,
+                        )
+                        return
+                    is_global = True
+                    rest_str = tail[0].strip() if tail else ""
+
+            if not is_global and ctx.guild is None:
+                await ctx.send(
+                    "❓ 在私訊中新增黑名單請加上 `global`，例如：`!blacklist add global <使用者ID> [原因]`。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+            if not rest_str:
+                await ctx.send(
+                    "❓ 請指定要加入黑名單的使用者（@提及 或 使用者 ID），例如：`!blacklist add @使用者 [原因]`。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+            user_tok, *reason_tail = rest_str.split(None, 1)
+            target_id = _parse_user_id(user_tok)
+            if target_id is None:
+                await ctx.send(
+                    "❌ 無法辨識目標使用者，請使用 `@使用者` 或純數字使用者 ID。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+            reason = reason_tail[0].strip() if reason_tail else ""
+
+            if target_id == ctx.author.id:
+                await ctx.send("⚠️ 不能將自己加入黑名單。", allowed_mentions=no_mention)
+                return
+
+            bot_user = getattr(self.bot, "user", None)
+            if bot_user is not None and target_id == getattr(bot_user, "id", None):
+                await ctx.send("⚠️ 不能將機器人自己加入黑名單。", allowed_mentions=no_mention)
+                return
+
+            target_member = ctx.guild.get_member(target_id) if ctx.guild else None
+            if target_member is None and getattr(ctx, "message", None):
+                for m in (getattr(ctx.message, "mentions", None) or []):
+                    if getattr(m, "id", None) == target_id:
+                        target_member = m
+                        break
+
+            get_user_fn = getattr(self.bot, "get_user", None)
+            cached_user = get_user_fn(target_id) if callable(get_user_fn) else None
+            target_user_obj = target_member or cached_user or SimpleNamespace(id=target_id)
+            if await is_bot_owner(self.bot, self.settings, target_user_obj):
+                await ctx.send("🔒 禁止將機器人擁有者加入黑名單。", allowed_mentions=no_mention)
+                return
+
+            if not is_owner and target_member is not None:
+                t_perms = getattr(target_member, "guild_permissions", None)
+                if t_perms and (
+                    getattr(t_perms, "administrator", False)
+                    or getattr(t_perms, "manage_guild", False)
+                ):
+                    await ctx.send(
+                        "🔒 一般管理員不能將具備伺服器管理權限的其他管理員加入黑名單。",
+                        allowed_mentions=no_mention,
+                    )
+                    return
+
+            target_display = ""
+            if target_user_obj is not None and not isinstance(target_user_obj, SimpleNamespace):
+                target_display = str(
+                    getattr(target_user_obj, "display_name", None)
+                    or getattr(target_user_obj, "name", None)
+                    or ""
+                )
+
+            target_guild_id = 0 if is_global else guild_id
+            await asyncio.to_thread(
+                assistant_db.add_bot_blacklist,
+                target_id,
+                guild_id=target_guild_id,
+                user_name=target_display,
+                reason=reason,
+                added_by_id=ctx.author.id,
+                added_by_name=getattr(ctx.author, "display_name", str(ctx.author)),
+            )
+            scope_label = "全服黑名單" if is_global else "本伺服器黑名單"
+            reason_note = f"\n└ 原因：{reason}" if reason else ""
+            await ctx.send(
+                f"🚫 已將 <@{target_id}> (`{target_id}`) 加入**{scope_label}**。{reason_note}",
+                allowed_mentions=no_mention,
+            )
+            return
+
+        if act in ("remove", "del", "rm", "unban", "unblock", "-", "移除", "解除"):
+            is_global = False
+            rest_str = (arg or "").strip()
+            if rest_str:
+                first_tok, *tail = rest_str.split(None, 1)
+                if first_tok.lower() in ("global", "全服"):
+                    if not is_owner:
+                        await ctx.send(
+                            "🔒 僅限機器人擁有者可操作全服黑名單。",
+                            allowed_mentions=no_mention,
+                        )
+                        return
+                    is_global = True
+                    rest_str = tail[0].strip() if tail else ""
+
+            if not is_global and ctx.guild is None:
+                await ctx.send(
+                    "❓ 在私訊中解除黑名單請加上 `global`，例如：`!blacklist remove global <使用者ID>`。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+            user_tok = rest_str.split()[0] if rest_str else None
+            target_id = _parse_user_id(user_tok)
+            if target_id is None:
+                await ctx.send(
+                    "❓ 請指定要解除黑名單的使用者（@提及 或 使用者 ID），例如：`!blacklist remove @使用者`。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+            target_guild_id = 0 if is_global else guild_id
+            removed = await asyncio.to_thread(
+                assistant_db.remove_bot_blacklist,
+                target_id,
+                guild_id=target_guild_id,
+            )
+            if removed:
+                scope_label = "全服黑名單" if is_global else "本伺服器黑名單"
+                await ctx.send(
+                    f"✅ 已將 <@{target_id}> (`{target_id}`) 從**{scope_label}**移除。",
+                    allowed_mentions=no_mention,
+                )
+                return
+
+            if not is_global:
+                global_hit = await asyncio.to_thread(
+                    assistant_db.get_bot_blacklist_entry,
+                    target_id,
+                    guild_id=0,
+                )
+                if global_hit and int(global_hit.get("guild_id") or 0) == 0:
+                    if is_owner:
+                        await ctx.send(
+                            f"ℹ️ <@{target_id}> (`{target_id}`) 不在本伺服器黑名單，但目前位於**全服黑名單**。"
+                            f"若要解除全服封鎖，請使用 `!blacklist remove global {target_id}`。",
+                            allowed_mentions=no_mention,
+                        )
+                    else:
+                        await ctx.send(
+                            f"🔒 <@{target_id}> (`{target_id}`) 不在本伺服器黑名單中，但其目前為**全服封鎖**狀態，"
+                            f"須聯絡機器人擁有者才能解除。",
+                            allowed_mentions=no_mention,
+                        )
+                    return
+
+            scope_name = "全服" if is_global else "本伺服器"
+            await ctx.send(
+                f"ℹ️ <@{target_id}> (`{target_id}`) 目前不在{scope_name}黑名單中。",
+                allowed_mentions=no_mention,
+            )
+            return
+
+        await ctx.send(
+            "❓ 用法：`!blacklist`（檢視名單）、`!blacklist add @使用者 [原因]`、`!blacklist remove @使用者`。",
+            allowed_mentions=no_mention,
+        )

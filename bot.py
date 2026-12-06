@@ -47,6 +47,7 @@ from cogs.rpg_cog import RpgCog
 from cogs.setup_cog import SetupCog
 from cogs.tts_cog import TtsCog
 from cogs.wiki_cog import WikiCog
+from core.access_control import is_user_blacklisted_effective
 from core.chat_pipeline import (
     handle_general_chat,
     handle_japanese_learning_chat,
@@ -151,6 +152,33 @@ bot = GeminiBot(
     help_command=None,
     allowed_mentions=SAFE_ALLOWED_MENTIONS,
 )
+bot.settings = settings
+
+
+@bot.check
+async def _global_blacklist_check(ctx: commands.Context) -> bool:
+    """全域指令黑名單攔截（機器人擁有者永遠免疫）。"""
+    return not await is_user_blacklisted_effective(
+        bot,
+        settings,
+        ctx.author,
+        guild_id=getattr(getattr(ctx, "guild", None), "id", 0) or 0,
+    )
+
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error: commands.CommandError):
+    """靜默忽略權限檢查失敗與未知指令，其餘未由 Cog 攔截的錯誤則記錄日誌。"""
+    if isinstance(error, (commands.CheckFailure, commands.CommandNotFound)):
+        return
+    if getattr(ctx.command, "on_error", None) is not None:
+        return
+    cog = getattr(ctx, "cog", None)
+    if cog is not None:
+        overridden = getattr(cog, "_get_overridden_method", None)
+        if callable(overridden) and overridden(getattr(cog, "cog_command_error", None)) is not None:
+            return
+    logger.error(f"❌ 指令執行錯誤 ({ctx.command}): {error}", exc_info=error)
 
 
 @bot.event
@@ -172,6 +200,14 @@ async def on_thread_delete(thread: discord.Thread):
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
+        return
+
+    if await is_user_blacklisted_effective(
+        bot,
+        settings,
+        message.author,
+        guild_id=getattr(getattr(message, "guild", None), "id", 0) or 0,
+    ):
         return
 
     if message.content.startswith("!"):

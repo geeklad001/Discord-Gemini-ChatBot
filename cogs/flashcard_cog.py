@@ -29,6 +29,7 @@ from core.config import (
     truncate_embed_text,
 )
 from core.llm_client import generate_with_fallback, get_safety_settings
+from core.owner_views import send_with_owner_details
 
 
 def check_quiz_answer_match(user_text: str, card: dict) -> bool:
@@ -284,14 +285,30 @@ class FlashcardCog(commands.Cog):
                 else:
                     await ctx.send("⚠️ 檔案格式不支援，僅支援 `.apkg`、`.tsv`、`.csv` 或 `.txt`！")
                     return True
-                await self._send_import_result(ctx, res, source_label=f"`data/imports/{local_path.name}`")
+                await self._send_import_result(ctx, res, source_label=f"`{local_path.name}`")
             except Exception as e:
                 self.logger.error(f"匯入本機單字卡失敗: {e}", exc_info=True)
-                await ctx.send("❌ 讀取或解析本機檔案失敗，請確認格式後再試。")
+                await ctx.send("❌ 讀取或解析指定檔案失敗，請確認格式後再試。")
         return True
 
     async def _send_import_guide(self, ctx: commands.Context) -> None:
-        """顯示 `!card import` 匯入教學與本機 data/imports/ 可用檔案清單。"""
+        """顯示 `!card import` 匯入教學（僅 Bot Owner 額外附上本機 data/imports/ 可用清單）。"""
+        guide_embed = discord.Embed(
+            title="📥 單字卡批次匯入指南 (`!card import`)",
+            description=truncate_embed_text(
+                "支援 **2 種方便的匯入方式**：\n\n"
+                "**方式 1️⃣：直接在聊天室貼上多行文字（最簡單免檔案！）**\n"
+                "```text\n!card import 日本旅行\n桜 - さくら - 櫻花\n美味しい - おいしい - 好吃的\n乾杯 - かんぱい - 乾杯\n```\n"
+                "**方式 2️⃣：在 Discord 拖曳上傳檔案**\n"
+                "按聊天框左邊的 `➕` 上傳 `.apkg` 或 `.txt`/`.tsv`/`.csv` 檔案，並在發送留言打：`!card import [自訂牌組名]`"
+            ),
+            color=0x5865F2,
+        )
+
+        if not await is_bot_owner(self.bot, self.settings, ctx.author):
+            await ctx.send(embed=guide_embed)
+            return
+
         def _load_import_guide_sync() -> list[tuple[Path, list[dict]]]:
             local_files = flashcard_engine.list_local_import_files()
             items: list[tuple[Path, list[dict]]] = []
@@ -322,22 +339,23 @@ class FlashcardCog(commands.Cog):
             if local_lines
             else "📂 *(目前本機 `data/imports/` 資料夾內尚無檔案，你隨時可以把 `.apkg` 或 `.txt` 丟進去)*"
         )
-        guide_embed = discord.Embed(
-            title="📥 單字卡批次匯入指南 (`!card import`)",
+        owner_embed = discord.Embed(
+            title="📂 本機匯入資料夾 (`data/imports/`) 清單（僅擁有者可見）",
             description=truncate_embed_text(
-                "支援 **3 種超方便的匯入方式**，不一定要在 Discord 傳檔案喔！\n\n"
-                "**方式 1️⃣：直接在聊天室貼上多行文字（最簡單免檔案！）**\n"
-                "```text\n!card import 日本旅行\n桜 - さくら - 櫻花\n美味しい - おいしい - 好吃的\n乾杯 - かんぱい - 乾杯\n```\n"
-                "**方式 2️⃣：把檔案放進電腦的 `data/imports/` 資料夾（支援指定等級與原生發音！）**\n"
-                "直接把 Anki `.apkg` 丟進 `data/imports/` 資料夾，然後打：\n"
+                "直接把 Anki `.apkg` 或 `.txt` 放進本機 `data/imports/` 資料夾，然後輸入：\n"
                 "`!card import 檔名.apkg [等級/子牌組名]`（例如 `!card import NEW-JLPT.apkg N3高頻`）\n\n"
-                "**方式 3️⃣：在 Discord 拖曳上傳檔案**\n"
-                "按聊天框左邊的 `➕` 上傳檔案，並在發送留言打：`!card import [自訂牌組名]`\n\n"
                 f"{local_hint}"
             ),
             color=0x5865F2,
         )
-        await ctx.send(embed=guide_embed)
+        await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_embed=guide_embed,
+            owner_embed=owner_embed,
+            button_label="🔒 檢視本機匯入檔（僅擁有者）",
+        )
 
     async def _import_attachment(self, ctx: commands.Context, raw_arg: str) -> None:
         """從 Discord 附件匯入 `.apkg` 或純文字單字卡。"""
@@ -351,13 +369,13 @@ class FlashcardCog(commands.Cog):
                     max_apkg_mb = MAX_APKG_ATTACHMENT_BYTES // (1024 * 1024)
                     if att.size and att.size > MAX_APKG_ATTACHMENT_BYTES:
                         await ctx.send(
-                            f"❌ `.apkg` 檔案過大（超過 {max_apkg_mb} MB 上限）！建議改放進本機 `data/imports/` 資料夾。"
+                            f"❌ `.apkg` 檔案過大（超過 {max_apkg_mb} MB 上限）！請將牌組拆分後再上傳匯入。"
                         )
                         return
                     file_bytes = await att.read()
                     if len(file_bytes) > MAX_APKG_ATTACHMENT_BYTES:
                         await ctx.send(
-                            f"❌ `.apkg` 檔案過大（超過 {max_apkg_mb} MB 上限）！建議改放進本機 `data/imports/` 資料夾。"
+                            f"❌ `.apkg` 檔案過大（超過 {max_apkg_mb} MB 上限）！請將牌組拆分後再上傳匯入。"
                         )
                         return
                     res = await asyncio.to_thread(

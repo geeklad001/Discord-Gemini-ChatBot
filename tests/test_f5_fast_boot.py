@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 from cogs.setup_cog import SetupCog, SetupPanelView, _check_f5_tts
 from cogs.tts_cog import TtsCog
 from core.config import BotSettings
+from core.owner_views import OwnerOnlyDetailView
 from engines import assistant_db, tts_engine
 
 
@@ -436,37 +437,67 @@ class TestF5ClientAndUiControls(unittest.IsolatedAsyncioTestCase):
         cog.synthesizer.preload_f5_model.assert_not_awaited()
         cog.synthesizer.update_f5_config.assert_not_awaited()
 
-        # Owner runs preload, keepalive on/off/seconds, and status
+        # Owner runs preload, keepalive on/off/seconds, and status in guild -> public message hides internals, owner button shows ephemeral embed
+        async def _click_owner_detail(ctx_obj):
+            kw = ctx_obj.send.call_args.kwargs
+            pub_content = kw.get("content") or ""
+            pub_emb = kw.get("embed")
+            pub_emb_txt = " ".join(f"{f.name} {f.value}" for f in pub_emb.fields) if pub_emb else ""
+            pub_all = f"{pub_content} {pub_emb_txt}"
+            self.assertNotIn("F5-TTS", pub_all)
+            self.assertNotIn("VRAM", pub_all)
+            self.assertNotIn("16.0 GB", pub_all)
+            view = kw.get("view")
+            self.assertIsInstance(view, OwnerOnlyDetailView)
+            btn = next(c for c in view.children if isinstance(c, discord.ui.Button))
+            inter = MagicMock()
+            inter.user = SimpleNamespace(id=9000, display_name="Owner")
+            inter.response = MagicMock()
+            inter.response.send_message = AsyncMock()
+            await btn.callback(inter)
+            inter.response.send_message.assert_awaited_once()
+            self.assertTrue(inter.response.send_message.call_args.kwargs.get("ephemeral"))
+            return inter.response.send_message.call_args.kwargs["embed"]
+
         owner = make_ctx(9000)
         await cog.tts_command.callback(cog, owner, action="preload")
         cog.synthesizer.preload_f5_model.assert_awaited_once()
-        preload_msg = owner.send.call_args.args[0]
+        preload_emb = await _click_owner_detail(owner)
+        preload_msg = preload_emb.description or ""
         self.assertIn("免連線直讀", preload_msg)
         self.assertIn("2.34s", preload_msg)
         self.assertIn("2.5 / 16.0 GB", preload_msg)
 
+        owner.send.reset_mock()
         await cog.tts_command.callback(cog, owner, action="keepalive", arg="on")
         cog.synthesizer.update_f5_config.assert_awaited_with(idle_unload_seconds=0, preload_on_startup=True)
-        self.assertIn("顯存常駐 + 啟動自動預載", owner.send.call_args.args[0])
+        ka_on_emb = await _click_owner_detail(owner)
+        self.assertIn("顯存常駐 + 啟動自動預載", ka_on_emb.description or "")
 
+        owner.send.reset_mock()
         await cog.tts_command.callback(cog, owner, action="keepalive", arg="off")
         cog.synthesizer.update_f5_config.assert_awaited_with(idle_unload_seconds=1800, preload_on_startup=False)
-        self.assertIn("省顯存按需載入", owner.send.call_args.args[0])
+        ka_off_emb = await _click_owner_detail(owner)
+        self.assertIn("省顯存按需載入", ka_off_emb.description or "")
 
+        owner.send.reset_mock()
         await cog.tts_command.callback(cog, owner, action="keepalive", arg="600")
         cog.synthesizer.update_f5_config.assert_awaited_with(idle_unload_seconds=600)
 
+        owner.send.reset_mock()
         await cog.tts_command.callback(cog, owner, action="keepalive", arg=None)
-        self.assertIn("常駐不卸載", owner.send.call_args.args[0])
+        ka_cur_emb = await _click_owner_detail(owner)
+        self.assertIn("常駐不卸載", ka_cur_emb.description or "")
 
+        owner.send.reset_mock()
         await cog.tts_command.callback(cog, owner, action="status")
-        status_embed = owner.send.call_args.kwargs["embed"]
-        fields = {f.name: f.value for f in status_embed.fields}
-        self.assertIn("永不自動釋放", fields["語音引擎"])
-        self.assertNotIn("None 秒", fields["語音引擎"])
-        self.assertIn("16.0 GB", fields["語音引擎"])
-        self.assertIn("啟動預載", fields["語音引擎"])
-        self.assertIn("離線快取直讀", fields["語音引擎"])
+        owner_status_emb = await _click_owner_detail(owner)
+        owner_desc = owner_status_emb.description or ""
+        self.assertIn("永不自動釋放", owner_desc)
+        self.assertNotIn("None 秒", owner_desc)
+        self.assertIn("16.0 GB", owner_desc)
+        self.assertIn("啟動預載", owner_desc)
+        self.assertIn("離線快取直讀", owner_desc)
 
     async def test_setup_panel_health_tab_f5_buttons_and_check(self):
         settings = _make_settings()

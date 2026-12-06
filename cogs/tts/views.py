@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Optional
 import discord
 
 from cogs.tts.pipeline import TtsJob
+from core.access_control import GuardedView
 from core.config import resolve_bot_display_name
 from engines import tts_engine
 
@@ -141,7 +142,7 @@ def _sample_text_for_voice(voice_id: str, default_text: str, hk_text: str) -> st
     return default_text
 
 
-class _BaseVoiceSelectView(discord.ui.View):
+class _BaseVoiceSelectView(GuardedView):
     """Shared timeout, owner check, and dropdown wiring for voice selection views."""
 
     _not_owner_error = "❌ 這不是你的設定選單。"
@@ -163,6 +164,8 @@ class _BaseVoiceSelectView(discord.ui.View):
                 pass
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(self._not_owner_error, ephemeral=True)
             return False
@@ -540,7 +543,7 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
         )
 
 
-class CloneReviewView(discord.ui.View):
+class CloneReviewView(GuardedView):
     """Persistent 1-click owner approval buttons delivered via DM for user voice clone requests."""
 
     def __init__(self, req_id: int, *, request_public: bool = True, disabled: bool = False):
@@ -572,7 +575,7 @@ class CloneReviewView(discord.ui.View):
         )
 
 
-class CloneAuditView(discord.ui.View):
+class CloneAuditView(GuardedView):
     """Persistent post-hoc owner moderation buttons for auto-approved user voice clones."""
 
     def __init__(

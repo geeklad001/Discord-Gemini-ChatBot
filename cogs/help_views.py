@@ -4,6 +4,7 @@ from typing import Optional
 
 import discord
 
+from core.access_control import GuardedView
 from core.config import BotSettings
 from core.help_embeds import (
     build_help_overview_embed,
@@ -12,7 +13,7 @@ from core.help_embeds import (
 )
 
 
-class HelpView(discord.ui.View):
+class HelpView(GuardedView):
     """Interactive !help view with a topic dropdown selector and a home button."""
 
     def __init__(

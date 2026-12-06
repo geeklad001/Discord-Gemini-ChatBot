@@ -4,6 +4,26 @@
 
 ---
 
+## [v2.6.0] - 2026-12-06
+
+本次更新完成 **雙層長期記憶系統升級**、**長對話上下文視窗與滾動摘要（Scheme A/B/C/D）**、**全功能黑名單 `!blacklist` 機制**，以及 **Discord 底層實作細節隔離與擁有者專用 Ephemeral 卡片**：
+
+### 🌟 重點新功能與升級
+
+* **🧠 雙層長期記憶架構與衝突處理 (`assistant_db.py` / `assistant_tools.py` / `chat_pipeline.py`)**
+  * **個人專屬 × 群組共用分層**：個人長期記憶（`personal`，每名成員上限 `20` 筆）僅限本人檢視／編輯／刪除及套用對本人有效之無害互動偏好；群組共用記憶（`shared`，總上限 `40` 筆）開放全體群組成員自由共同維護、編輯與刪除。
+  * **個人偏好前置置頂與安全隔離**：對話管線在每回合系統指令頂端優先掛載當前發言者的個人長期記憶與風格偏好，並由 [engines/safety_guardrail.py](engines/safety_guardrail.py) 阻絕越獄／系統設定洩漏寫入，不跨帳號污染其他成員。
+* **🧭 上下文記憶升級：滑動視窗、滾動摘要與 `!reset` 防誤觸**（[core/context_summary.py](core/context_summary.py)、[cogs/assistant_cog.py](cogs/assistant_cog.py)）
+  * **四軌上下文強化 (A/B/C/D)**：新增獨立滾動對話摘要（`ENABLE_ROLLING_SUMMARY`、`SLIDING_WINDOW_LIMIT`、`THREAD_WINDOW_LIMIT`）、回覆鏈遞迴追蹤強化、`!reset undo`／`!unreset`（`!復原記憶`）復原重設標記，以及 `!context [clear]` 查詢／管理目前頻道與討論串上下文狀態；記憶寫入不再造成上下文歸零，歷史過濾嚴格區分雙頻道鏡像轉發卡與系統指令面板。
+* **🚫 全機器人黑名單與互動視圖防護 (`!blacklist`)**（[core/access_control.py](core/access_control.py)、[bot.py](bot.py)、[cogs/assistant_cog.py](cogs/assistant_cog.py)）
+  * **全域四層靜默攔截**：新增 `bot_blacklist` 資料表與執行緒安全 O(1) 快取，支援單伺服器與擁有者專用全服（`global`）封鎖（擁有者永遠免疫）；透過 `on_message`、`@bot.check`、`on_command_error` 與全體 `GuardedView` 互動視圖，靜默阻斷黑名單成員的文字對話、語音代說、指令與按鈕互動。
+* **🔒 Discord 底層實作細節隱藏與擁有者私人卡片**（[core/owner_views.py](core/owner_views.py)、[cogs/setup_cog.py](cogs/setup_cog.py)、[cogs/tts/admin_commands.py](cogs/tts/admin_commands.py)、[cogs/wiki_views.py](cogs/wiki_views.py)、[cogs/flashcard_cog.py](cogs/flashcard_cog.py)、[cogs/rpg_cog.py](cogs/rpg_cog.py)）
+  * **公開頻道無實作外洩**：`!reload`、`!models`、`!setup`、`!context`、`!tts status/preload/keepalive/unload/reloadvoices`、`!wiki pending`、`!card import`、`!lore import` 在群組頻道皆不再揭露 `.env`、檔名、模型名稱、GPU/VRAM、視窗常數或內部檔案路徑；機器人擁有者於群組可透過 `OwnerOnlyDetailView` 按鈕以 **Ephemeral 私人卡片（僅自己可見）** 檢視／操作完整資訊，於擁有者私訊則直接展開。
+* **✅ 測試與文件同步**
+  * 新增 [tests/test_memory_and_context_upgrades.py](tests/test_memory_and_context_upgrades.py) 與 [tests/test_blacklist_and_privacy.py](tests/test_blacklist_and_privacy.py)，全套件於 `GAME_WIKI_DIR=""` 與外部私有包掛載模式下皆通過 **182 項單元測試**。
+
+---
+
 ## [v2.5.0] - 2026-12-06
 
 本次更新完成 **外部知識包架構全面解耦（External Wiki Pack Architecture）** 與 **Route A 來源歸屬策展圖庫引用／Discord 原生轉發機制**：

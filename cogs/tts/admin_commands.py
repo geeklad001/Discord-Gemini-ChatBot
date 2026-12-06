@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands
 
 from core.config import resolve_bot_display_name
+from core.owner_views import send_with_owner_details
 from engines import tts_engine
 
 _ON_TOKENS = ("on", "true", "開啟")
@@ -269,10 +270,10 @@ class TtsAdminMixin:
 
     async def _handle_tts_preload(self, ctx: commands.Context) -> None:
         if not await self.is_bot_owner(ctx.author):
-            await ctx.send("🔒 此指令僅限機器人擁有者（Bot Owner）操作本地 GPU 顯存。")
+            await ctx.send("🔒 此指令僅限機器人擁有者使用。")
             return
         if not self.synthesizer.is_f5_configured:
-            await ctx.send("ℹ️ 目前未配置進階語音克隆服務，無須預載模型。")
+            await ctx.send("ℹ️ 目前未啟用進階語音服務。")
             return
         typing_cm = ctx.typing() if callable(getattr(ctx, "typing", None)) else None
         if typing_cm is not None and hasattr(typing_cm, "__aenter__"):
@@ -281,7 +282,7 @@ class TtsAdminMixin:
         else:
             res = await self.synthesizer.preload_f5_model()
         if not res:
-            await ctx.send("⚠️ 語音服務目前未連線或暫時無法回應，請查看後台終端機日誌。")
+            await ctx.send("⚠️ 語音服務目前暫時無法回應，請稍後再試。")
             return
         used_vram = res.get("vram_allocated_gb", 0.0)
         total_vram = res.get("total_vram_gb", 0.0)
@@ -290,14 +291,32 @@ class TtsAdminMixin:
         load_str = f"{load_sec:.2f}s" if isinstance(load_sec, (int, float)) else "已載入"
         cache_note = "本機快取・免連線直讀" if res.get("loaded_from_local_cache") else "標準/首次載入"
         prefix = "✅ F5-TTS 模型已在顯存中就緒" if res.get("already_loaded") else "🔥 F5-TTS 模型預載完成"
-        await ctx.send(f"{prefix}（{cache_note} | 載入耗時：`{load_str}` | VRAM：`{vram_str}`）。")
+        owner_embed = discord.Embed(
+            title="🔥 F5-TTS 模型預載詳情（僅擁有者可見）",
+            description=(
+                f"• **狀態**：{prefix}\n"
+                f"• **快取模式**：{cache_note}\n"
+                f"• **載入耗時**：`{load_str}`\n"
+                f"• **VRAM 使用**：`{vram_str}`"
+            ),
+            color=0x10B981,
+        )
+        await send_with_owner_details(
+            ctx,
+            bot=self.bot,
+            settings=self.settings,
+            public_content="✅ **語音服務設定操作已完成。**",
+            owner_embed=owner_embed,
+            button_label="🔒 檢視語音詳情（僅擁有者）",
+            owner_only_command=True,
+        )
 
     async def _handle_tts_keepalive(self, ctx: commands.Context, arg: Optional[str]) -> None:
         if not await self.is_bot_owner(ctx.author):
-            await ctx.send("🔒 此指令僅限機器人擁有者（Bot Owner）操作本地 GPU 顯存。")
+            await ctx.send("🔒 此指令僅限機器人擁有者使用。")
             return
         if not self.synthesizer.is_f5_configured:
-            await ctx.send("ℹ️ 目前未配置進階語音克隆服務。")
+            await ctx.send("ℹ️ 目前未啟用進階語音服務。")
             return
 
         token = (arg or "").strip().lower()
@@ -305,7 +324,7 @@ class TtsAdminMixin:
             health = await self.synthesizer.check_f5_health(force=True)
             if not health:
                 await ctx.send(
-                    "⚠️ 語音服務目前未連線，無法讀取目前顯存策略。\n"
+                    "⚠️ 語音服務目前暫時無法回應，請稍後再試。\n"
                     "💡 用法：`!tts keepalive [on|off|<秒數>]`"
                 )
                 return
@@ -317,82 +336,163 @@ class TtsAdminMixin:
             )
             preload_txt = "開啟" if health.get("preload_on_startup") else "關閉"
             offline_txt = "開啟" if health.get("offline_first", True) else "關閉"
-            await ctx.send(
-                f"🎛️ **目前 F5-TTS 顯存駐留策略**\n"
-                f"• 駐留模式：{residency}\n"
-                f"• 啟動自動預載：`{preload_txt}` | 離線快取直讀：`{offline_txt}`\n"
-                "💡 用法：`!tts keepalive [on|off|<秒數>]`"
+            owner_embed = discord.Embed(
+                title="🎛️ F5-TTS 顯存駐留策略（僅擁有者可見）",
+                description=(
+                    f"• **駐留模式**：{residency}\n"
+                    f"• **啟動自動預載**：`{preload_txt}` | **離線快取直讀**：`{offline_txt}`\n"
+                    "• **用法**：`!tts keepalive [on|off|<秒數>]`"
+                ),
+                color=0x10B981,
+            )
+            await send_with_owner_details(
+                ctx,
+                bot=self.bot,
+                settings=self.settings,
+                public_content="✅ **語音服務設定操作已完成。**",
+                owner_embed=owner_embed,
+                button_label="🔒 檢視語音詳情（僅擁有者）",
+                owner_only_command=True,
             )
             return
 
         if token in ("on", "true", "開啟", "resident", "常駐"):
             res = await self.synthesizer.update_f5_config(idle_unload_seconds=0, preload_on_startup=True)
             if res:
-                await ctx.send("🔥 已切換為【顯存常駐 + 啟動自動預載】模式（設定已永久保存）")
+                owner_embed = discord.Embed(
+                    title="🔥 F5-TTS 駐留策略已更新（僅擁有者可見）",
+                    description="已切換為【顯存常駐 + 啟動自動預載】模式（`idle_unload_seconds=0`，設定已永久保存）。",
+                    color=0x10B981,
+                )
+                await send_with_owner_details(
+                    ctx,
+                    bot=self.bot,
+                    settings=self.settings,
+                    public_content="✅ **語音服務設定操作已完成。**",
+                    owner_embed=owner_embed,
+                    button_label="🔒 檢視語音詳情（僅擁有者）",
+                    owner_only_command=True,
+                )
             else:
-                await ctx.send("⚠️ 語音服務目前未連線或暫時無法回應，請查看後台終端機日誌。")
+                await ctx.send("⚠️ 語音服務目前暫時無法回應，請稍後再試。")
             return
 
         if token in ("off", "false", "關閉", "lazy", "省電", "自動釋放"):
             res = await self.synthesizer.update_f5_config(idle_unload_seconds=1800, preload_on_startup=False)
             if res:
-                await ctx.send("💤 已切換為【省顯存按需載入】模式（閒置 30 分鐘自動釋放 VRAM）")
+                owner_embed = discord.Embed(
+                    title="💤 F5-TTS 駐留策略已更新（僅擁有者可見）",
+                    description="已切換為【省顯存按需載入】模式（閒置 30 分鐘自動釋放 VRAM）。",
+                    color=0x10B981,
+                )
+                await send_with_owner_details(
+                    ctx,
+                    bot=self.bot,
+                    settings=self.settings,
+                    public_content="✅ **語音服務設定操作已完成。**",
+                    owner_embed=owner_embed,
+                    button_label="🔒 檢視語音詳情（僅擁有者）",
+                    owner_only_command=True,
+                )
             else:
-                await ctx.send("⚠️ 語音服務目前未連線或暫時無法回應，請查看後台終端機日誌。")
+                await ctx.send("⚠️ 語音服務目前暫時無法回應，請稍後再試。")
             return
 
         if token.isdigit():
             seconds = int(token)
             if seconds < 0 or seconds > 86400:
-                await ctx.send("💡 閒置秒數須介於 `0`（常駐不卸載）～ `86400`（24 小時）之間。")
+                await ctx.send("💡 閒置秒數須介於 `0`～`86400`（24 小時）之間。")
                 return
             res = await self.synthesizer.update_f5_config(idle_unload_seconds=seconds)
             if not res:
-                await ctx.send("⚠️ 語音服務目前未連線或暫時無法回應，請查看後台終端機日誌。")
+                await ctx.send("⚠️ 語音服務目前暫時無法回應，請稍後再試。")
                 return
-            if seconds == 0:
-                await ctx.send("🔥 已將 F5-TTS 閒置釋放設為 `0` 秒（顯存常駐不卸載，設定已永久保存）。")
-            else:
-                await ctx.send(f"⏱️ 已將 F5-TTS 閒置自動釋放設為 `{seconds}` 秒（設定已永久保存）。")
+            detail_msg = (
+                "🔥 已將 F5-TTS 閒置釋放設為 `0` 秒（顯存常駐不卸載，設定已永久保存）。"
+                if seconds == 0
+                else f"⏱️ 已將 F5-TTS 閒置自動釋放設為 `{seconds}` 秒（設定已永久保存）。"
+            )
+            owner_embed = discord.Embed(
+                title="⏱️ F5-TTS 駐留策略已更新（僅擁有者可見）",
+                description=detail_msg,
+                color=0x10B981,
+            )
+            await send_with_owner_details(
+                ctx,
+                bot=self.bot,
+                settings=self.settings,
+                public_content="✅ **語音服務設定操作已完成。**",
+                owner_embed=owner_embed,
+                button_label="🔒 檢視語音詳情（僅擁有者）",
+                owner_only_command=True,
+            )
             return
 
         await ctx.send(
             "💡 用法：`!tts keepalive [on|off|<秒數>]`\n"
-            "• `on`：顯存常駐不釋放 ＋ 啟動時自動預載\n"
-            "• `off`：省顯存按需載入（閒置 1800 秒自動釋放）\n"
+            "• `on`：常駐模式 ＋ 啟動時自動預載\n"
+            "• `off`：按需載入（閒置 1800 秒自動釋放）\n"
             "• `<秒數>`：`0`～`86400` 自訂閒置釋放秒數"
         )
 
     async def _handle_tts_unload(self, ctx: commands.Context) -> None:
         if not await self.is_bot_owner(ctx.author):
-            await ctx.send("🔒 此指令僅限機器人擁有者（Bot Owner）操作本地 GPU 顯存。")
+            await ctx.send("🔒 此指令僅限機器人擁有者使用。")
             return
         if not self.synthesizer.is_f5_configured:
-            await ctx.send("ℹ️ 目前未配置進階語音克隆服務，無須釋放資源。")
+            await ctx.send("ℹ️ 目前未啟用進階語音服務。")
             return
         res = await self.synthesizer.unload_f5_model()
         if res:
-            await ctx.send(
-                f"💤 已釋放 F5-TTS GPU 顯存（原本載入狀態：`{res.get('was_loaded')}` | 目前 VRAM：`{res.get('vram_allocated_gb')} GB`）。"
+            owner_embed = discord.Embed(
+                title="💤 F5-TTS 顯存釋放詳情（僅擁有者可見）",
+                description=(
+                    f"• **原本載入狀態**：`{res.get('was_loaded')}`\n"
+                    f"• **目前 VRAM**：`{res.get('vram_allocated_gb')} GB`"
+                ),
+                color=0x10B981,
+            )
+            await send_with_owner_details(
+                ctx,
+                bot=self.bot,
+                settings=self.settings,
+                public_content="✅ **語音服務設定操作已完成。**",
+                owner_embed=owner_embed,
+                button_label="🔒 檢視語音詳情（僅擁有者）",
+                owner_only_command=True,
             )
         else:
-            await ctx.send("⚠️ 語音服務目前未連線或暫時無法回應，請查看後台終端機日誌。")
+            await ctx.send("⚠️ 語音服務目前暫時無法回應，請稍後再試。")
 
     async def _handle_tts_reload_voices(self, ctx: commands.Context) -> None:
         if not await self.is_bot_owner(ctx.author):
-            await ctx.send("🔒 此指令僅限機器人擁有者（Bot Owner）重載本地聲線設定。")
+            await ctx.send("🔒 此指令僅限機器人擁有者使用。")
             return
         if not self.synthesizer.is_f5_configured:
-            await ctx.send("ℹ️ 目前未配置進階語音克隆服務。")
+            await ctx.send("ℹ️ 目前未啟用進階語音服務。")
             return
         res = await self.synthesizer.reload_f5_voices()
         if res:
             self.synthesizer.invalidate_voice_cache()
-            await ctx.send(
-                f"🔄 已重新載入本地 F5-TTS 聲線目錄：公開 `{res.get('public_voice_count')}` 組 / 總計 `{res.get('total_voice_count')}` 組。"
+            owner_embed = discord.Embed(
+                title="🔄 F5-TTS 聲線目錄重載詳情（僅擁有者可見）",
+                description=(
+                    f"• **公開聲線數**：`{res.get('public_voice_count')}` 組\n"
+                    f"• **總計聲線數**：`{res.get('total_voice_count')}` 組"
+                ),
+                color=0x10B981,
+            )
+            await send_with_owner_details(
+                ctx,
+                bot=self.bot,
+                settings=self.settings,
+                public_content="✅ **語音服務設定操作已完成。**",
+                owner_embed=owner_embed,
+                button_label="🔒 檢視語音詳情（僅擁有者）",
+                owner_only_command=True,
             )
         else:
-            await ctx.send("⚠️ 語音服務目前未連線或暫時無法回應，請查看後台終端機日誌。")
+            await ctx.send("⚠️ 語音服務目前暫時無法回應，請稍後再試。")
 
     async def _handle_tts_status(self, ctx: commands.Context) -> None:
         vc = self._get_connected_vc(ctx.guild) if ctx.guild else None
@@ -478,13 +578,24 @@ class TtsAdminMixin:
             )
 
         is_owner = await self.is_bot_owner(ctx.author)
+        owner_embed: Optional[discord.Embed] = None
         if not self.synthesizer.is_f5_configured:
             f5_str = "⚡ 標準語音服務運作正常"
         else:
             health = await self.synthesizer.check_f5_health(force=True)
             if health:
-                loaded = bool(health.get("model_loaded", False))
-                if is_owner:
+                pub_cnt = int(health.get("public_voice_count") or 0)
+                f5_str = f"🟢 特色聲線服務已就緒（目前開放 `{pub_cnt}` 組公開特色聲線）"
+            else:
+                f5_str = "⚡ 標準語音服務運作正常"
+
+            if is_owner:
+                owner_embed = discord.Embed(
+                    title="🔍 語音主機與顯存狀態（僅擁有者可見）",
+                    color=0x10B981,
+                )
+                if health:
+                    loaded = bool(health.get("model_loaded", False))
                     idle_unload = health.get("idle_unload_seconds")
                     if loaded:
                         if idle_unload == 0:
@@ -511,24 +622,27 @@ class TtsAdminMixin:
                     )
                     preload_str = "開啟" if health.get("preload_on_startup") else "關閉"
                     cache_str = "開啟" if health.get("offline_first", True) else "關閉"
-                    f5_str = (
-                        f"• 狀態：{state}\n"
-                        f"• 裝置：`{health.get('gpu_name') or health.get('device')}` | VRAM：`{vram_disp}`\n"
-                        f"• 策略：`{residency_str}` | 啟動預載：`{preload_str}` | 離線快取直讀：`{cache_str}`\n"
-                        f"• 聲線：公開 `{health.get('public_voice_count')}` 組 / 總計 `{health.get('total_voice_count')}` 組"
-                    )[:1024]
+                    owner_embed.description = (
+                        f"• **狀態**：{state}\n"
+                        f"• **裝置**：`{health.get('gpu_name') or health.get('device')}` | **VRAM**：`{vram_disp}`\n"
+                        f"• **策略**：`{residency_str}` | **啟動預載**：`{preload_str}` | **離線快取直讀**：`{cache_str}`\n"
+                        f"• **聲線**：公開 `{health.get('public_voice_count')}` 組 / 總計 `{health.get('total_voice_count')}` 組"
+                    )[:4000]
                 else:
-                    pub_cnt = int(health.get("public_voice_count") or 0)
-                    f5_str = f"🟢 特色聲線服務已就緒（目前開放 `{pub_cnt}` 組公開特色聲線）"
-            else:
-                f5_str = (
-                    "⚪ 進階語音服務未啟動（目前自動改用標準語音，運作正常）"
-                    if is_owner
-                    else "⚡ 標準語音服務運作正常"
-                )
+                    owner_embed.description = "⚪ 進階語音服務未啟動（目前自動改用標準語音，運作正常）"
 
         embed.add_field(name="語音引擎", value=f5_str, inline=False)
-        await ctx.send(embed=embed)
+        if owner_embed is not None:
+            await send_with_owner_details(
+                ctx,
+                bot=self.bot,
+                settings=self.settings,
+                public_embed=embed,
+                owner_embed=owner_embed,
+                button_label="🔒 檢視語音主機詳情（僅擁有者）",
+            )
+        else:
+            await ctx.send(embed=embed)
 
     async def _handle_tts_channels_view(self, ctx: commands.Context) -> None:
         if not ctx.guild:

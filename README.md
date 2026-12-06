@@ -2,7 +2,7 @@
 
 專為 Discord 好友群、社群跑團與日語共學打造的免費自架 AI 機器人！連接 Google AI Studio 的 **Gemini Flash-Lite（免費額度友善＋多代 Flash-Lite 自動輪替保底）**，免信用卡、不用寫程式，就能一次擁有**多模態聊天、語音頻道朗讀、互動桌遊與 80 億分之 1 人生模擬、TRPG 跑團、日語雙頻道與單字卡、遊戲黑話圖鑑，以及長期記憶與定時提醒**！
 
-> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.4.1)](CHANGELOG.md)
+> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.6.0)](CHANGELOG.md)
 
 ---
 
@@ -59,11 +59,13 @@
 * **專為輕量模型打造的防幻覺檢索**：內建 `data/game_wiki_example/` 範例知識包，並支援透過 `.env` 的 `GAME_WIKI_DIR`（或 `data/wiki_dir.local`）掛載任何外部私有／公開知識庫（支援 `wiki_pack.json`、`prompt_rules.md`、`pack_hooks.py` 與 `resource_links` 多連結攻略導覽）；文字或圖片提問時會先由 Python 自動預檢索並注入精準事實（圖片支援兩階段 OCR 提取畫面文字與外文縮寫），大幅降低模型亂猜風險。
 * **互動圖鑑＋群友共編待審機制**：輸入 `!wiki <關鍵字>` 或 `!wiki 目錄` 即可分頁瀏覽；群友可用圖卡上的 **`🖼️ 引用攻略圖`**（附完整出處與跨服隱私保護）、**`➕ 投稿新詞條`**／**`📝 建議修改 / 勘誤`** 按鈕表單，或用 `!wiki add` / `!wiki import`（貼文或傳 `.txt`/`.md`）與 `!wiki replace` 提交提案（預設進入 `WIKI_REQUIRE_APPROVAL` 待審佇列並產生 Git Diff，由管理員透過 `!wiki pending` 面板或 `scripts/export_wiki_pending.py` 離線審閱後熱重載生效）。
 
-### 7. 🧠 長期記憶、待辦清單、定時提醒與非即時回饋信箱（`!memory` / `!todo` / `!remind` / `!feedback`）
-* **長期記憶庫（`!memory`）**：跨重啟與 `!reset` 永久保存喜好、群規、紀念日或固定團時間，聊天時 AI 會自然記在心裡。
+### 7. 🧠 長期記憶、對話脈絡、待辦清單、定時提醒與回饋信箱（`!memory` / `!context` / `!todo` / `!remind` / `!feedback`）
+* **雙層長期記憶庫（`!memory` / `!remember`）**：區分「個人專屬」與「共用共識」雙層結構，支援衝突事實原地更新與「日期最新優先」規則；跨重啟與 `!reset` 永久保存，且一般成員可自由維護、編輯與刪除共用記憶，個人記憶則僅限本人或管理員管理。
+* **跨視窗對話脈絡強化（`!context` / `!reset undo`）**：討論串自動採用加長原文視窗，點選 Discord 回覆引用時會自動向上補抓引用鏈脈絡，並於背景維護滾動對話摘要覆蓋視窗外較早內容；誤清時可用 `!reset undo`／`!unreset` 撤銷重設，隨時以 `!context` 檢視目前視窗與摘要狀態。
 * **待辦清單（`!todo`）**：直接口語說「幫我把買牛奶加進待辦」、「牛奶買好了」，或用指令快速管理。
 * **準時背景提醒（`!remind`）**：支援相對時間（「10 分鐘後提醒我關火」）與絕對時間（「今天 18:30 提醒倒垃圾」），背景每 10 秒檢查一次，時間到準時 **`@提及`** 提醒你！
 * **非即時回饋與建議信箱（`!feedback` / `!建議`）**：群友直接在對話裡提出錯誤回報或明確建議（如「建議...」、「這裡 Wiki 有錯」）即自動收錄，亦可回覆該訊息搭配 `!feedback` 抓取現場脈絡；**完全不寫入聊天 Prompt、不影響線上回答品質，且公開看板 (`!feedback list`) 與結案回覆皆不點名回報者**。開發者可用 `!feedback export` 或 `scripts/export_feedback.py` 離線檢視處理。
+* **🔐 擁有者詳細卡片保護 ＋ `!blacklist` 黑名單封鎖**：在伺服器頻道執行 `!setup`、`!models`、`!reload`、`!context`、`!tts status` 等系統指令時，模型名稱、提示詞檔名、顯卡 VRAM 與本機路徑等實作細節不會公開張貼，而是改由「僅擁有者可見」的私密按鈕 (`ephemeral`) 彈出檢視（擁有者私訊 DM 則直接顯示）；管理員／擁有者亦可使用 `!blacklist`（擁有者可加 `global`）封鎖指定成員，全面攔截其指令、代說、AI 聊天與按鈕互動。
 
 ---
 
@@ -95,13 +97,15 @@
 | 指令 | 說明 | 範例 |
 | :--- | :--- | :--- |
 | `!help [主題]` | 依目前啟用模組動態顯示指令速查表（支援 `rpg`、`lore`、`tts`、`wiki`、`system`） | `!help`、`!help tts` |
-| `!setup [check]` | **擁有者專用**：免改 `.env` 互動設定面板（動態開關功能、下拉綁定頻道、模型切換與一鍵環境健檢） | `!setup`、`!setup check` |
-| `!reload` | **管理員／擁有者**：免重啟熱重載人設 Prompt、知識庫與 `.env` 動態模型開關 | `!reload` |
-| `!models` | **擁有者專用**：檢視目前 Flash-Lite 模型輪替鏈、429 冷卻狀態與 AI Studio 即時可用模型 | `!models`、`!模型` |
-| `!reset` | 封存當前頻道／討論串的歷史對話（持久化於 SQLite），開啟全新話題 | `!reset` |
+| `!setup [check]` | **擁有者專用**：免改 `.env` 互動設定面板（群組僅發送擁有者私密開啟按鈕，DM 直接顯示面板） | `!setup`、`!setup check` |
+| `!reload` | **管理員／擁有者**：免重啟重新載入設定與知識庫（群組隱藏檔案明細，僅擁有者私密按鈕可見） | `!reload` |
+| `!models` | **擁有者專用**：檢視目前模型輪替順序、冷卻與系統運行狀態（群組以擁有者私密按鈕檢視） | `!models`、`!模型` |
+| `!blacklist [add\|remove\|list]` | **管理員／擁有者**：封鎖指定成員使其無法使用機器人（別名 `!bl`、`!黑名單`、`!封鎖`；擁有者可加 `global` 設全服黑名單） | `!blacklist add @某人 刷屏`、`!bl list` |
+| `!reset [undo]` / `!unreset` | 封存當前頻道／討論串的歷史對話並開啟全新話題；`!reset undo`（`!unreset`）可撤銷重設並恢復上下文 | `!reset`、`!reset undo` |
+| `!context [clear]` | 查看對話狀態、重設標記與較早對話摘要（`!ctx`；視窗參數僅擁有者私密檢視，`clear` 社群模式限管理員） | `!context`、`!ctx clear` |
 | `!todo` | 查看目前未完成的待辦事項（支援 `add` / `done` / `del` / `all`） | `!todo add 訂週六燒肉`、`!todo done 1` |
 | `!remind <時間> <內容>` | 設定定時提醒（另可 `!reminds` 查清單、`!remind del <編號>` 取消） | `!remind 10m 關火`、`!remind 18:30 倒垃圾` |
-| `!memory` | 查看所有保存的長期記憶清單（`!remember <事實>` 新增、`!forget <編號>` 刪除） | `!memory`、`!remember 喜歡抹茶拿鐵` |
+| `!memory [me\|shared]` | 查看個人／共用長期記憶（`!remember [shared\|me] <內容>`、`!memory edit <編號> <新內容>`、`!forget <編號>`；共用記憶全體可共管，個人記憶限本人／管理員） | `!memory`、`!remember shared 週五固定打團` |
 | `!feedback` / `!建議` | 非即時錯誤回報與功能建議信箱（亦支援口語自然觸發；`list` 公開查看看板、`view <編號>`、`done`/`triage`/`close`/`export`） | `!feedback list`、`!建議 新增某功能` |
 | `!play` / `!life` | 開啟桌遊大廳或 **80億分之1** 深度版（支援 `!life top` 排行榜、`!life atlas` 圖鑑、混合與 AI 模式） | `!play`、`!play chess llm`、`!life top` |
 | `!m <棋步>` | （輔助捷徑）落子座標；遊戲中皆可用卡片按鈕與口語下棋、悔棋、做人生抉擇與查戰績/圖鑑 | `!m d3`、`!m e2e4` |
@@ -122,7 +126,7 @@
 | `!voice [參數]` | 開啟個人聲線選單（免費 16 聲線、`rate`/`pitch`/`reset`，及 `off`/`on` 不自動朗讀個人打字） | `!voice`、`!voice off` |
 | `!voice bot` / `!botvoice` | 設定機器人自己說話的聲線（一般對話／`jp` 日語共學，全體可用） | `!voice bot`、`!botvoice jp rate -15` |
 | `!voiceclone` / `!clone` | 申請／管理專屬語音克隆（啟用後安檢通過即用私人聲線，可加 `public` 申請公開；支援 `list`/`public`/`delete`/`cancel`） | `!voiceclone public 溫柔旁白 \| 你好大家好` |
-| `!tts [子指令]` | 查看狀態；**管理員**設對象頻道與開關；**擁有者**管理 F5-TTS（`preload`、`keepalive [on\|off\|秒]`、`unload`、`reloadvoices`） | `!tts status`、`!tts keepalive on` |
+| `!tts [子指令]` | 查看狀態；**管理員**設對象頻道與開關；**擁有者**管理進階語音服務（硬體／VRAM 細節於群組僅擁有者私密檢視） | `!tts status`、`!tts keepalive on` |
 
 ---
 

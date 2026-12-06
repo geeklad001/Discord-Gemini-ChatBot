@@ -10,7 +10,7 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.6.0"
 
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 圖片上限 10 MB
 MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024    # 文字設定檔上限 2 MB
@@ -195,7 +195,11 @@ class BotSettings:
     fallback_models: list[str] = field(default_factory=lambda: list(DEFAULT_FALLBACK_MODELS))
     final_fallback_model: str = DEFAULT_FINAL_FALLBACK_MODEL
     sliding_window_limit: int = 50
-    thread_window_limit: int = 80
+    thread_window_limit: int = 100
+    enable_rolling_summary: bool = True
+    rolling_summary_recent_limit: int = 35
+    rolling_summary_trigger_messages: int = 20
+    reply_chain_max_depth: int = 3
     system_prompt_file: str = "system_prompt.txt"
     general_prompt_file: str = "general_prompt.txt"
     tts_api_url: str = "http://127.0.0.1:9880"
@@ -278,8 +282,12 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         primary_model=primary_model,
         fallback_models=fallback_models,
         final_fallback_model=final_fallback_model,
-        sliding_window_limit=_parse_int(os.getenv("SLIDING_WINDOW_LIMIT"), default=50),
-        thread_window_limit=_parse_int(os.getenv("THREAD_WINDOW_LIMIT"), default=80),
+        sliding_window_limit=max(10, min(120, _parse_int(os.getenv("SLIDING_WINDOW_LIMIT"), default=50))),
+        thread_window_limit=max(20, min(200, _parse_int(os.getenv("THREAD_WINDOW_LIMIT"), default=100))),
+        enable_rolling_summary=_parse_bool(os.getenv("ENABLE_ROLLING_SUMMARY"), default=True),
+        rolling_summary_recent_limit=max(15, min(80, _parse_int(os.getenv("ROLLING_SUMMARY_RECENT_LIMIT"), default=35))),
+        rolling_summary_trigger_messages=max(10, min(60, _parse_int(os.getenv("ROLLING_SUMMARY_TRIGGER_MESSAGES"), default=20))),
+        reply_chain_max_depth=max(0, min(5, _parse_int(os.getenv("REPLY_CHAIN_MAX_DEPTH"), default=3))),
         system_prompt_file=(os.getenv("SYSTEM_PROMPT_FILE", "system_prompt.txt") or "system_prompt.txt").strip(),
         general_prompt_file=(os.getenv("GENERAL_PROMPT_FILE", "general_prompt.txt") or "general_prompt.txt").strip(),
         tts_api_url=tts_api_url,

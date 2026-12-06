@@ -614,7 +614,7 @@ class RpgCog(commands.Cog):
                     content = loaded_local
             except Exception as e:
                 self.logger.warning(f"⚠️ 讀取本機角色卡檔案 {local_path.name} 失敗: {e}")
-                await ctx.send(f"⚠️ 無法讀取本機檔案 `{local_path.name}`（{e}）。")
+                await ctx.send("⚠️ 無法讀取指定檔案，請確認格式後再試。")
                 return
 
         if ctx.message.attachments:
@@ -851,7 +851,7 @@ class RpgCog(commands.Cog):
                         self.logger.info(f"📖 成功從本機 data/imports/{local_path.name} 讀取世界觀設定")
                 except Exception as e:
                     self.logger.warning(f"⚠️ 讀取本機世界觀檔案 {local_path.name} 失敗: {e}")
-                    await ctx.send(f"❌ 無法讀取本機檔案 `{local_path.name}`（{e}）。")
+                    await ctx.send("⚠️ 無法讀取指定檔案，請確認格式後再試。")
                     return
 
             if ctx.message.attachments:
@@ -875,11 +875,10 @@ class RpgCog(commands.Cog):
 
             if not raw_text.strip():
                 await ctx.send(
-                    "📖 **世界觀設定集 (`!lore import`) 支援 3 種匯入方式：**\n"
+                    "📖 **世界觀設定集 (`!lore import`) 支援 2 種匯入方式：**\n"
                     "1️⃣ **直接在對話框貼上文字**（最推薦）：\n"
                     "```text\n!lore import\n【艾爾達王國】南方大陸的古老帝國...\n【蒼銀龍騎士團】帝國最精銳的騎兵...\n```\n"
-                    "2️⃣ **從本機資料夾匯入**：將 `.txt`/`.md` 放進專案的 `data/imports/` 資料夾，輸入 `!lore import 檔名.txt`\n"
-                    "3️⃣ **Discord 拖曳上傳檔案**：將 `.txt`/`.md` 拖進 Discord 對話框，並在留言欄輸入 `!lore import`"
+                    "2️⃣ **Discord 拖曳上傳檔案**：將 `.txt`/`.md` 拖進 Discord 對話框，並在留言欄輸入 `!lore import`"
                 )
                 return
 

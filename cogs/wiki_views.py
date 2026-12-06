@@ -8,8 +8,9 @@ from typing import Any, Callable, Optional
 
 import discord
 
+from core.access_control import GuardedView
 from core.chat_pipeline import dispatch_wiki_images
-from core.config import truncate_embed_text
+from core.config import is_bot_owner, truncate_embed_text
 from engines import game_wiki_engine, safety_guardrail
 
 
@@ -267,7 +268,7 @@ def build_wiki_replace_embed(replaced_entry: dict, new_entry: dict) -> discord.E
             f"• **生效中新條目**：`{new_entry['id']}` 【{new_entry['name_zh']}】\n"
             f"• **繼承與索引詞**：`{kws_str}`\n"
             f"• **整理基準日期**：{new_entry.get('updated_at', '')}\n\n"
-            "⚡ 後續查詢與 AI 自動預檢索將優先採用新條目內容。"
+            "⚡ 後續查詢與回覆將優先採用新條目內容。"
         ),
         color=0xF39C12,
     )
@@ -545,7 +546,7 @@ class WikiNewEntryModal(discord.ui.Modal):
         )
 
 
-class WikiImagePickerView(discord.ui.View):
+class WikiImagePickerView(GuardedView):
     """Epemeral dropdown picker for citing one of multiple curated wiki images on an entry."""
 
     def __init__(self, images: list[dict], *, timeout: float = 120.0) -> None:
@@ -589,7 +590,7 @@ class WikiImagePickerView(discord.ui.View):
         )
 
 
-class WikiSearchView(discord.ui.View):
+class WikiSearchView(GuardedView):
     """支援條目下拉切換、上一筆/下一筆翻頁、長表重點/全文切換的互動式 `!wiki` 檢視器。"""
 
     def __init__(
@@ -830,7 +831,7 @@ class WikiSearchView(discord.ui.View):
         await _disable_view_on_timeout(self)
 
 
-class WikiBrowseView(discord.ui.View):
+class WikiBrowseView(GuardedView):
     """知識庫分類目錄瀏覽器（支援分類切換、分頁與點選直開條目卡片）。"""
 
     def __init__(
@@ -1079,7 +1080,7 @@ class WikiBrowseView(discord.ui.View):
         await _disable_view_on_timeout(self)
 
 
-class WikiOverviewView(discord.ui.View):
+class WikiOverviewView(GuardedView):
     """附掛於 `!wiki` 總覽或查無結果畫面上的分類目錄快捷選單與投稿按鈕。"""
 
     def __init__(
@@ -1287,7 +1288,7 @@ class WikiRejectReasonModal(discord.ui.Modal):
         )
 
 
-class WikiPendingReviewView(discord.ui.View):
+class WikiPendingReviewView(GuardedView):
     """管理員／擁有者專用的 `!wiki pending` 互動審核面板（含 Git Diff 預覽與一鍵套用）。"""
 
     def __init__(
@@ -1298,11 +1299,15 @@ class WikiPendingReviewView(discord.ui.View):
         initial_sub_id: Optional[int] = None,
         status_filter: str = "pending",
         timeout: float = 300.0,
+        bot: Any = None,
+        settings: Any = None,
     ):
         super().__init__(timeout=timeout)
         self.submissions = list(submissions[:25])
         self.is_reviewer_fn = is_reviewer_fn
         self.status_filter = status_filter
+        self.bot = bot
+        self.settings = settings
         self.idx = 0
         if initial_sub_id is not None:
             for i, s in enumerate(self.submissions):
@@ -1313,6 +1318,8 @@ class WikiPendingReviewView(discord.ui.View):
         self._rebuild_items()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
         allowed_res = self.is_reviewer_fn(interaction)
         allowed = bool(await allowed_res) if inspect.isawaitable(allowed_res) else bool(allowed_res)
         if not allowed:
@@ -1355,23 +1362,17 @@ class WikiPendingReviewView(discord.ui.View):
         submitter_name = sub.get("submitter_name") or "未知成員"
         submitter_id = sub.get("submitter_id") or 0
 
-        paths_info = game_wiki_engine.resolve_wiki_paths()
-        entries_dir = Path(paths_info["entries_dir"])
-        dir_label = f"{entries_dir.parent.name}/{entries_dir.name}" if entries_dir.name == "wiki" else entries_dir.name
-        comm_name = Path(paths_info["community_wiki_path"]).name
-
         meta_lines = [
             f"• **提案編號**：`#{sub['id']}` ｜ **類型**：{act_label} ｜ **投稿者**：{submitter_name} (`{submitter_id}`)",
             f"• **投稿時間**：{sub.get('created_at', '')}",
         ]
         if sub.get("target_entry_id"):
-            src_file = sub.get("target_source_file") or "（未知來源檔）"
             target_name = sub.get("target_entry_name") or sub["target_entry_id"]
             meta_lines.append(
-                f"• **目標條目**：`{sub['target_entry_id']}` 【{target_name}】（來源：`{dir_label}/{src_file}`）"
+                f"• **目標條目**：`{sub['target_entry_id']}` 【{target_name}】"
             )
         else:
-            meta_lines.append(f"• **寫入目標**：`{dir_label}/{comm_name}`")
+            meta_lines.append("• **寫入類型**：新增社群補充詞條")
         if sub.get("proposed_title"):
             meta_lines.append(f"• **提案標題**：【{sub['proposed_title']}】")
         if sub.get("proposed_keywords"):
@@ -1395,12 +1396,7 @@ class WikiPendingReviewView(discord.ui.View):
             ),
             color=0xF39C12,
         )
-        embed.set_footer(
-            text=(
-                f"第 {self.idx + 1} / {len(self.submissions)} 筆待審 ｜ "
-                "亦可離線匯出：python scripts/export_wiki_pending.py"
-            )[:2000]
-        )
+        embed.set_footer(text=f"第 {self.idx + 1} / {len(self.submissions)} 筆待審"[:2000])
         return embed
 
     def _rebuild_items(self) -> None:
@@ -1485,6 +1481,14 @@ class WikiPendingReviewView(discord.ui.View):
         refresh_btn.callback = self._on_refresh
         self.add_item(refresh_btn)
 
+        path_btn = discord.ui.Button(
+            label="🔒 檔案路徑詳情",
+            style=discord.ButtonStyle.secondary,
+            row=2,
+        )
+        path_btn.callback = self._on_owner_path_details
+        self.add_item(path_btn)
+
     async def _on_select_sub(self, interaction: discord.Interaction) -> None:
         self.idx = max(0, min(int(interaction.data["values"][0]), max(0, len(self.submissions) - 1)))
         self._rebuild_items()
@@ -1551,6 +1555,33 @@ class WikiPendingReviewView(discord.ui.View):
     async def _on_refresh(self, interaction: discord.Interaction) -> None:
         await self.reload_from_db()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _on_owner_path_details(self, interaction: discord.Interaction) -> None:
+        bot_obj = self.bot or getattr(interaction, "client", None)
+        if self.settings is not None:
+            is_owner = await is_bot_owner(bot_obj, self.settings, interaction.user)
+        else:
+            owner_fn = getattr(bot_obj, "is_owner", None)
+            is_owner = bool(await owner_fn(interaction.user)) if callable(owner_fn) else False
+        if not is_owner:
+            await interaction.response.send_message(
+                "🔒 僅限機器人擁有者檢視檔案路徑資訊。",
+                ephemeral=True,
+            )
+            return
+
+        paths_info = game_wiki_engine.resolve_wiki_paths()
+        entries_dir = Path(paths_info["entries_dir"])
+        dir_label = f"{entries_dir.parent.name}/{entries_dir.name}" if entries_dir.name == "wiki" else entries_dir.name
+        comm_name = Path(paths_info["community_wiki_path"]).name
+        lines = [f"• **社群補充寫入路徑**：`{dir_label}/{comm_name}`"]
+        if self.submissions:
+            sub = self.submissions[self.idx]
+            if sub.get("target_entry_id"):
+                src_file = sub.get("target_source_file") or "（未知來源檔）"
+                lines.insert(0, f"• **目標條目來源路徑**：`{dir_label}/{src_file}`")
+        lines.append("• **離線匯出指令**：`python scripts/export_wiki_pending.py`")
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     async def on_timeout(self) -> None:
         await _disable_view_on_timeout(self)

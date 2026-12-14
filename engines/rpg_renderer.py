@@ -371,7 +371,7 @@ def render_party_dashboard_png(chars: list[dict], notes_count: int = 0) -> bytes
             outline=theme["border"],
             width=1,
         )
-        draw_centered_text(draw, w / 2, list_top + 48, "目前尚無已入隊的冒險者（輸入 !rpg join 加入小隊）", f_body, theme["text_muted"])
+        draw_centered_text(draw, w / 2, list_top + 48, "目前尚無已入隊的冒險者（輸入 /rpg join 加入小隊）", f_body, theme["text_muted"])
     else:
         for idx, c in enumerate(shown):
             cy = list_top + idx * (card_h + card_gap)
@@ -454,7 +454,7 @@ def render_party_dashboard_png(chars: list[dict], notes_count: int = 0) -> bytes
     if len(chars_list) > 6:
         footer_txt = f"另有 {len(chars_list) - 6} 位冒險者未展開顯示（完整名單請見文字 Embed）"
     else:
-        footer_txt = "TIP: 輸入 !sheet 檢視詳細角色圖卡 | !note 記錄線索 | !save <名> 存檔"
+        footer_txt = "TIP: 輸入 /rpg sheet 檢視詳細角色圖卡 | /rpg note 記錄線索 | /rpg save 存檔"
     draw_centered_text(draw, w / 2, h - 24, footer_txt, f_small, theme["text_muted"])
 
     buf = io.BytesIO()
@@ -732,7 +732,7 @@ def render_character_sheet_png(char: dict) -> bytes:
             max_rows=skills_rows_est,
         )
     else:
-        _draw_text(draw, (42, gear_y + 38), "尚未登記特別專長（可透過 !sheet 匯入）", f_small, theme["text_muted"])
+        _draw_text(draw, (42, gear_y + 38), "尚未登記特別專長（可透過 /rpg sheet 匯入）", f_small, theme["text_muted"])
         end_sk_y = gear_y + 62
 
     inv_header_y = end_sk_y + 14
@@ -775,7 +775,7 @@ def render_character_sheet_png(char: dict) -> bytes:
         draw,
         w / 2,
         h - 20,
-        "TIP: 輸入 !sheet <人設> 更新角色卡 | !party 查看全隊儀表板 | !roll 擲骰",
+        "TIP: 輸入 /rpg sheet 更新角色卡 | /rpg party 查看全隊儀表板 | /rpg roll 擲骰",
         f_small,
         theme["text_muted"],
     )

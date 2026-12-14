@@ -1,4 +1,4 @@
-"""Interactive UI View for navigating !help topics via dropdown and home button."""
+"""Interactive UI View for navigating /help topics via dropdown and home button."""
 
 from typing import Optional
 
@@ -14,7 +14,7 @@ from core.help_embeds import (
 
 
 class HelpView(GuardedView):
-    """Interactive !help view with a topic dropdown selector and a home button."""
+    """Interactive /help view with a topic dropdown selector and a home button."""
 
     def __init__(
         self,

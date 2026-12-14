@@ -5,14 +5,19 @@ import io
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 from discord.ext import commands
 
 from cogs.rpg_views import RpgRollCheckView
 from engines import assistant_db, rpg_engine, rpg_renderer, safety_guardrail
-from core.chat_pipeline import is_target_channel
+from core.chat_pipeline import (
+    build_reply_send_kwargs,
+    get_channel_chat_lock,
+    is_target_channel,
+    resolve_lock_channel_id,
+)
 from core.config import MAX_TEXT_ATTACHMENT_BYTES, BotSettings, is_bot_owner, truncate_embed_text
 
 
@@ -75,14 +80,9 @@ class RpgCog(commands.Cog):
         self.settings = settings
         self.logger = logger
         self.gemini_client = gemini_client
-        self._dm_roll_locks: dict[int, asyncio.Lock] = {}
 
     def _get_dm_roll_lock(self, channel_id: int) -> asyncio.Lock:
-        lock = self._dm_roll_locks.get(channel_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._dm_roll_locks[channel_id] = lock
-        return lock
+        return get_channel_chat_lock(channel_id)
 
     async def _has_community_mod_or_owner(self, ctx: commands.Context) -> bool:
         if await is_bot_owner(self.bot, self.settings, ctx.author):
@@ -119,7 +119,7 @@ class RpgCog(commands.Cog):
                     embed.set_footer(text="💀 擲出原生 1 點！大失敗 (Critical Fumble)！")
             await ctx.send(embed=embed)
         except Exception as e:
-            await ctx.send(f"❌ 擲骰失敗：{e}（請嘗試 `!roll`、`!roll 2d6` 或 `!roll 1d20+3`）")
+            await ctx.send(f"❌ 擲骰失敗：{e}（請嘗試 `/rpg roll`、`/rpg roll dice_expr:2d6` 或 `/rpg roll dice_expr:1d20+3`）")
 
     async def handle_start_adventure(self, ctx: commands.Context, topic: Optional[str] = None):
         """建立專屬獨立討論串開啟全新文字冒險。"""
@@ -127,7 +127,7 @@ class RpgCog(commands.Cog):
             return
 
         if isinstance(ctx.channel, discord.Thread):
-            await ctx.send("⚔️ 你目前已經在獨立冒險討論串中囉！可以隨時輸入 `!rpg` 查看狀態卡，或直接說「我想探索四周」推進冒險！")
+            await ctx.send("⚔️ 你目前已經在獨立冒險討論串中囉！可以隨時輸入 `/rpg status` 查看狀態卡，或直接說「我想探索四周」推進冒險！")
             return
 
         adventure_topic = topic.strip() if topic and topic.strip() else "未知的迷宮遺跡"
@@ -152,13 +152,13 @@ class RpgCog(commands.Cog):
                 f"🎯 **當前使命**：`{char['current_quest']}`\n\n"
                 f"✨ **獨立隔離與組隊機制**：\n"
                 f"• 在此討論串內的所有對話、背包物品與故事線索均為**專屬獨立**，絕不干擾日常群聊！\n"
-                f"• 其他群友想參戰請輸入 **`!rpg join`**（或 `!party join`）入隊，想暫離或退隊請輸入 **`!rpg leave`**。\n"
-                f"• 隨時輸入 `!save <存檔名>` 保存進度，或在未來開新討論串輸入 `!load <存檔名>` 繼承進度。\n"
-                f"• 輸入 `!note <線索>` 記錄旅程筆記，或輸入 `!roll` 擲骰判定！"
+                f"• 其他群友想參戰請輸入 **`/rpg join`** 入隊，想暫離或退隊請輸入 **`/rpg leave`**。\n"
+                f"• 隨時輸入 `/rpg save` 保存進度，或在未來開新討論串輸入 `/rpg load` 繼承進度。\n"
+                f"• 輸入 `/rpg note` 記錄旅程筆記，或輸入 `/rpg roll` 擲骰判定！"
             ),
             color=0xF15BB5,
         )
-        opening_embed.set_footer(text="💡 輸入 !sheet 檢視或匯入角色卡，直接在下方說話即可讓 AI 引導冒險！")
+        opening_embed.set_footer(text="💡 輸入 /rpg sheet 檢視或匯入角色卡，直接在下方說話即可讓 AI 引導冒險！")
 
         if thread != ctx.channel:
             await ctx.send(f"🎮 專屬冒險討論串已建立！點擊前往：{thread.mention}")
@@ -170,10 +170,10 @@ class RpgCog(commands.Cog):
         if not is_target_channel(ctx.channel, self.settings):
             return
         if not save_name or not save_name.strip():
-            await ctx.send("❓ 請提供存檔名稱，例如：`!save 森林遺跡` 或 `!save 第一章通關`")
+            await ctx.send("❓ 請提供存檔名稱，例如：`/rpg save save_name:森林遺跡` 或 `/rpg save save_name:第一章通關`")
             return
         if not await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, ctx.channel.id):
-            await ctx.send("🏕️ 目前隊伍中尚無任何已入隊的冒險者，無法存檔！請先輸入 `!rpg join` 或 `!rpg start [主題]`。")
+            await ctx.send("🏕️ 目前隊伍中尚無任何已入隊的冒險者，無法存檔！請先輸入 `/rpg join` 或 `/rpg start`。")
             return
         res = await asyncio.to_thread(
             rpg_engine.save_game, ctx.channel.id, ctx.author.id, ctx.author.display_name, save_name.strip()[:100]
@@ -183,7 +183,7 @@ class RpgCog(commands.Cog):
             description=truncate_embed_text(f"存檔名稱：**【{res['save_name']}】**", max_len=500),
             color=0x06D6A0,
         )
-        embed.set_footer(text=f"💡 隨時在任何頻道或討論串輸入 !load {res['save_name']} 即可接續進度！"[:2000])
+        embed.set_footer(text=f"💡 隨時在任何頻道或討論串輸入 /rpg load {res['save_name']} 即可接續進度！"[:2000])
         _add_bounded_field(embed, "👤 角色", f"{res['char_name']}（{res['char_class']}）", inline=True, max_val_len=300)
         _add_bounded_field(embed, "❤️ 血量", f"{res['hp']}/{res['max_hp']}", inline=True, max_val_len=100)
         _add_bounded_field(embed, "🎒 背包物品", f"{len(res['inventory'])} 件隨身物品", inline=True, max_val_len=100)
@@ -198,20 +198,20 @@ class RpgCog(commands.Cog):
         if not is_target_channel(ctx.channel, self.settings):
             return
         if not save_name or not save_name.strip():
-            await ctx.send("❓ 請提供要載入的存檔名稱，例如：`!load 森林遺跡`（可先輸入 `!saves` 查看所有存檔）")
+            await ctx.send("❓ 請提供要載入的存檔名稱，例如：`/rpg load save_name:森林遺跡`（可先輸入 `/rpg saves` 查看所有存檔）")
             return
         if not self.settings.enable_japanese_mode:
             active_party = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, ctx.channel.id, True)
             other_members = [c for c in active_party if c["user_id"] != ctx.author.id]
             if other_members and not await self._has_community_mod_or_owner(ctx):
-                await ctx.send("🔒 社群模式下，隊伍尚有其他成員時，僅限管理員（管理訊息權限）或機器人擁有者可執行 `!load` 覆寫當前頻道進度。")
+                await ctx.send("🔒 社群模式下，隊伍尚有其他成員時，僅限管理員（管理訊息權限）或機器人擁有者可執行 `/rpg load` 覆寫當前頻道進度。")
                 return
         clean_save = save_name.strip()
         res = await asyncio.to_thread(
             rpg_engine.load_game, ctx.channel.id, ctx.author.id, ctx.author.display_name, clean_save
         )
         if not res:
-            await ctx.send(f"❌ 找不到存檔「{clean_save[:120]}」。輸入 `!saves` 可查看目前所有保存的存檔清單！")
+            await ctx.send(f"❌ 找不到存檔「{clean_save[:120]}」。輸入 `/rpg saves` 可查看目前所有保存的存檔清單！")
             return
         await asyncio.to_thread(rpg_engine.set_rpg_session_active, ctx.channel.id, True)
         inv_str = "、".join(res["inventory"]) if res["inventory"] else "（背包空）"
@@ -229,7 +229,7 @@ class RpgCog(commands.Cog):
         _add_bounded_field(
             embed,
             "📓 旅程手記",
-            f"已同步還原 {res['notes_count']} 條冒險線索（輸入 `!journal` 查看）",
+            f"已同步還原 {res['notes_count']} 條冒險線索（輸入 `/rpg journal` 查看）",
             inline=False,
             max_val_len=200,
         )
@@ -242,7 +242,7 @@ class RpgCog(commands.Cog):
             return
         saves = await asyncio.to_thread(rpg_engine.list_saves, ctx.author.id)
         if not saves:
-            await ctx.send("💾 目前沒有任何冒險存檔。在冒險中輸入 `!save <名稱>` 即可隨時保存進度！")
+            await ctx.send("💾 目前沒有任何冒險存檔。在冒險中輸入 `/rpg save` 即可隨時保存進度！")
             return
         lines = []
         for s in saves:
@@ -258,7 +258,7 @@ class RpgCog(commands.Cog):
             description=truncate_embed_text("\n\n".join(lines)),
             color=0x06D6A0,
         )
-        embed.set_footer(text="💡 載入請輸入 !load <存檔名>，刪除請輸入 !rpg delsave <存檔名>")
+        embed.set_footer(text="💡 載入請輸入 /rpg load，刪除請輸入 /rpg del_save")
         await ctx.send(embed=embed)
 
     @commands.command(name="note", aliases=["線索", "手記", "筆記"])
@@ -267,7 +267,7 @@ class RpgCog(commands.Cog):
         if not is_target_channel(ctx.channel, self.settings):
             return
         if not content or not content.strip():
-            await ctx.send("❓ 請輸入要記錄的冒險線索或手記，例如：`!note 守衛老伯最怕老鼠` 或 `!note 發現了發光的紫水晶手鐲`")
+            await ctx.send("❓ 請輸入要記錄的冒險線索或手記，例如：`/rpg note content:守衛老伯最怕老鼠`")
             return
         clean_note = content.strip()
         if self.settings.enable_safety_guardrail:
@@ -296,7 +296,7 @@ class RpgCog(commands.Cog):
             return
         notes = await asyncio.to_thread(rpg_engine.get_journey_notes, ctx.channel.id)
         if not notes:
-            await ctx.send("📓 目前這趟旅程還沒有任何手記或線索。\nAI 在冒險中發現線索會自動記下，你也可以隨時輸入 `!note <筆記>` 手動記錄！")
+            await ctx.send("📓 目前這趟旅程還沒有任何手記或線索。\nAI 在冒險中發現線索會自動記下，你也可以隨時輸入 `/rpg note` 手動記錄！")
             return
         lines = []
         for n in notes:
@@ -307,7 +307,7 @@ class RpgCog(commands.Cog):
             description=truncate_embed_text("\n\n".join(lines)),
             color=0xFFB703,
         )
-        embed.set_footer(text="💡 新增請輸入 !note <內容>，刪除請輸入 !rpg delnote <編號>")
+        embed.set_footer(text="💡 新增請輸入 /rpg note，刪除請輸入 /rpg del_note")
         await ctx.send(embed=embed)
 
     async def _handle_party_join(self, ctx: commands.Context):
@@ -319,7 +319,7 @@ class RpgCog(commands.Cog):
         all_chars = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, cid)
         if already_in:
             await ctx.send(
-                f"⚔️ **{uname}**（角色：**{char['char_name']}**）已經在冒險隊伍中囉！目前隊伍共有 **{len(all_chars)}** 位成員（輸入 `!party` 查看）。"
+                f"⚔️ **{uname}**（角色：**{char['char_name']}**）已經在冒險隊伍中囉！目前隊伍共有 **{len(all_chars)}** 位成員（輸入 `/rpg party` 查看）。"
             )
             return
         embed = discord.Embed(
@@ -332,7 +332,7 @@ class RpgCog(commands.Cog):
             ),
             color=0x06D6A0,
         )
-        embed.set_footer(text="💡 輸入 !sheet <人設> 可匯入自訂角色卡 | 隨時輸入 !rpg leave 可單獨退隊")
+        embed.set_footer(text="💡 輸入 /rpg sheet 可匯入自訂角色卡 | 隨時輸入 /rpg leave 可單獨退隊")
         await ctx.send(embed=embed)
 
     async def _handle_party_leave(self, ctx: commands.Context):
@@ -347,7 +347,7 @@ class RpgCog(commands.Cog):
         remaining = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, cid)
         await ctx.send(
             f"👋 **{uname}**（**{left_char['char_name']}**）已退出本頻道／討論串的冒險隊伍（已保留角色卡設定與其餘隊友的旅程手記）。\n"
-            f"👥 目前隊伍剩餘 **{len(remaining)}** 位成員；隨時輸入 `!rpg join` 即可再次歸隊！"
+            f"👥 目前隊伍剩餘 **{len(remaining)}** 位成員；隨時輸入 `/rpg join` 即可再次歸隊！"
         )
 
     async def _handle_party_kick(self, ctx: commands.Context, target_query: Optional[str]):
@@ -355,10 +355,10 @@ class RpgCog(commands.Cog):
         if not self.settings.enable_japanese_mode and not await self._has_community_mod_or_owner(ctx):
             caller_char = await asyncio.to_thread(rpg_engine.get_rpg_character, ctx.channel.id, ctx.author.id)
             if not caller_char or not caller_char.get("is_in_party"):
-                await ctx.send("🔒 社群模式下僅限目前隊伍成員、管理員或機器人擁有者可使用 `!party kick`。")
+                await ctx.send("🔒 社群模式下僅限目前隊伍成員、管理員或機器人擁有者可使用 `/rpg kick`。")
                 return
         if not target_query or not target_query.strip():
-            await ctx.send("❓ 請指定要移出隊伍的對象，例如：`!party kick @隊友` 或 `!party kick 亞瑟`")
+            await ctx.send("❓ 請指定要移出隊伍的對象，例如：`/rpg kick member:@隊友` 或 `/rpg kick name:亞瑟`")
             return
         kicked = await asyncio.to_thread(rpg_engine.kick_rpg_member, ctx.channel.id, target_query)
         if not kicked:
@@ -366,7 +366,7 @@ class RpgCog(commands.Cog):
             return
         remaining = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, ctx.channel.id)
         await ctx.send(
-            f"👢 已將 **{kicked['user_name']}**（**{kicked['char_name']}**）移出當前冒險隊伍。目前剩餘 **{len(remaining)}** 位成員（對方隨時可輸入 `!rpg join` 歸隊）。"
+            f"👢 已將 **{kicked['user_name']}**（**{kicked['char_name']}**）移出當前冒險隊伍。目前剩餘 **{len(remaining)}** 位成員（對方隨時可輸入 `/rpg join` 歸隊）。"
         )
 
     @commands.command(name="party", aliases=["team", "隊伍", "小隊"])
@@ -387,7 +387,7 @@ class RpgCog(commands.Cog):
 
         chars = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, ctx.channel.id)
         if not chars:
-            await ctx.send("🏕️ 當前頻道或討論串中尚未有任何冒險者入隊。輸入 `!rpg join` 加入隊伍，或 `!rpg start [主題]` 開局！")
+            await ctx.send("🏕️ 當前頻道或討論串中尚未有任何冒險者入隊。輸入 `/rpg join` 加入隊伍，或 `/rpg start` 開局！")
             return
         notes = await asyncio.to_thread(rpg_engine.get_journey_notes, ctx.channel.id)
         embed = discord.Embed(
@@ -399,7 +399,7 @@ class RpgCog(commands.Cog):
             color=0x06D6A0,
         )
         embed.set_footer(
-            text=f"📓 本趟旅程共 {len(notes)} 條線索 | 入隊 !party join / 退隊 !party leave / 存檔 !save <名>"[:2000]
+            text=f"📓 本趟旅程共 {len(notes)} 條線索 | 入隊 /rpg join / 退隊 /rpg leave / 存檔 /rpg save"[:2000]
         )
         per_member_val_cap = 950 if len(chars) <= 5 else 400
         for c in chars[:20]:
@@ -454,7 +454,7 @@ class RpgCog(commands.Cog):
             description=truncate_embed_text(backstory if backstory else "一位踏上未知道路的神秘旅者...", max_len=1500),
             color=0xF15BB5 if char.get("hp", 100) > 25 else 0xE63946,
         )
-        embed.set_footer(text="💡 支援修仙、賽博龐克、克蘇魯、奇幻冒險等任意世界觀！輸入 !sheet 查看或更新卡片")
+        embed.set_footer(text="💡 支援修仙、賽博龐克、克蘇魯、奇幻冒險等任意世界觀！輸入 /rpg sheet 查看或更新卡片")
 
         id_lines = [f"• **身分/定位**：{char_class}"]
         if race:
@@ -524,6 +524,7 @@ class RpgCog(commands.Cog):
         channel: discord.abc.Messageable,
         check_requests: list[dict],
         content_text: str = "",
+        reply_to: Any = None,
     ) -> Optional[discord.Message]:
         """發送附帶互動擲骰按鈕列（Row 0 命運檢定 + Row 1 快速查詢）的檢定提示訊息。"""
         reqs = list(check_requests or [])[:3]
@@ -556,13 +557,19 @@ class RpgCog(commands.Cog):
 
         view = RpgRollCheckView(self, reqs)
         clean_content = (content_text or "").strip()
+        active_reply = reply_to
         if len(clean_content) > 1900:
             from core.chat_pipeline import send_split_messages
 
-            await send_split_messages(channel, clean_content)
+            if active_reply is not None:
+                await send_split_messages(channel, clean_content, reply_to=active_reply)
+                active_reply = None
+            else:
+                await send_split_messages(channel, clean_content)
             clean_content = ""
         msg_content = clean_content if clean_content else None
-        sent = await channel.send(content=msg_content, embed=embed, view=view)
+        reply_kw = build_reply_send_kwargs(active_reply, channel)
+        sent = await channel.send(content=msg_content, embed=embed, view=view, **reply_kw)
         view.message = sent
         return sent
 
@@ -576,7 +583,8 @@ class RpgCog(commands.Cog):
         if self.gemini_client is None or channel is None:
             return
         channel_id = getattr(channel, "id", 0)
-        lock = self._get_dm_roll_lock(channel_id)
+        lock_cid = resolve_lock_channel_id(channel, self.settings)
+        lock = self._get_dm_roll_lock(lock_cid)
         async with lock:
             try:
                 from core.chat_pipeline import continue_rpg_after_dice_roll
@@ -652,9 +660,9 @@ class RpgCog(commands.Cog):
 
         char = await asyncio.to_thread(rpg_engine.get_rpg_character, cid, uid)
         if not char:
-            await ctx.send("🏕️ 你尚未在這個頻道／討論串建立或加入角色。請輸入 `!rpg join` 加入隊伍，或輸入 `!sheet <角色設定>` 直接帶卡參戰！")
+            await ctx.send("🏕️ 你尚未在這個頻道／討論串建立或加入角色。請輸入 `/rpg join` 加入隊伍，或輸入 `/rpg sheet` 直接帶卡參戰！")
             return
-        prefix = "👑 極詳細冒險者角色卡" if char["is_in_party"] else "👑 冒險者角色卡（目前暫離隊伍，輸入 !rpg join 可歸隊）"
+        prefix = "👑 極詳細冒險者角色卡" if char["is_in_party"] else "👑 冒險者角色卡（目前暫離隊伍，輸入 /rpg join 可歸隊）"
         await self.send_sheet_embed(ctx, char, title_prefix=prefix)
 
     @commands.command(name="rpg", aliases=["status", "角色", "狀態"])
@@ -700,10 +708,15 @@ class RpgCog(commands.Cog):
             return
         if act in ("delsave", "deletesave", "rmsave", "刪除存檔"):
             if not arg or not arg.strip():
-                await ctx.send("❓ 請輸入要刪除的存檔名稱，例如：`!rpg delsave 森林遺跡`")
+                await ctx.send("❓ 請輸入要刪除的存檔名稱，例如：`/rpg del_save save_name:森林遺跡`")
                 return
             clean_save = arg.strip()[:120]
-            if await asyncio.to_thread(rpg_engine.delete_save, clean_save, uid):
+            if await asyncio.to_thread(
+                rpg_engine.delete_save,
+                clean_save,
+                uid,
+                enable_japanese_mode=self.settings.enable_japanese_mode,
+            ):
                 await ctx.send(f"🗑️ 已刪除存檔 **【{clean_save}】**。")
             else:
                 await ctx.send(f"❌ 找不到存檔 **【{clean_save}】**（或無權刪除他人建立的存檔）。")
@@ -721,7 +734,7 @@ class RpgCog(commands.Cog):
                     await ctx.send("🔒 社群模式下僅限目前小隊成員、管理員或機器人擁有者可刪除旅程手記。")
                     return
             if not arg or not arg.strip().isdigit():
-                await ctx.send("❓ 請輸入要刪除的手記編號，例如：`!rpg delnote 1`")
+                await ctx.send("❓ 請輸入要刪除的手記編號，例如：`/rpg del_note note_id:1`")
                 return
             nid = int(arg.strip())
             if await asyncio.to_thread(rpg_engine.delete_journey_note, cid, nid):
@@ -734,7 +747,7 @@ class RpgCog(commands.Cog):
                 active_party = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, cid, True)
                 other_members = [c for c in active_party if c["user_id"] != uid]
                 if other_members and not await self._has_community_mod_or_owner(ctx):
-                    await ctx.send("🔒 社群模式下，隊伍尚有其他成員時，僅限管理員或機器人擁有者可執行 `!rpg reset`（若僅需個人退隊請使用 `!rpg leave`）。")
+                    await ctx.send("🔒 社群模式下，隊伍尚有其他成員時，僅限管理員或機器人擁有者可執行 `/rpg reset`（若僅需個人退隊請使用 `/rpg leave`）。")
                     return
             await asyncio.to_thread(rpg_engine.reset_rpg_character, cid, uid)
             await asyncio.to_thread(rpg_engine.set_rpg_session_active, cid, False)
@@ -742,11 +755,11 @@ class RpgCog(commands.Cog):
             return
         if act in ("name", "rename"):
             if not arg or not arg.strip():
-                await ctx.send("❓ 請輸入新角色名，例如：`!rpg name 艾莉絲`")
+                await ctx.send("❓ 請輸入新角色名，例如：`/rpg rename new_name:艾莉絲`")
                 return
             existing = await asyncio.to_thread(rpg_engine.get_rpg_character, cid, uid)
             if not existing or not existing["is_in_party"]:
-                await ctx.send("🏕️ 你尚未加入目前隊伍！請先輸入 `!rpg join`（或 `!sheet <角色設定>`）入隊後再修改角色名稱。")
+                await ctx.send("🏕️ 你尚未加入目前隊伍！請先輸入 `/rpg join`（或 `/rpg sheet`）入隊後再修改角色名稱。")
                 return
             new_name = arg.strip()[:80]
             char = await asyncio.to_thread(rpg_engine.update_rpg_character, cid, uid, uname, char_name=new_name)
@@ -754,11 +767,11 @@ class RpgCog(commands.Cog):
             return
         if act in ("class", "job"):
             if not arg or not arg.strip():
-                await ctx.send("❓ 請輸入新職業名稱，例如：`!rpg class 精靈弓箭手`")
+                await ctx.send("❓ 請輸入新職業名稱，例如：`/rpg set_class new_class:精靈弓箭手`")
                 return
             existing = await asyncio.to_thread(rpg_engine.get_rpg_character, cid, uid)
             if not existing or not existing["is_in_party"]:
-                await ctx.send("🏕️ 你尚未加入目前隊伍！請先輸入 `!rpg join`（或 `!sheet <角色設定>`）入隊後再修改職業稱號。")
+                await ctx.send("🏕️ 你尚未加入目前隊伍！請先輸入 `/rpg join`（或 `/rpg sheet`）入隊後再修改職業稱號。")
                 return
             new_class = arg.strip()[:80]
             char = await asyncio.to_thread(rpg_engine.update_rpg_character, cid, uid, uname, char_class=new_class)
@@ -769,14 +782,14 @@ class RpgCog(commands.Cog):
         if not char:
             await ctx.send(
                 "🏕️ 你尚未加入本頻道／討論串的冒險隊伍！\n"
-                "👉 輸入 `!rpg join`（或 `!party join`）加入當前冒險\n"
-                "👉 或輸入 `!rpg start [主題]` 開啟專屬討論串，亦可直接 `!sheet <角色設定>` 帶卡參戰！"
+                "👉 輸入 `/rpg join` 加入當前冒險\n"
+                "👉 或輸入 `/rpg start` 開啟專屬討論串，亦可直接 `/rpg sheet` 帶卡參戰！"
             )
             return
         if not char["is_in_party"]:
             await ctx.send(
                 f"👋 **{uname}** 目前已暫離本頻道／討論串的冒險隊伍（保留角色：**{char['char_name']}**）。\n"
-                f"👉 隨時輸入 `!rpg join` 即可重新歸隊繼續冒險！"
+                f"👉 隨時輸入 `/rpg join` 即可重新歸隊繼續冒險！"
             )
             return
         notes = await asyncio.to_thread(rpg_engine.get_journey_notes, cid)
@@ -791,9 +804,9 @@ class RpgCog(commands.Cog):
             color=0xF15BB5 if char["hp"] > 25 else 0xE63946,
         )
         all_chars = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, cid)
-        footer_text = "💡 完整角色卡 !sheet | 保存 !save <名> | 載入 !load <名> | 擲骰 !roll"
+        footer_text = "💡 完整角色卡 /rpg sheet | 保存 /rpg save | 載入 /rpg load | 擲骰 /rpg roll"
         if len(all_chars) > 1:
-            footer_text = f"👥 目前小隊共有 {len(all_chars)} 位成員！輸入 !party 查看全隊名冊 | !sheet 查看角色卡 | !save <名> 存檔"
+            footer_text = f"👥 目前小隊共有 {len(all_chars)} 位成員！輸入 /rpg party 查看全隊名冊 | /rpg sheet 查看角色卡 | /rpg save 存檔"
         embed.set_footer(text=footer_text[:2000])
         prof = char.get("profile") or {}
         race_align = (
@@ -806,7 +819,7 @@ class RpgCog(commands.Cog):
         _add_bounded_field(embed, "📍 當前地點", f"`{char['location']}`", inline=False, max_val_len=500)
         _add_bounded_field(embed, "🎯 當前目標", f"`{char['current_quest']}`", inline=False, max_val_len=500)
         _add_bounded_field(embed, "🎒 背包隨身裝備", inv_str, inline=False, max_val_len=950)
-        _add_bounded_field(embed, "📓 本趟旅程手記", f"{len(notes)} 條線索與情報（輸入 `!journal` 查看）", inline=False, max_val_len=200)
+        _add_bounded_field(embed, "📓 本趟旅程手記", f"{len(notes)} 條線索與情報（輸入 `/rpg journal` 查看）", inline=False, max_val_len=200)
         await ctx.send(embed=embed)
 
     @commands.command(name="lore", aliases=["world", "設定", "世界觀"])
@@ -822,7 +835,7 @@ class RpgCog(commands.Cog):
         if not action or act in ("list", "show", "ls"):
             entries = await asyncio.to_thread(rpg_engine.get_all_lorebook_entries)
             if not entries:
-                await ctx.send("📖 目前世界設定集（Lorebook）是空的。可以輸入 `!lore add 關鍵字 | 設定內容` 或 `!lore import` 批次匯入！")
+                await ctx.send("📖 目前世界設定集（Lorebook）是空的。可以輸入 `/lore add` 或 `/lore import` 批次匯入！")
                 return
             lines = [f"**#{e['id']} 關鍵字：`{e['keywords']}`**\n└ {e['content']}" for e in entries]
             embed = discord.Embed(
@@ -875,10 +888,10 @@ class RpgCog(commands.Cog):
 
             if not raw_text.strip():
                 await ctx.send(
-                    "📖 **世界觀設定集 (`!lore import`) 支援 2 種匯入方式：**\n"
+                    "📖 **世界觀設定集 (`/lore import`) 支援 2 種匯入方式：**\n"
                     "1️⃣ **直接在對話框貼上文字**（最推薦）：\n"
-                    "```text\n!lore import\n【艾爾達王國】南方大陸的古老帝國...\n【蒼銀龍騎士團】帝國最精銳的騎兵...\n```\n"
-                    "2️⃣ **Discord 拖曳上傳檔案**：將 `.txt`/`.md` 拖進 Discord 對話框，並在留言欄輸入 `!lore import`"
+                    "輸入 `/lore import` 後於 `text` 欄位貼上多筆設定：\n```text\n【艾爾達王國】南方大陸的古老帝國...\n【蒼銀龍騎士團】帝國最精銳的騎兵...\n```\n"
+                    "2️⃣ **上傳純文字檔案**：於 `/lore import` 的 `file` 欄位直接上傳 `.txt`／`.md` 檔案"
                 )
                 return
 
@@ -906,13 +919,13 @@ class RpgCog(commands.Cog):
                 description=truncate_embed_text(desc),
                 color=0x06D6A0,
             )
-            embed.set_footer(text="輸入 !lore 可查看所有設定清單 | 冒險中提到名稱時 AI 自動調用！")
+            embed.set_footer(text="輸入 /lore list 可查看所有設定清單 | 冒險中提到名稱時 AI 自動調用！")
             await ctx.send(embed=embed)
             return
 
         if act in ("clear", "reset", "清空", "重置"):
             if not self.settings.enable_japanese_mode and not await self._has_community_mod_or_owner(ctx):
-                await ctx.send("⚠️ 在社群伺服器中，僅限擁有「管理訊息」權限的管理員或機器人擁有者可執行 `!lore clear` 清空全服世界觀設定喔！")
+                await ctx.send("⚠️ 在社群伺服器中，僅限擁有「管理訊息」權限的管理員或機器人擁有者可執行 `/lore clear` 清空全服世界觀設定喔！")
                 return
             count = await asyncio.to_thread(rpg_engine.clear_lorebook)
             await ctx.send(f"🧹 已清空世界觀設定集（共刪除 {count} 筆設定）。隨時可以重新匯入新世界觀！")
@@ -920,13 +933,13 @@ class RpgCog(commands.Cog):
 
         if act in ("add", "new", "+"):
             if not arg or "|" not in arg:
-                await ctx.send("❓ 請依照格式新增：`!lore add 關鍵字1, 關鍵字2 | 設定內容`\n例如：`!lore add 星露草 | 深山中的發光罕見藥草，能解百毒。`\n若要一次匯入多筆，請使用 `!lore import`！")
+                await ctx.send("❓ 請依照格式新增：`/lore add keywords:關鍵字1, 關鍵字2 content:設定內容`\n例如：`/lore add keywords:星露草 content:深山中的發光罕見藥草，能解百毒。`\n若要一次匯入多筆，請使用 `/lore import`！")
                 return
             parts = arg.split("|", 1)
             kws = parts[0].strip()
             cnt = parts[1].strip()
             if not kws or not cnt:
-                await ctx.send("❓ 關鍵字與設定內容皆不可為空！請輸入：`!lore add 關鍵字 | 設定內容`")
+                await ctx.send("❓ 關鍵字與設定內容皆不可為空！請使用 `/lore add` 並填入 `keywords` 與 `content`。")
                 return
             if self.settings.enable_safety_guardrail:
                 inj = safety_guardrail.check_prompt_injection(
@@ -946,7 +959,7 @@ class RpgCog(commands.Cog):
                 await ctx.send("🔒 在社群伺服器中，僅限擁有「管理訊息」權限的管理員或機器人擁有者可刪除世界觀設定。")
                 return
             if not arg or not arg.strip().isdigit():
-                await ctx.send("❓ 請輸入要刪除的設定編號，例如：`!lore del 1`")
+                await ctx.send("❓ 請輸入要刪除的設定編號，例如：`/lore del lore_id:1`")
                 return
             lid = int(arg.strip())
             if await asyncio.to_thread(rpg_engine.delete_lorebook_entry, lid):
@@ -956,5 +969,5 @@ class RpgCog(commands.Cog):
             return
 
         await ctx.send(
-            "❓ 未知的 `!lore` 子指令。可用指令：`!lore`、`!lore add <關鍵字> | <內容>`、`!lore import`、`!lore del <編號>`、`!lore clear`"
+            "❓ 未知的 `/lore` 子指令。可用指令：`/lore list`、`/lore add`、`/lore import`、`/lore del`、`/lore clear`"
         )

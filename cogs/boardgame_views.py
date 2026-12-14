@@ -158,15 +158,15 @@ def _build_board_embed(
     embed.set_image(url="attachment://board.png")
 
     if status == "active":
-        coord_hint = f"可點擊下方按鈕/選單，或直接用自然語言請 {clean_bot} 幫忙下棋（輔助：!m <座標>）"
+        coord_hint = f"可點擊下方按鈕/選單，或直接用自然語言請 {clean_bot} 幫忙下棋（輔助：/move <座標>）"
         if gtype == "othello":
-            coord_hint = f"用下方選單點選綠點，或直接對 {clean_bot} 說想下哪裡（亦支援 !m d3）"
+            coord_hint = f"用下方選單點選綠點，或直接對 {clean_bot} 說想下哪裡（亦支援 /move coord:d3）"
         elif gtype == "chess":
-            coord_hint = f"用下方選單選子→選格，或口語指揮 {clean_bot}（亦支援 !m e2e4 / Nf3）"
+            coord_hint = f"用下方選單選子→選格，或口語指揮 {clean_bot}（亦支援 /move coord:e2e4 / Nf3）"
         elif gtype == "connect4":
             coord_hint = f"點擊下方 1️⃣~7️⃣ 按鈕投子，或對 {clean_bot} 說投第幾欄"
         elif gtype == "gomoku":
-            coord_hint = f"用推薦熱點選單、對 {clean_bot} 口述座標，或輸入 !m g7"
+            coord_hint = f"用推薦熱點選單、對 {clean_bot} 口述座標，或輸入 /move coord:g7"
         embed.set_footer(text=f"棋局 #{game['id']} | {coord_hint}")
     else:
         embed.set_footer(text=f"棋局 #{game['id']} 已結束 | 可點「🏆 我的戰績」或對 {clean_bot} 說「查看桌遊戰績」")
@@ -199,7 +199,7 @@ def _build_game_lobby_embed(
     banners = []
     if active:
         ameta = bg.GAME_CATALOG[active["game_type"]]
-        banners.append(f"⚠️ 此頻道有一場進行中的 `{ameta['name']}`（輸入 `!play board` 或說「重貼棋盤」可叫回面板）。")
+        banners.append(f"⚠️ 此頻道有一場進行中的 `{ameta['name']}`（輸入 `/play game:board` 或說「重貼棋盤」可叫回面板）。")
     if active_life:
         banners.append(
             f"🌍 你在此頻道有一段進行中的人生：**{active_life['char_name']}**（{active_life['country_name']}｜{active_life['age']}歲）"
@@ -207,7 +207,7 @@ def _build_game_lobby_embed(
     status_banner = ("\n\n" + "\n".join(banners)) if banners else ""
 
     embed = discord.Embed(
-        title="🎮 Discord 遊戲大廳 (`!play`)",
+        title="🎮 Discord 遊戲大廳 (`/play`)",
         description=truncate_embed_text(
             "所有棋局規則與人生模擬皆由內建裁判系統嚴格判定、公平公正，並即時繪製專屬圖片卡片！\n\n"
             + "\n\n".join(lines)
@@ -221,7 +221,7 @@ def _build_game_lobby_embed(
         value=(
             f"• **用選的**：下拉選遊戲與模式（棋盤支援 **對戰電腦 / 🧠 {clean_bot} / 雙人對戰**；`80億分之1` 可選 **⚡經典深度版 / 🎭精華劇情版 / 🧠全程故事版 / 🧵開專屬串**）\n"
             f"• **用說的**：直接打「我想跟 {clean_bot} 玩黑白棋」、「幫我下 C4」、「我想玩80億分之1」、「這題選A / 我決定去考公職」\n"
-            "• **用指令**：`!play 黑白棋` / `!play 西洋棋 ai` / `!play 1in8b` / `!play 圖鑑`"
+            "• **用指令**：`/play game:othello` / `/play game:chess opponent:ai` / `/play game:1in8b` / `/life action:atlas`"
         ),
         inline=False,
     )
@@ -234,7 +234,7 @@ def build_stats_embed(target_user: Optional[discord.abc.User] = None) -> discord
     rows = bg.get_user_stats(target_user.id if target_user else None, limit=15)
     title = f"🏆 {target_user.display_name} 的桌遊戰績" if target_user else "🏆 伺服器桌遊排行榜"
     if not rows:
-        return discord.Embed(title=title, description="尚無已完成的棋局紀錄，快輸入 `!play` 開一局吧！", color=0x5865F2)
+        return discord.Embed(title=title, description="尚無已完成的棋局紀錄，快輸入 `/play` 開一局吧！", color=0x5865F2)
     lines = []
     for r in rows[:15]:
         meta = bg.GAME_CATALOG.get(r["game_type"], {"short": r["game_type"], "emoji": "🎲"})
@@ -366,7 +366,7 @@ class GameLobbyView(GuardedView):
     async def _check_owner(self, interaction: discord.Interaction) -> bool:
         if self.owner_id is not None and interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "ℹ️ 請輸入 `!play` 開啟你自己的遊戲大廳，才不會改到別人的設定喔！",
+                "ℹ️ 請輸入 `/play` 開啟你自己的遊戲大廳，才不會改到別人的設定喔！",
                 ephemeral=True,
             )
             return False
@@ -515,7 +515,7 @@ class GameLobbyView(GuardedView):
         entries = await asyncio.to_thread(ls.get_user_country_dex, interaction.user.id)
         embed.add_field(
             name="🗺️ 80億分之1 世界圖鑑",
-            value=f"已解鎖 **{len(entries)} / 197** 個國家與地區（輸入 `!play 圖鑑` 查看詳情）",
+            value=f"已解鎖 **{len(entries)} / 197** 個國家與地區（輸入 `/life action:atlas` 查看詳情）",
             inline=False,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -682,7 +682,7 @@ class FinishedBoardView(GuardedView):
         entries = await asyncio.to_thread(ls.get_user_country_dex, interaction.user.id)
         embed.add_field(
             name="🗺️ 80億分之1 世界圖鑑",
-            value=f"已解鎖 **{len(entries)} / 197** 個國家與地區（輸入 `!play 圖鑑` 查看詳情）",
+            value=f"已解鎖 **{len(entries)} / 197** 個國家與地區（輸入 `/life action:atlas` 查看詳情）",
             inline=False,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -776,10 +776,10 @@ class ActiveBoardView(GuardedView):
         if not cands:
             return
         options = [
-            discord.SelectOption(label=f"落子 {coord}", value=coord, description="建議熱點／鄰近交點（亦可 !m 座標）")
+            discord.SelectOption(label=f"落子 {coord}", value=coord, description="建議熱點／鄰近交點（亦可 /move 座標）")
             for coord in cands
         ]
-        sel = discord.ui.Select(placeholder="⭕ 選擇推薦熱點座標（或直接 !m g7）...", options=options, row=0)
+        sel = discord.ui.Select(placeholder="⭕ 選擇推薦熱點座標（或直接 /move g7）...", options=options, row=0)
         sel.callback = self._on_select_move
         self.add_item(sel)
 
@@ -922,7 +922,7 @@ class ActiveBoardView(GuardedView):
         await interaction.response.defer(ephemeral=True)
         suggestion = await asyncio.to_thread(bg.compute_ai_move_for_game, latest, "hard")
         if suggestion:
-            await interaction.followup.send(f"💡 推薦手數：`{suggestion}`（可直接在選單點選或輸入 `!m {suggestion}`）", ephemeral=True)
+            await interaction.followup.send(f"💡 推薦手數：`{suggestion}`（可直接在選單點選或輸入 `/move coord:{suggestion}`）", ephemeral=True)
         else:
             await interaction.followup.send("ℹ️ 目前沒有合法步數。", ephemeral=True)
 
@@ -989,7 +989,7 @@ class ActiveBoardView(GuardedView):
                 return
             if not bg._is_participant(latest, interaction.user.id):
                 await interaction.response.send_message(
-                    "⚠️ 僅限本局參賽玩家使用「置底」功能（其他人可輸入 `!play board` 查看）。",
+                    "⚠️ 僅限本局參賽玩家使用「置底」功能（其他人可輸入 `/play game:board` 查看）。",
                     ephemeral=True,
                 )
                 return

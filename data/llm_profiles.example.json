@@ -1,0 +1,88 @@
+{
+  "profiles": {
+    "qwen4-35b": {
+      "label": "Qwen 4 35B (Local / vLLM)",
+      "backend": "openai_compat",
+      "model": "qwen4-35b",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "temperature": 0.6,
+      "top_p": 0.9,
+      "max_tokens": 4096,
+      "presence_penalty": 0.1,
+      "frequency_penalty": 0.0,
+      "reasoning_effort": "medium",
+      "timeout": 60.0,
+      "system_role": "system",
+      "strip_think_tags": true,
+      "extra_body": {},
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "supports_json_mode": true
+    },
+    "inkling-2-mini": {
+      "label": "Inkling 2 Mini (Fast Local)",
+      "backend": "openai_compat",
+      "model": "inkling-2-mini",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "temperature": 0.4,
+      "top_p": 0.9,
+      "max_tokens": 2048,
+      "timeout": 45.0,
+      "system_role": "system",
+      "strip_think_tags": true,
+      "extra_body": {},
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "supports_json_mode": true
+    },
+    "qwen3-8b": {
+      "label": "Qwen 3 8B (Thinking Toggle)",
+      "backend": "openai_compat",
+      "model": "qwen3-8b",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "temperature": 0.7,
+      "top_p": 0.85,
+      "max_tokens": 4096,
+      "presence_penalty": 0.2,
+      "timeout": 45.0,
+      "system_role": "system",
+      "strip_think_tags": true,
+      "extra_body": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "supports_json_mode": true
+    },
+    "gemma4-12b": {
+      "label": "Gemma 4 12B (OpenAI-Compat)",
+      "backend": "openai_compat",
+      "model": "gemma-4-12b-it",
+      "base_url": "http://127.0.0.1:1234/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "temperature": 0.2,
+      "top_p": 0.95,
+      "max_tokens": 4096,
+      "timeout": 45.0,
+      "system_role": "system",
+      "strip_think_tags": true,
+      "extra_body": {},
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "supports_json_mode": true
+    }
+  }
+}

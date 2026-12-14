@@ -154,7 +154,7 @@ class RpgRollCheckView(GuardedView):
         char = await asyncio.to_thread(rpg_engine.get_rpg_character, channel_id, user_id)
         if not char:
             await interaction.response.send_message(
-                "🏕️ 你尚未在此頻道／討論串建立角色！輸入 `!rpg join` 即可快速入隊，或 `!sheet <角色設定>` 帶卡參戰。",
+                "🏕️ 你尚未在此頻道／討論串建立角色！輸入 `/rpg join` 即可快速入隊，或 `/rpg sheet` 帶卡參戰。",
                 ephemeral=True,
             )
             return
@@ -182,7 +182,7 @@ class RpgRollCheckView(GuardedView):
         notes = await asyncio.to_thread(rpg_engine.get_journey_notes, channel_id)
         if not notes:
             await interaction.response.send_message(
-                "📓 目前這趟旅程還沒有任何手記或線索。隨時輸入 `!note <線索>` 記錄重要情報！",
+                "📓 目前這趟旅程還沒有任何手記或線索。隨時輸入 `/rpg note` 記錄重要情報！",
                 ephemeral=True,
             )
             return
@@ -203,7 +203,7 @@ class RpgRollCheckView(GuardedView):
         chars = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, channel_id)
         if not chars:
             await interaction.response.send_message(
-                "🏕️ 目前此頻道／討論串尚未有冒險者入隊！請輸入 `!rpg join` 加入隊伍。",
+                "🏕️ 目前此頻道／討論串尚未有冒險者入隊！請輸入 `/rpg join` 加入隊伍。",
                 ephemeral=True,
             )
             return

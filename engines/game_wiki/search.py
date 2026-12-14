@@ -12,10 +12,12 @@ from engines.game_wiki.constants import (
     _SHORT_QUALIFIER_STOP_CHARS,
     _WHITESPACE_RE,
 )
+from engines.game_wiki.fts import query_fts_scores
 from engines.game_wiki.loader import (
     _WIKI_CACHE,
     _WIKI_LOCK,
     _build_entry_search_index,
+    get_wiki_cache_version,
     list_wiki_entries_by_category,
     load_wiki_entries,
 )
@@ -40,6 +42,11 @@ _TABLE_SEP_RE = re.compile(r"[\|\s:\-]+")
 _BULLET_LINE_RE = re.compile(r"^[-*]\s+")
 _SUB_BULLET_LINE_RE = re.compile(r"^\s+[-*]\s+")
 _BOLD_TEXT_RE = re.compile(r"\*\*(.+?)\*\*")
+_RECENCY_QUERY_CUES = (
+    "這次", "這一次", "今年", "最新", "目前", "現在", "現行", "本期", "本屆", "近期", "剛出", "新版", "這波", "這檔",
+)
+_YEAR_TOKEN_RE = re.compile(r"(?<!\d)(20[1-3]\d)(?!\d)")
+_UPDATED_AT_DATE_RE = re.compile(r"^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?")
 
 
 def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) -> dict:
@@ -93,10 +100,14 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
         "token_groups": token_groups,
         "expanded_alias_set": expanded_alias_set,
         "query_synonyms_lower": query_synonyms_lower,
+        "generic_keywords": generic_keywords,
+        "modifier_tokens": modifier_tokens,
         "short_qualifiers": short_qualifiers,
         "dynamic_notes": dynamic_notes,
         "extra_boost_keywords": extra_boost_keywords,
         "coords": coords,
+        "explicit_years": {int(y) for y in _YEAR_TOKEN_RE.findall(text_lower)},
+        "has_recency_cue": any(cue in text_lower for cue in _RECENCY_QUERY_CUES),
         "_hooks": hooks,
     }
 
@@ -110,7 +121,7 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
             if extra_kws:
                 extra_boost_keywords.update(str(k).lower() for k in extra_kws if str(k).strip())
             for fk, fv in hook_flags.items():
-                if fk not in ("extra_dynamic_notes", "extra_boost_keywords", "_hooks"):
+                if fk not in ("extra_dynamic_notes", "extra_boost_keywords", "_hooks", "fts_scores"):
                     query_ctx[fk] = fv
 
     return query_ctx
@@ -370,6 +381,15 @@ def _score_single_entry(entry: dict, query_ctx: dict) -> float:
     if specific_score == 0.0:
         specific_score, matched_specific_kws = _score_entry_body_fallback(entry, query_ctx)
 
+    fts_scores = query_ctx.get("fts_scores") or {}
+    fts_info = fts_scores.get(entry["id"])
+    if specific_score == 0.0:
+        if fts_info and fts_info.get("rescue_eligible"):
+            specific_score = 3.5 + float(fts_info["bm25_norm"]) * 4.5
+            matched_specific_kws = max(1, int(fts_info.get("matched_units", 1)))
+    elif fts_info:
+        specific_score += float(fts_info["bm25_norm"]) * 4.0
+
     specific_score, matched_specific_kws = _apply_coordinate_and_aspect_adjustments(
         entry, specific_score, matched_specific_kws, query_ctx
     )
@@ -396,19 +416,84 @@ def _score_single_entry(entry: dict, query_ctx: dict) -> float:
     return total_score
 
 
+def _extract_entry_primary_year(entry: dict) -> Optional[int]:
+    """從條目標題、主題與 ID 萃取最新四位數年份；未標明年份則回傳 None。"""
+    header_text = f"{entry.get('name_zh', '')} {entry.get('subject', '')} {entry.get('id', '')}"
+    matches = _YEAR_TOKEN_RE.findall(header_text)
+    return max((int(y) for y in matches), default=None)
+
+
+def _parse_updated_at_ord(entry: dict) -> tuple[int, int, int]:
+    """將條目的 updated_at 解析為 (year, month, day) 排序鍵。"""
+    raw = str(entry.get("updated_at") or "").strip()
+    m = _UPDATED_AT_DATE_RE.match(raw)
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+
+
+def _apply_recency_rerank(
+    scored_lore: list[tuple[float, dict]],
+    query_ctx: dict,
+) -> list[tuple[float, dict]]:
+    """當查詢包含時效線索（這次/今年/最新）且未指定歷史年份時，於同 series 內優先推升最新年份與最近更新條目。"""
+    if (
+        not query_ctx.get("has_recency_cue")
+        or query_ctx.get("explicit_years")
+        or len(scored_lore) < 2
+    ):
+        return scored_lore
+
+    max_year_by_series: dict[str, int] = {}
+    max_updated_by_series_year: dict[tuple[str, int], tuple[int, int, int]] = {}
+    for _, entry in scored_lore:
+        series = str(entry.get("series") or "").strip()
+        if not series:
+            continue
+        ey = _extract_entry_primary_year(entry)
+        if ey is None:
+            continue
+        if ey > max_year_by_series.get(series, -1):
+            max_year_by_series[series] = ey
+        upd = _parse_updated_at_ord(entry)
+        key = (series, ey)
+        if upd > max_updated_by_series_year.get(key, (-1, -1, -1)):
+            max_updated_by_series_year[key] = upd
+
+    if not max_year_by_series:
+        return scored_lore
+
+    reranked: list[tuple[float, dict]] = []
+    for score, entry in scored_lore:
+        series = str(entry.get("series") or "").strip()
+        if series in max_year_by_series:
+            latest_yr = max_year_by_series[series]
+            ey = _extract_entry_primary_year(entry)
+            if ey == latest_yr:
+                score += 22.0
+                upd = _parse_updated_at_ord(entry)
+                if upd > (0, 0, 0) and upd == max_updated_by_series_year.get((series, latest_yr)):
+                    score += 6.0
+            elif ey is not None and ey < latest_yr:
+                score *= 0.55
+        reranked.append((score, entry))
+    return reranked
+
+
 def _expand_lightrag_relations(
     slang_hits: list[dict],
     lore_hits: list[dict],
     by_id: dict[str, dict],
 ) -> list[dict]:
-    """LightRAG 1-hop 實體關聯圖譜展開（若關聯條目已被取代則自動導向最新版本）。"""
+    """LightRAG 1-hop 實體關聯圖譜輪詢展開（避免單一條目獨佔名額，並自動導向最新版本）。"""
     if not (slang_hits or lore_hits):
         return []
 
     selected_ids = {e["id"] for e in slang_hits} | {e["id"] for e in lore_hits}
-    candidate_rel_ids: list[str] = []
-
-    for primary_entry in (lore_hits[:2] + slang_hits[:2]):
+    primaries = lore_hits[:3] + slang_hits[:2]
+    per_primary_rels: list[list[str]] = []
+    for primary_entry in primaries:
+        rels: list[str] = []
         for rel_id in primary_entry.get("related_ids", []):
             if rel_id not in by_id:
                 continue
@@ -419,10 +504,22 @@ def _expand_lightrag_relations(
                     rel_id = rep_id
                 else:
                     continue
-            if rel_id not in selected_ids and rel_id not in candidate_rel_ids:
-                candidate_rel_ids.append(rel_id)
+            if rel_id not in selected_ids and rel_id not in rels:
+                rels.append(rel_id)
+        per_primary_rels.append(rels)
 
-    return [by_id[rel_id] for rel_id in candidate_rel_ids[:2]]
+    candidate_rel_ids: list[str] = []
+    max_depth = max((len(r) for r in per_primary_rels), default=0)
+    for idx in range(max_depth):
+        for rels in per_primary_rels:
+            if idx < len(rels):
+                rid = rels[idx]
+                if rid not in candidate_rel_ids:
+                    candidate_rel_ids.append(rid)
+                    if len(candidate_rel_ids) >= 2:
+                        return [by_id[r] for r in candidate_rel_ids]
+
+    return [by_id[r] for r in candidate_rel_ids[:2]]
 
 
 def search_wiki_entries(
@@ -440,8 +537,17 @@ def search_wiki_entries(
     3. 回傳 max_specific_score 供上層判定是否應直接觸發「不知道就直說 (Selective Abstention)」拒答閘門。
     """
     with _WIKI_LOCK:
-        entries = load_wiki_entries()
+        loaded = load_wiki_entries()
+        cache_entries = _WIKI_CACHE.get("entries")
+        entries = (
+            cache_entries
+            if cache_entries is not None
+            and len(loaded) == len(cache_entries)
+            and (not loaded or loaded[0] is cache_entries[0])
+            else loaded
+        )
         by_id = dict(_WIKI_CACHE.get("entries_by_id", {}))
+        cache_version = get_wiki_cache_version()
     if not entries or not query_text or not query_text.strip():
         return {
             "slang_hits": [],
@@ -453,6 +559,14 @@ def search_wiki_entries(
         }
 
     query_ctx = _prepare_search_query(query_text, allow_bare_chapter_disambig)
+    query_ctx["fts_scores"] = query_fts_scores(
+        entries,
+        cache_version,
+        query_text,
+        generic_keywords=query_ctx["generic_keywords"],
+        modifier_tokens=query_ctx["modifier_tokens"],
+        query_synonyms_lower=query_ctx["query_synonyms_lower"],
+    )
     scored_slang: list[tuple[float, dict]] = []
     scored_lore: list[tuple[float, dict]] = []
     max_specific_score = 0.0
@@ -468,6 +582,8 @@ def search_wiki_entries(
                 scored_slang.append((total_score, entry))
             else:
                 scored_lore.append((total_score, entry))
+
+    scored_lore = _apply_recency_rerank(scored_lore, query_ctx)
 
     hooks = query_ctx.get("_hooks")
 
@@ -760,6 +876,19 @@ def suggest_wiki_entries(query_text: str, max_suggestions: int = 6) -> list[dict
     return [item[1] for item in scored[:max_suggestions]]
 
 
+def _record_wiki_miss_safe(query: str, source: str) -> None:
+    """Best-effort Wiki miss telemetry recorder; never raises or breaks search."""
+    try:
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return
+        import engines.assistant_db as assistant_db
+
+        assistant_db.record_wiki_miss(clean_q, source=source)
+    except Exception:
+        pass
+
+
 def search_wiki_interactive(query_text: str, max_results: int = 20) -> dict:
     """
     專供 Discord `!wiki` 互動指令使用的查詢介面：
@@ -849,6 +978,7 @@ def search_wiki_interactive(query_text: str, max_results: int = 20) -> dict:
         }
 
     suggestions = suggest_wiki_entries(q, max_suggestions=6)
+    _record_wiki_miss_safe(q, source="wiki_cmd")
     if suggestions:
         focused_snippets = {
             e["id"]: extract_focused_entry_body(e, q, max_chars=1200)

@@ -4,6 +4,7 @@ import asyncio
 from typing import Any, Optional
 
 import discord
+from discord import app_commands
 
 from core.config import is_bot_owner
 from engines import assistant_db
@@ -86,3 +87,16 @@ class GuardedView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return not await reject_if_blacklisted_interaction(interaction)
+
+
+class GuardedCommandTree(app_commands.CommandTree):
+    """Application CommandTree that enforces global/guild blacklist before any slash command."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        resolved_bot = getattr(self, "client", None)
+        resolved_settings = getattr(resolved_bot, "settings", None)
+        return not await reject_if_blacklisted_interaction(
+            interaction,
+            bot=resolved_bot,
+            settings=resolved_settings,
+        )

@@ -55,7 +55,7 @@ GAME_CATALOG = {
         "size": "8×8",
         "p1_label": "♔ 白方",
         "p2_label": "♚ 黑方",
-        "desc": "完整國際象棋規則（王車易位、吃過路兵、兵升變、將死與和局），支援選子點擊或 `!m e2e4`。",
+        "desc": "完整國際象棋規則（王車易位、吃過路兵、兵升變、將死與和局），支援選子點擊或 `/move coord:e2e4`。",
         "aliases": ("chess", "西洋棋", "國際象棋"),
     },
     "connect4": {
@@ -75,7 +75,7 @@ GAME_CATALOG = {
         "size": "13×13",
         "p1_label": "⚫ 黑棋",
         "p2_label": "⚪ 白棋",
-        "desc": "先連成五子者獲勝！四邊明確標示 A~M / 1~13 座標，支援 `!m g7` 或推薦落點選單。",
+        "desc": "先連成五子者獲勝！四邊明確標示 A~M / 1~13 座標，支援 `/move coord:g7` 或推薦落點選單。",
         "aliases": ("gomoku", "gobang", "five", "五子棋"),
     },
 }
@@ -484,7 +484,7 @@ def apply_move(game_id: int, user_id: int, move_str: str) -> tuple[dict, str]:
     if game["status"] != "active":
         raise ValueError("這場棋局尚未開始或已結束。")
     if user_id != 0 and not _is_participant(game, user_id):
-        raise ValueError("你不是這場對局的參賽玩家喔！如果想玩，歡迎開一局新的 `!play`。")
+        raise ValueError("你不是這場對局的參賽玩家喔！如果想玩，歡迎開一局新的 `/play`。")
     if not _is_player_turn(game, user_id):
         raise ValueError("還沒輪到你的回合喔！")
 
@@ -502,7 +502,7 @@ def apply_move(game_id: int, user_id: int, move_str: str) -> tuple[dict, str]:
     if gtype == "othello":
         coord = _parse_grid_coord(move_str, 8)
         if not coord:
-            raise ValueError("座標格式錯誤！請輸入 `A1`~`H8`（例如 `!m d3`）。")
+            raise ValueError("座標格式錯誤！請輸入 `A1`~`H8`（例如 `/move coord:d3`）。")
         r, c = coord
         board = state["board"]
         flips = _othello_flips(board, r, c, turn)
@@ -574,7 +574,7 @@ def apply_move(game_id: int, user_id: int, move_str: str) -> tuple[dict, str]:
     elif gtype == "gomoku":
         coord = _parse_grid_coord(move_str, GOMOKU_SIZE)
         if not coord:
-            raise ValueError("座標格式錯誤！五子棋請輸入 `A1`~`M13`（例如 `!m g7`）。")
+            raise ValueError("座標格式錯誤！五子棋請輸入 `A1`~`M13`（例如 `/move coord:g7`）。")
         r, c = coord
         board = state["board"]
         if board[r][c] != 0:

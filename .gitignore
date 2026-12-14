@@ -16,11 +16,13 @@ prompts/*_personal.txt
 # Database & Persistent Data (keep curated static assets tracked)
 data/*
 !data/world_demographics.json
+!data/llm_profiles.example.json
 !data/game_wiki_example/
 !data/game_wiki_example/README.md
 !data/game_wiki_example/wiki_pack.json
 !data/game_wiki_example/wiki/
 !data/game_wiki_example/wiki/*.md
+data/llm_profiles.json
 *.db
 *.sqlite
 *.sqlite3

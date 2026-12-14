@@ -39,17 +39,17 @@ def _build_wiki_import_guide() -> str:
     return (
         f"📥 **【{title}】補充教學**：\n"
         "1️⃣ **單筆快速補充**：\n"
-        "`!wiki add 關鍵字1, 關鍵字2 | 這裡填寫詳細設定、機制或攻略說明`\n\n"
+        "`/wiki add keywords:關鍵字1, 關鍵字2 content:這裡填寫詳細設定、機制或攻略說明`\n\n"
         "2️⃣ **多段文本直接貼上**：\n"
         "```text\n"
-        "!wiki import\n"
+        "/wiki import\n"
         "【條目一標題 / 別名】\n"
         "這裡寫條目一的詳細內容...\n\n"
         "【條目二標題 / 外文原名】\n"
         "這裡寫條目二的詳細內容...\n"
         "```\n"
         "3️⃣ **直接上傳 `.txt` / `.md` 檔案**：\n"
-        "在訊息框輸入 `!wiki import [主題名稱]` 並**夾帶 `.txt` 或 `.md` 檔案**發送，系統會自動分段建立索引！"
+        "使用 `/wiki import`（選填 `topic` 主題名稱）並**選取 `.txt` 或 `.md` 檔案**發送，系統會自動分段建立索引！"
     )
 
 
@@ -122,7 +122,7 @@ class WikiCog(commands.Cog):
         if not contribs:
             await ctx.reply(
                 "📭 目前還沒有群友透過指令補充的條目！\n"
-                "💡 歡迎使用 `!wiki add <關鍵字> | <內容>` 或 `!wiki import [主題]`（可夾帶 `.txt`/`.md` 檔）來擴充資料庫！",
+                "💡 歡迎使用 `/wiki add` 或 `/wiki import`（可選填貼文或夾帶 `.txt`/`.md` 檔）來擴充資料庫！",
                 mention_author=False,
             )
             return
@@ -137,7 +137,7 @@ class WikiCog(commands.Cog):
             return
         if not rest:
             await ctx.reply(
-                "⚠️ 請指定要刪除的補充條目編號，例如：`!wiki del contrib_1`（可先用 `!wiki list` 查看編號）。",
+                "⚠️ 請指定要刪除的補充條目編號，例如：`/wiki del entry_id:1`（可先用 `/wiki list` 查看編號）。",
                 mention_author=False,
             )
             return
@@ -149,7 +149,7 @@ class WikiCog(commands.Cog):
             )
         else:
             await ctx.reply(
-                f"⚠️ 找不到編號為 `{rest}` 的群友補充條目（僅限刪除透過 `!wiki add/import` 新增的 `contrib_N` 條目）。",
+                f"⚠️ 找不到編號為 `{rest}` 的群友補充條目（僅限刪除透過 `/wiki add` / `/wiki import` 新增的 `contrib_N` 條目）。",
                 mention_author=False,
             )
 
@@ -164,9 +164,9 @@ class WikiCog(commands.Cog):
         if not rest or ("|" not in rest and "｜" not in rest):
             await ctx.reply(
                 f"🔄 **【{_active_wiki_title()}】條目勘誤更新用法**：\n"
-                "• `!wiki replace <舊條目ID或關鍵字> | <更新後的內容>`\n"
-                "• 範例：`!wiki replace example_slang_gg | 最新補充與說明...`\n"
-                "💡 若不確定舊條目 ID，可先輸入 `!wiki <關鍵字>` 查看該條目底部的 `ID: ...`（或直接點條目卡片上的 **`📝 建議修改 / 勘誤`** 按鈕）。",
+                "• `/wiki replace target:<舊條目ID或關鍵字> new_content:<更新後的內容>`\n"
+                "• 範例：`/wiki replace target:example_slang_gg new_content:最新補充與說明...`\n"
+                "💡 若不確定舊條目 ID，可先輸入 `/wiki search` 查看該條目底部的 `ID: ...`（或直接點條目卡片上的 **`📝 建議修改 / 勘誤`** 按鈕）。",
                 mention_author=False,
             )
             return
@@ -180,7 +180,7 @@ class WikiCog(commands.Cog):
         if not target_key or not new_content:
             await ctx.reply(
                 "⚠️ 請同時提供「舊條目 ID（或關鍵字）」與「更新後的內容」，例如：\n"
-                "`!wiki replace slang_dkj | 最新改版說明...`",
+                "`/wiki replace target:example_slang_gg new_content:最新改版說明...`",
                 mention_author=False,
             )
             return
@@ -432,10 +432,10 @@ class WikiCog(commands.Cog):
         if len(tokens) < 2 or not tokens[1].lstrip("#").isdigit():
             await ctx.reply(
                 "📋 **Wiki 待審提案管理用法**：\n"
-                "• `!wiki pending` — 開啟互動式 Git Diff 審核面板\n"
-                "• `!wiki pending approve <編號>` — 核准並熱重載生效\n"
-                "• `!wiki pending reject <編號> [退回理由]` — 退回提案\n"
-                "• `!wiki pending resolve <編號> [備註]` — 標記為已離線合併 (`applied_externally`)",
+                "• `/wiki pending` — 開啟互動式 Git Diff 審核面板\n"
+                "• `/wiki pending action:approve submission_id:<編號>` — 核准並熱重載生效\n"
+                "• `/wiki pending action:reject submission_id:<編號>` — 退回提案\n"
+                "• `/wiki pending action:resolve submission_id:<編號>` — 標記為已離線合併 (`applied_externally`)",
                 mention_author=False,
             )
             return
@@ -500,7 +500,7 @@ class WikiCog(commands.Cog):
             return
 
         await ctx.reply(
-            "⚠️ 未知的子指令，請使用 `!wiki pending`、`approve`、`reject` 或 `resolve`。",
+            "⚠️ 未知的子指令，請使用 `/wiki pending`（`panel`、`approve`、`reject` 或 `resolve`）。",
             mention_author=False,
         )
 

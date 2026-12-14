@@ -207,7 +207,7 @@ class TestConfigAndFlags(unittest.TestCase):
         fb_emb, fb_notice = build_help_topic_embed(full, "feedback")
         self.assertIsNone(fb_notice)
         self.assertIsNotNone(fb_emb)
-        self.assertTrue(any("!feedback" in f.value for f in fb_emb.fields))
+        self.assertTrue(any("/feedback" in f.value for f in fb_emb.fields))
 
     def test_truncate_embed_text(self):
         long_str = "a" * 4000

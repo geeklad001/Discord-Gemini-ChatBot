@@ -11,10 +11,10 @@ from discord.ext import commands
 from google import genai
 from google.genai import types
 
-from core.access_control import GuardedView
+from core.access_control import GuardedView, reject_if_blacklisted_interaction
 from core.config import BotSettings, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
-from engines import flashcard_engine, shadowing_engine, tts_engine
+from engines import flashcard_daily, flashcard_engine, shadowing_engine, tts_engine
 
 
 def build_shadowing_prompt_embed(session: dict, *, is_retry: bool = False) -> discord.Embed:
@@ -65,10 +65,11 @@ class FlashcardStudyView(GuardedView):
         settings: BotSettings,
         logger: logging.Logger,
         user_id: int,
-        deck_id: int,
+        deck_id: Optional[int],
         card: dict,
         is_flipped: bool = False,
         *,
+        due_only: bool = False,
         preloaded_decks: Optional[list[dict]] = None,
         preloaded_deck_name: Optional[str] = None,
         preloaded_progress: Optional[dict] = None,
@@ -79,9 +80,11 @@ class FlashcardStudyView(GuardedView):
         self.settings = settings
         self.logger = logger
         self.user_id = user_id
-        self.deck_id = deck_id
+        self._study_deck_id = deck_id
+        self.deck_id = deck_id if deck_id is not None else card.get("deck_id")
         self.card = card
         self.is_flipped = is_flipped
+        self.due_only = bool(due_only)
         self._decks_cache = preloaded_decks
         self._deck_name_cache = preloaded_deck_name
         self._progress_cache = preloaded_progress
@@ -92,7 +95,7 @@ class FlashcardStudyView(GuardedView):
             return False
         if interaction.user and interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                "🔒 這張單字複習卡屬於原發起人，請輸入 `!card` 開啟你自己的複習面板喔！",
+                "🔒 這張單字複習卡屬於原發起人，請輸入 `/card study` 開啟你自己的複習面板喔！",
                 ephemeral=True,
             )
             return False
@@ -373,11 +376,46 @@ class FlashcardStudyView(GuardedView):
             await interaction.followup.send("⚠️ AI 家教解說暫時無法取得，請稍後再試。", ephemeral=True)
 
     async def _advance_card(self, interaction: discord.Interaction, empty_message: str) -> None:
-        next_c = await asyncio.to_thread(flashcard_engine.get_random_card_from_deck, self.deck_id)
+        def _pick_next_sync() -> Optional[dict]:
+            cur_id = self.card.get("id") if self.card else None
+            if self.due_only:
+                cands = flashcard_engine.get_due_cards(
+                    self.user_id,
+                    deck_id=self._study_deck_id,
+                    limit=5,
+                    include_new=True,
+                )
+                for c in cands:
+                    if c.get("id") != cur_id:
+                        return c
+                return cands[0] if cands else None
+
+            due_cands = flashcard_engine.get_due_cards(
+                self.user_id,
+                deck_id=self._study_deck_id,
+                limit=5,
+                include_new=False,
+            )
+            for c in due_cands:
+                if c.get("id") != cur_id:
+                    return c
+            if due_cands:
+                return due_cands[0]
+
+            cand = flashcard_engine.get_random_card_from_deck(self._study_deck_id)
+            if cand and cur_id is not None and cand.get("id") == cur_id:
+                cand_alt = flashcard_engine.get_random_card_from_deck(self._study_deck_id)
+                if cand_alt:
+                    return cand_alt
+            return cand
+
+        next_c = await asyncio.to_thread(_pick_next_sync)
         if not next_c:
             await interaction.response.edit_message(content=empty_message, embed=None, view=None)
             return
         self.card = next_c
+        if self._study_deck_id is None and next_c.get("deck_id") is not None:
+            self.deck_id = next_c.get("deck_id")
         self.is_flipped = False
         await self._refresh_view_data()
         self.update_components()
@@ -410,14 +448,16 @@ class FlashcardStudyView(GuardedView):
         target_name = target_deck["name"] if target_deck else "新牌組"
         if ok:
             self.deck_id = target_deck_id
+            if self._study_deck_id is not None:
+                self._study_deck_id = target_deck_id
             self.card["deck_id"] = target_deck_id
             await self._refresh_view_data()
             self.update_components()
-            await interaction.response.send_message(
+            await interaction.response.edit_message(embed=self.build_embed(), view=self)
+            await interaction.followup.send(
                 f"✅ 已成功將卡片「**{str(self.card['front'])[:100]}**」移至牌組：`{target_name[:100]}`！",
                 ephemeral=True,
             )
-            await interaction.message.edit(embed=self.build_embed(), view=self)
         else:
             await interaction.response.send_message("❌ 移動失敗，請稍後再試。", ephemeral=True)
 
@@ -473,7 +513,7 @@ class ShadowingResultView(GuardedView):
             return False
         if interaction.user and interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "🔒 這是對方的跟讀評測面板，輸入 `!shadow` 即可開始你自己的日語口說練習！",
+                "🔒 這是對方的跟讀評測面板，輸入 `/card shadow` 即可開始你自己的日語口說練習！",
                 ephemeral=True,
             )
             return False
@@ -560,7 +600,7 @@ class ShadowingResultView(GuardedView):
             return
         target_jp = str(self.session_data.get("target_jp") or "").strip()
         if not target_jp:
-            await interaction.response.send_message("⚠️ 找不到要跟讀的目標句子，請重新輸入 `!shadow`。", ephemeral=True)
+            await interaction.response.send_message("⚠️ 找不到要跟讀的目標句子，請重新輸入 `/card shadow`。", ephemeral=True)
             return
         new_session = shadowing_engine.start_shadowing_session(
             interaction.channel.id,
@@ -576,3 +616,345 @@ class ShadowingResultView(GuardedView):
             embed=build_shadowing_prompt_embed(new_session, is_retry=True),
             ephemeral=True,
         )
+
+
+def build_daily_lesson_embed(
+    lesson: dict,
+    *,
+    title: str = "🌸 每日單詞／文法精選小卡",
+) -> discord.Embed:
+    """建構每日單詞／文法精選小卡 Embed。"""
+    kind = str(lesson.get("kind") or "單字").strip()
+    level = str(lesson.get("level") or "N5").strip()
+    front = str(lesson.get("front") or "").strip()
+    reading = str(lesson.get("reading") or "").strip()
+    meaning = str(lesson.get("meaning") or "").strip()
+    pattern = str(lesson.get("pattern") or "").strip()
+    example_jp = str(lesson.get("example_jp") or "").strip()
+    example_zh = str(lesson.get("example_zh") or "").strip()
+    tip = str(lesson.get("tip") or "").strip()
+
+    desc_lines = [f"**【{kind}・JLPT {level}】**", f"# {front}"]
+    if reading and reading != front:
+        desc_lines.append(f"**讀音**：【{reading}】")
+    if pattern:
+        desc_lines.append(f"**接續／詞性**：{pattern}")
+    if meaning:
+        desc_lines.append(f"**意思**：{meaning}")
+
+    color = 0xFF77A9 if kind == "單字" else 0x5865F2
+    embed = discord.Embed(
+        title=title[:256],
+        description=truncate_embed_text("\n".join(desc_lines), max_len=3800),
+        color=color,
+    )
+    if example_jp:
+        ex_val = f"> {example_jp}"
+        if example_zh:
+            ex_val += f"\n> *{example_zh}*"
+        embed.add_field(
+            name="📝 實用生活例句",
+            value=truncate_embed_text(ex_val, max_len=950),
+            inline=False,
+        )
+    if tip:
+        embed.add_field(
+            name="💡 記憶與使用小筆記",
+            value=truncate_embed_text(tip, max_len=950),
+            inline=False,
+        )
+    embed.set_footer(text="點擊「⭐ 存成我的單字卡」可立即收錄進預設收集箱（自動去重）！")
+    return embed
+
+
+def _save_lesson_to_inbox_sync(lesson: dict) -> tuple[dict, dict]:
+    inbox_name = flashcard_engine.get_default_inbox_deck_name()
+    deck = flashcard_engine.get_or_create_deck(
+        inbox_name,
+        description="平時聊天隨手記下的單字、片語與佳句收集箱",
+        created_by="System",
+    )
+    notes_parts = [f"[{lesson.get('kind', '精選')} {lesson.get('level', '')}]".strip()]
+    if lesson.get("pattern"):
+        notes_parts.append(f"接續／詞性：{lesson['pattern']}")
+    if lesson.get("tip"):
+        notes_parts.append(f"筆記：{lesson['tip']}")
+    res = flashcard_engine.add_card_if_not_exists(
+        deck_id=deck["id"],
+        front=str(lesson.get("front") or ""),
+        reading=str(lesson.get("reading") or ""),
+        back=str(lesson.get("meaning") or ""),
+        example_jp=str(lesson.get("example_jp") or ""),
+        example_zh=str(lesson.get("example_zh") or ""),
+        notes="\n".join(notes_parts),
+    )
+    return deck, res
+
+
+class DailyLessonSaveView(GuardedView):
+    """每日單詞／文法精選小卡互動視圖（一鍵存入單字卡／換一則精選）。"""
+
+    def __init__(
+        self,
+        settings: BotSettings,
+        logger: logging.Logger,
+        lesson: dict,
+        *,
+        topic_index: int = 0,
+        bot: Optional[commands.Bot] = None,
+    ):
+        super().__init__(timeout=86400)
+        self.settings = settings
+        self.logger = logger
+        self.lesson = dict(lesson)
+        self.topic_index = int(topic_index)
+        self.bot = bot
+
+    @discord.ui.button(label="⭐ 存成我的單字卡", style=discord.ButtonStyle.success, custom_id="fc_daily_save_lesson", row=0)
+    async def on_save_lesson(self, interaction: discord.Interaction, button: discord.ui.Button):
+        deck, res = await asyncio.to_thread(_save_lesson_to_inbox_sync, self.lesson)
+        card = res["card"]
+        reading_disp = f"【{card['reading']}】" if card.get("reading") else ""
+        if res["created"]:
+            await interaction.response.send_message(
+                f"⭐ 已將「**{card['front']}**{reading_disp}」收錄至 `{deck['name']}`！（卡片 ID: `#{card['id']}`）",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                f"ℹ️ `{deck['name']}` 中已經有「**{card['front']}**」這張單字卡囉！（卡片 ID: `#{card['id']}`）",
+                ephemeral=True,
+            )
+
+    @discord.ui.button(label="⏭️ 換一則精選", style=discord.ButtonStyle.secondary, custom_id="fc_daily_next_lesson", row=0)
+    async def on_next_lesson(self, interaction: discord.Interaction, button: discord.ui.Button):
+        next_lesson, next_idx = flashcard_daily.pick_daily_jp_lesson(self.topic_index)
+        self.lesson = next_lesson
+        self.topic_index = next_idx
+        await interaction.response.edit_message(
+            embed=build_daily_lesson_embed(next_lesson),
+            view=self,
+        )
+
+
+class DailyPushReviewView(GuardedView):
+    """每日 SRS 複習推播互動視圖：開始個人今日複習或領取每日單詞／文法加餐。"""
+
+    def __init__(
+        self,
+        bot: commands.Bot,
+        gemini_client: genai.Client,
+        settings: BotSettings,
+        logger: logging.Logger,
+        *,
+        topic_index: int = 0,
+    ):
+        super().__init__(timeout=86400)
+        self.bot = bot
+        self.gemini_client = gemini_client
+        self.settings = settings
+        self.logger = logger
+        self.topic_index = int(topic_index)
+
+    @discord.ui.button(label="📖 開始今日複習", style=discord.ButtonStyle.primary, custom_id="fc_daily_start_review", row=0)
+    async def on_start_review(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+
+        def _load_due_sync():
+            due_cards = flashcard_engine.get_due_cards(uid, deck_id=None, limit=1, include_new=True)
+            counts = flashcard_engine.count_due_cards(uid)
+            if not due_cards:
+                return None, counts, [], None, None
+            card = due_cards[0]
+            decks = flashcard_engine.list_decks()[:25]
+            deck = flashcard_engine.get_deck(str(card["deck_id"]), exact_only=True)
+            progress = flashcard_engine.get_card_progress(uid, card["id"])
+            return card, counts, decks, (deck["name"] if deck else "單字牌組"), progress
+
+        card, counts, decks, deck_name, progress = await asyncio.to_thread(_load_due_sync)
+        if not card:
+            await interaction.response.send_message(
+                "🌸 目前牌組裡還沒有卡片喔！你可以點擊「✨ 今日單詞／文法加餐」收錄一則新卡片，或使用 `/card add` 新增。",
+                ephemeral=True,
+            )
+            return
+
+        study_view = FlashcardStudyView(
+            bot=self.bot,
+            gemini_client=self.gemini_client,
+            settings=self.settings,
+            logger=self.logger,
+            user_id=uid,
+            deck_id=None,
+            card=card,
+            due_only=True,
+            preloaded_decks=decks,
+            preloaded_deck_name=deck_name,
+            preloaded_progress=progress,
+        )
+        summary_line = (
+            f"📚 你的個人進度：待複習 **{counts['due_review']}** 張到期卡片 ｜ 未學新卡 **{counts['new_cards']}** 張"
+        )
+        img_filename = card.get("image_filename")
+        if img_filename:
+            img_path = flashcard_engine._safe_media_path(img_filename)
+            if img_path and img_path.is_file():
+                await interaction.response.send_message(
+                    content=summary_line,
+                    embed=study_view.build_embed(),
+                    view=study_view,
+                    file=discord.File(str(img_path), filename=img_path.name),
+                    ephemeral=True,
+                )
+                return
+        await interaction.response.send_message(
+            content=summary_line,
+            embed=study_view.build_embed(),
+            view=study_view,
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="✨ 今日單詞／文法加餐", style=discord.ButtonStyle.secondary, custom_id="fc_daily_bonus_lesson", row=0)
+    async def on_bonus_lesson(self, interaction: discord.Interaction, button: discord.ui.Button):
+        lesson, next_idx = flashcard_daily.pick_daily_jp_lesson(self.topic_index)
+        self.topic_index = next_idx
+        save_view = DailyLessonSaveView(
+            settings=self.settings,
+            logger=self.logger,
+            lesson=lesson,
+            topic_index=next_idx,
+            bot=self.bot,
+        )
+        await interaction.response.send_message(
+            embed=build_daily_lesson_embed(lesson, title="✨ 今日單詞／文法加餐小卡"),
+            view=save_view,
+            ephemeral=True,
+        )
+
+
+class JpQuickSaveCardModal(discord.ui.Modal, title="⭐ 存成我的單字卡"):
+    """從日語聊天回覆預填並編輯後收錄進預設單字卡收集箱的互動表單。"""
+
+    def __init__(
+        self,
+        *,
+        front: str = "",
+        reading: str = "",
+        back: str = "",
+        example_jp: str = "",
+        example_zh: str = "",
+    ):
+        super().__init__()
+        self.front_input = discord.ui.TextInput(
+            label="日文單字／片語 (Front)",
+            default=(front or "")[:120],
+            placeholder="例如：木漏れ日",
+            required=True,
+            max_length=120,
+        )
+        self.reading_input = discord.ui.TextInput(
+            label="假名讀音 (Reading，可留空)",
+            default=(reading or "")[:120],
+            placeholder="例如：こもれび",
+            required=False,
+            max_length=120,
+        )
+        self.back_input = discord.ui.TextInput(
+            label="中文意思 (Meaning)",
+            default=(back or "")[:300],
+            placeholder="例如：穿過樹葉縫隙的陽光",
+            required=True,
+            max_length=300,
+        )
+        self.example_jp_input = discord.ui.TextInput(
+            label="日文例句 (可留空)",
+            style=discord.TextStyle.paragraph,
+            default=(example_jp or "")[:400],
+            required=False,
+            max_length=400,
+        )
+        self.example_zh_input = discord.ui.TextInput(
+            label="中文例句翻譯 (可留空)",
+            style=discord.TextStyle.paragraph,
+            default=(example_zh or "")[:400],
+            required=False,
+            max_length=400,
+        )
+        self.add_item(self.front_input)
+        self.add_item(self.reading_input)
+        self.add_item(self.back_input)
+        self.add_item(self.example_jp_input)
+        self.add_item(self.example_zh_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if await reject_if_blacklisted_interaction(interaction):
+            return
+        front_val = str(self.front_input.value or "").strip()
+        reading_val = str(self.reading_input.value or "").strip()
+        back_val = str(self.back_input.value or "").strip()
+        ex_jp_val = str(self.example_jp_input.value or "").strip()
+        ex_zh_val = str(self.example_zh_input.value or "").strip()
+        author_name = getattr(interaction.user, "display_name", "學伴")
+
+        def _save_sync():
+            inbox_name = flashcard_engine.get_default_inbox_deck_name()
+            deck = flashcard_engine.get_or_create_deck(
+                inbox_name,
+                description="平時聊天隨手記下的單字、片語與佳句收集箱",
+                created_by="System",
+            )
+            res = flashcard_engine.add_card_if_not_exists(
+                deck_id=deck["id"],
+                front=front_val,
+                reading=reading_val,
+                back=back_val,
+                example_jp=ex_jp_val,
+                example_zh=ex_zh_val,
+                notes=f"由 {author_name} 從日語對話收藏",
+            )
+            return deck, res
+
+        deck, res = await asyncio.to_thread(_save_sync)
+        card = res["card"]
+        reading_disp = f"【{card['reading']}】" if card.get("reading") else ""
+        if res["created"]:
+            await interaction.response.send_message(
+                f"⭐ 已成功收錄至 `{deck['name']}`：**{card['front']}**{reading_disp} — {card['back']}（ID: `#{card['id']}`）",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                f"ℹ️ `{deck['name']}` 已經收錄過「**{card['front']}**」囉！（ID: `#{card['id']}`）",
+                ephemeral=True,
+            )
+
+
+class JpQuickSaveCardView(GuardedView):
+    """附掛於日語學習回覆下的單字卡快捷收藏按鈕（所有非黑名單學伴皆可點擊）。"""
+
+    def __init__(self, jp_text: str = "", zh_text: str = "", *, timeout: float = 1800):
+        super().__init__(timeout=timeout)
+        self.jp_text = (jp_text or "").strip()
+        self.zh_text = (zh_text or "").strip()
+
+    @discord.ui.button(label="⭐ 存成單字卡", style=discord.ButtonStyle.secondary, custom_id="jp_quick_save_card", row=0)
+    async def on_quick_save(self, interaction: discord.Interaction, button: discord.ui.Button):
+        candidates = flashcard_daily.extract_jp_vocab_candidates(self.zh_text, self.jp_text)
+        if candidates:
+            primary = candidates[0]
+            modal = JpQuickSaveCardModal(
+                front=primary.get("front", ""),
+                reading=primary.get("reading", ""),
+                back=primary.get("back", ""),
+                example_jp=primary.get("example_jp", "") or self.jp_text,
+                example_zh=primary.get("example_zh", "") or self.zh_text,
+            )
+        else:
+            modal = JpQuickSaveCardModal(
+                front=self.jp_text[:120],
+                reading="",
+                back=self.zh_text[:300],
+                example_jp=self.jp_text[:400],
+                example_zh=self.zh_text[:400],
+            )
+        await interaction.response.send_modal(modal)

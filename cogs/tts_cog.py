@@ -528,6 +528,11 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             vc = await self._cleanup_stale_vc(ctx.guild)
             if vc:
                 if getattr(vc.channel, "id", None) != getattr(target_vc, "id", None):
+                    if self._count_non_bot_users_in_vc(ctx.guild, vc.channel) > 0:
+                        err_msg = await self._check_vc_control_permission(ctx.guild, ctx.author, vc)
+                        if err_msg:
+                            await ctx.send(self._clip_reply(err_msg))
+                            return
                     try:
                         await vc.move_to(target_vc)
                     except Exception as exc:
@@ -563,7 +568,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             ch_hint = f"目前預設監聽語音房內建文字區（`#{str(target_vc.name)[:80]}`）；在該文字區打字即可代說"
         await ctx.send(
             self._clip_reply(
-                f"🎙️ 已加入 **{str(target_vc.name)[:80]}**！\n• {ch_hint}\n• 輸入 `!voice` 可選聲線、調語速音高"
+                f"🎙️ 已加入 **{str(target_vc.name)[:80]}**！\n• {ch_hint}\n• 輸入 `/voice panel` 可選聲線、調語速音高"
             )
         )
 
@@ -584,7 +589,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                     await raw_vc.disconnect(force=True)
                 except Exception as exc:
                     self.logger.warning(f"⚠️ 清理斷線殘留語音連線失敗 (guild={ctx.guild.id}): {exc}")
-                await ctx.send("👋 已清理斷線殘留的語音連線並清空語音佇列。輸入 `!join` 可隨時再叫我進房。")
+                await ctx.send("👋 已清理斷線殘留的語音連線並清空語音佇列。輸入 `/tts join` 可隨時再叫我進房。")
                 return
 
             err_msg = await self._check_vc_control_permission(ctx.guild, ctx.author, raw_vc)
@@ -600,7 +605,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                     await raw_vc.disconnect(force=True)
                 except Exception as exc:
                     self.logger.warning(f"⚠️ 退出語音頻道失敗 (guild={ctx.guild.id}): {exc}")
-            await ctx.send("👋 已退出語音頻道，並清空語音佇列。輸入 `!join` 可隨時再叫我進房。")
+            await ctx.send("👋 已退出語音頻道，並清空語音佇列。輸入 `/tts join` 可隨時再叫我進房。")
 
     @commands.command(name="say", aliases=["說", "朗讀"])
     async def say_command(self, ctx: commands.Context, *, text: Optional[str] = None) -> None:
@@ -609,7 +614,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             await ctx.send("❌ 此指令僅限在伺服器中使用。")
             return
         if not text or not text.strip():
-            await ctx.send("💡 用法：`!say <要朗讀的文字>`")
+            await ctx.send("💡 用法：`/tts say text:<要朗讀的文字>`")
             return
 
         vc = self._get_connected_vc(ctx.guild)
@@ -619,7 +624,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                 if not vc:
                     author_ch = self._resolve_user_voice_channel(ctx.guild, ctx.author)
                     if author_ch is None:
-                        await ctx.send("❌ 目前我尚未加入語音頻道，請先進入語音頻道再使用 `!say`（或先由房內成員輸入 `!join`）。")
+                        await ctx.send("❌ 目前我尚未加入語音頻道，請先進入語音頻道再使用 `/tts say`（或先由房內成員輸入 `/tts join`）。")
                         return
                     try:
                         await author_ch.connect()
@@ -634,18 +639,11 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
         async with self._get_enqueue_lock(ctx.guild.id):
             vc = self._get_connected_vc(ctx.guild)
             if not vc:
-                await ctx.send("❌ 目前語音連線尚未就緒，請稍後再試或重新輸入 `!join`。")
+                await ctx.send("❌ 目前語音連線尚未就緒，請稍後再試或重新輸入 `/tts join`。")
                 return
-            author_ch = self._resolve_user_voice_channel(ctx.guild, ctx.author, vc_channel=vc.channel)
-            g_cfg = await asyncio.to_thread(self._get_guild_settings, ctx.guild.id)
-            if g_cfg["require_in_vc"] and (
-                author_ch is None or getattr(vc.channel, "id", None) != getattr(author_ch, "id", None)
-            ):
-                await ctx.send(
-                    self._clip_reply(
-                        f"❌ 目前已開啟同房限制，我正在 **{str(vc.channel.name)[:80]}** 服務中，請先進入同一個語音房再使用 `!say`。"
-                    )
-                )
+            err_msg = await self._check_vc_control_permission(ctx.guild, ctx.author, vc)
+            if err_msg:
+                await ctx.send(self._clip_reply(err_msg))
                 return
 
             cleaned = tts_engine.clean_text_for_tts(text, max_chars=self.settings.tts_max_chars)

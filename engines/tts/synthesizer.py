@@ -63,6 +63,7 @@ class HybridTtsSynthesizer:
             v: float("inf") for v in EDGE_PROSODY_LIMITED_VOICES
         }
         self._edge_unreliable_until: dict[str, tuple[str, float]] = {}
+        self._edge_latin_route_until: dict[str, tuple[str, float]] = {}
 
     @property
     def tts_api_url(self) -> str:
@@ -474,22 +475,32 @@ class HybridTtsSynthesizer:
 
         # Fast-path circuit breaker & Latin routing for prosody-limited Edge endpoints (e.g. zh-TW-YunJheNeural)
         now_mono = time.monotonic()
+        has_cjk = bool(re.search(r"[\u4E00-\u9FFF\u3040-\u30FF]", clean))
         cb_entry = self._edge_unreliable_until.get(short_name)
+        paired_short = ""
+        used_latin_route = False
         if cb_entry is not None:
             if now_mono < cb_entry[1]:
                 paired_short = cb_entry[0]
             else:
                 self._edge_unreliable_until.pop(short_name, None)
-                paired_short = ""
-        elif (
-            short_name in EDGE_PROSODY_LIMITED_VOICES
-            and short_name in EDGE_FALLBACK_VOICE_MAP
-            and is_latin_dominant(clean)
-        ):
-            paired_short = EDGE_FALLBACK_VOICE_MAP[short_name]
-            self._edge_unreliable_until[short_name] = (paired_short, now_mono + 600.0)
-        else:
-            paired_short = ""
+        if not paired_short:
+            if (
+                short_name in EDGE_PROSODY_LIMITED_VOICES
+                and short_name in EDGE_FALLBACK_VOICE_MAP
+                and is_latin_dominant(clean)
+            ):
+                paired_short = EDGE_FALLBACK_VOICE_MAP[short_name]
+                self._edge_latin_route_until[short_name] = (paired_short, now_mono + 20.0)
+                used_latin_route = True
+            elif not has_cjk:
+                latin_entry = self._edge_latin_route_until.get(short_name)
+                if latin_entry is not None:
+                    if now_mono < latin_entry[1]:
+                        paired_short = latin_entry[0]
+                        used_latin_route = True
+                    else:
+                        self._edge_latin_route_until.pop(short_name, None)
 
         if paired_short:
             try:
@@ -498,7 +509,10 @@ class HybridTtsSynthesizer:
                 )
                 return audio_bytes, ext, True
             except Exception:
-                self._edge_unreliable_until.pop(short_name, None)
+                if used_latin_route:
+                    self._edge_latin_route_until.pop(short_name, None)
+                else:
+                    self._edge_unreliable_until.pop(short_name, None)
 
         try:
             audio_bytes, ext, _ = await self._synthesize_edge_cached(

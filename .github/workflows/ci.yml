@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff
+      - name: Syntax check (py_compile)
+        run: |
+          python -c "import pathlib, py_compile; files = [pathlib.Path('bot.py')] + [p for d in ('core', 'cogs', 'engines', 'scripts', 'tests') for p in pathlib.Path(d).rglob('*.py')]; [py_compile.compile(str(f), doraise=True) for f in files]; print(f'Compiled {len(files)} files')"
+      - name: Ruff lint
+        run: ruff check bot.py core cogs engines scripts tests
+      - name: Unit tests (default mode)
+        run: python -m unittest discover -s tests -v
+      - name: Unit tests (standalone GAME_WIKI_DIR empty mode)
+        env:
+          GAME_WIKI_DIR: ""
+        run: python -m unittest discover -s tests -v

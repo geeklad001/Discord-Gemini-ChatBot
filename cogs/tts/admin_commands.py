@@ -196,10 +196,10 @@ class TtsAdminMixin:
             return
 
         await ctx.send(
-            "❓ 未知的 `!tts` 子指令。可用項目：\n"
-            "• 全體成員：`!tts status`、`!tts channels`、`!voice`、`!voice off/on`（`!tts mute/unmute`）、`!voiceclone`\n"
-            "• 管理員：`!tts channel add/remove/clear [#頻道]`、`!tts bind`、`!tts unbind`、`!tts ignore`、`!tts ai`、`!tts proxy`、`!tts vconly`、`!tts clear`\n"
-            "• 擁有者：`!tts preload`、`!tts keepalive [on|off|秒]`、`!tts unload`、`!tts reloadvoices`"
+            "❓ 未知的 `/tts` 子指令。可用項目：\n"
+            "• 全體成員：`/tts status`、`/tts channels`、`/voice panel`、`/voice mute`（`off`/`on`）、`/voice clone_guide`\n"
+            "• 管理員：`/tts channel`（`add`/`remove`/`clear`）、`/tts bind`、`/tts unbind`、`/tts ignore`、`/tts toggle`（`ai`/`proxy`/`vconly`）、`/tts clear`\n"
+            "• 擁有者：`/tts owner`（`preload`/`keepalive`/`unload`/`reloadvoices`）"
         )
 
     async def _handle_tts_bind(self, ctx: commands.Context, arg: Optional[str]) -> None:
@@ -325,7 +325,7 @@ class TtsAdminMixin:
             if not health:
                 await ctx.send(
                     "⚠️ 語音服務目前暫時無法回應，請稍後再試。\n"
-                    "💡 用法：`!tts keepalive [on|off|<秒數>]`"
+                    "💡 用法：`/tts owner action:keepalive keepalive_value:[on|off|<秒數>]`"
                 )
                 return
             idle_sec = health.get("idle_unload_seconds")
@@ -341,7 +341,7 @@ class TtsAdminMixin:
                 description=(
                     f"• **駐留模式**：{residency}\n"
                     f"• **啟動自動預載**：`{preload_txt}` | **離線快取直讀**：`{offline_txt}`\n"
-                    "• **用法**：`!tts keepalive [on|off|<秒數>]`"
+                    "• **用法**：`/tts owner action:keepalive keepalive_value:[on|off|<秒數>]`"
                 ),
                 color=0x10B981,
             )
@@ -429,7 +429,7 @@ class TtsAdminMixin:
             return
 
         await ctx.send(
-            "💡 用法：`!tts keepalive [on|off|<秒數>]`\n"
+            "💡 用法：`/tts owner action:keepalive keepalive_value:[on|off|<秒數>]`\n"
             "• `on`：常駐模式 ＋ 啟動時自動預載\n"
             "• `off`：按需載入（閒置 1800 秒自動釋放）\n"
             "• `<秒數>`：`0`～`86400` 自訂閒置釋放秒數"
@@ -514,7 +514,7 @@ class TtsAdminMixin:
                 f"• 偵測在線人數：{non_bot_count} 人 | 你的狀態：{caller_state}"
             )
         else:
-            vc_str = "⏸️ 未加入語音頻道（輸入 `!join` 加入）"
+            vc_str = "⏸️ 未加入語音頻道（輸入 `/tts join` 加入）"
 
         embed = discord.Embed(title="🔊 語音朗讀系統狀態", color=0x10B981)
         embed.add_field(name="語音連線", value=vc_str[:1024], inline=False)
@@ -658,7 +658,7 @@ class TtsAdminMixin:
                 f"📋 **目前伺服器 TTS 對象頻道設定**\n"
                 f"• **對象頻道**：{target_str}\n"
                 f"• **忽略頻道**：{ignore_str}\n"
-                "💡 管理員可用 `!tts channel add/remove/clear [#頻道]` 或 `!tts bind` / `!tts unbind` 調整。"
+                "💡 管理員可用 `/tts channel`（`add`/`remove`/`clear`）或 `/tts bind` / `/tts unbind` 調整。"
             )
         )
 
@@ -710,7 +710,7 @@ class TtsAdminMixin:
             return
 
         await ctx.send(
-            "💡 用法：`!tts channel list`、`!tts channel add [#頻道]`、`!tts channel remove [#頻道]`、`!tts channel clear`"
+            "💡 用法：`/tts channel action:list`、`/tts channel action:add [target:#頻道]`、`/tts channel action:remove [target:#頻道]`、`/tts channel action:clear`"
         )
 
     async def _handle_tts_ai_toggle(self, ctx: commands.Context, arg: Optional[str]) -> None:
@@ -735,7 +735,7 @@ class TtsAdminMixin:
         if first in ("jp", "日語", "日文"):
             val = self._parse_bool_toggle_arg(second, g_cfg["ai_read_jp"])
             if val is None:
-                await ctx.send("💡 用法：`!tts ai [on|off|jp [on|off]|general [on|off]]`")
+                await ctx.send("💡 用法：`/tts toggle target:ai state:[on|off] ai_scope:[all|jp|general]`")
                 return
             await self._update_guild_settings(ctx.guild.id, ai_read_jp=val)
             await ctx.send(f"🌸 AI 日語共學朗讀已設為：**{'開啟' if val else '關閉'}**。")
@@ -744,13 +744,13 @@ class TtsAdminMixin:
         if first in ("general", "chat", "一般"):
             val = self._parse_bool_toggle_arg(second, g_cfg["ai_read_general"])
             if val is None:
-                await ctx.send("💡 用法：`!tts ai [on|off|jp [on|off]|general [on|off]]`")
+                await ctx.send("💡 用法：`/tts toggle target:ai state:[on|off] ai_scope:[all|jp|general]`")
                 return
             await self._update_guild_settings(ctx.guild.id, ai_read_general=val)
             await ctx.send(f"💬 AI 一般群聊朗讀已設為：**{'開啟' if val else '關閉'}**。")
             return
 
-        await ctx.send("💡 用法：`!tts ai [on|off|jp [on|off]|general [on|off]]`")
+        await ctx.send("💡 用法：`/tts toggle target:ai state:[on|off] ai_scope:[all|jp|general]`")
 
     async def _handle_tts_bool_toggle(
         self,
@@ -775,7 +775,7 @@ class TtsAdminMixin:
             ctx,
             arg,
             field="proxy_enabled",
-            usage="💡 用法：`!tts proxy [on|off]`",
+            usage="💡 用法：`/tts toggle target:proxy state:[on|off]`",
             on_msg="🗣️ 真人打字代說朗讀已設為：**開啟**。",
             off_msg="🗣️ 真人打字代說朗讀已設為：**關閉**。",
         )
@@ -785,7 +785,7 @@ class TtsAdminMixin:
             ctx,
             arg,
             field="require_in_vc",
-            usage="💡 用法：`!tts vconly [on|off]`",
+            usage="💡 用法：`/tts toggle target:vconly state:[on|off]`",
             on_msg="🔒 已開啟「同語音房限制」：僅會朗讀與機器人在同一語音房內成員的訊息。",
             off_msg="🔓 已關閉「同語音房限制」：未進入語音頻道的成員在 TTS 對象頻道打字也能被朗讀！",
         )

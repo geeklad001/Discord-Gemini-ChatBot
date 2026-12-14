@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from core.config import _parse_bool
+from core.config import get_effective_bool_setting
 from engines.assistant_db import IMPORTS_DIR, MEDIA_DIR, TZ_TAIPEI, get_conn, get_db_path
 
 _initialized_dbs: set[str] = set()
@@ -21,7 +21,7 @@ _init_lock = threading.Lock()
 
 def get_default_inbox_deck_name() -> str:
     """依啟用模式回傳預設單字收集箱名稱。"""
-    is_jp_mode = _parse_bool(os.getenv("ENABLE_JAPANESE_MODE"), default=True)
+    is_jp_mode = get_effective_bool_setting("enable_japanese_mode", "ENABLE_JAPANESE_MODE", default=True)
     return "⭐ 兩人的日常收藏" if is_jp_mode else "📚 預設單字收集箱"
 
 
@@ -105,6 +105,18 @@ def init_flashcard_tables():
                 CREATE TABLE IF NOT EXISTS flashcard_user_settings (
                     user_id INTEGER PRIMARY KEY,
                     active_deck_id INTEGER,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            # 5. 每日單字卡推播排程設定
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS flashcard_daily_push_config (
+                    channel_id INTEGER PRIMARY KEY,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    push_hour INTEGER NOT NULL DEFAULT 9,
+                    push_minute INTEGER NOT NULL DEFAULT 0,
+                    last_pushed_date TEXT DEFAULT '',
+                    last_topic_index INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 )
             """)
@@ -577,6 +589,248 @@ def get_card_progress(user_id: int, card_id: int) -> dict:
     }
 
 
+def add_card_if_not_exists(
+    deck_id: int,
+    front: str,
+    reading: str = "",
+    back: str = "",
+    example_jp: str = "",
+    example_zh: str = "",
+    notes: str = "",
+) -> dict:
+    """若牌組內尚無相同正面字詞（忽略大小寫與前後空白），則新增卡片；否則回傳既有卡片。"""
+    init_flashcard_tables()
+    front_clean, reading_clean = _normalize_card_front_and_reading(front, reading)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM flashcard_cards WHERE deck_id = ? AND LOWER(TRIM(front)) = LOWER(?) LIMIT 1",
+            (deck_id, front_clean),
+        ).fetchone()
+        if row:
+            return {"card": dict(row), "created": False}
+
+    created_card = add_card(
+        deck_id=deck_id,
+        front=front_clean,
+        reading=reading_clean,
+        back=back,
+        example_jp=example_jp,
+        example_zh=example_zh,
+        notes=notes,
+    )
+    return {"card": created_card, "created": True}
+
+
+def get_due_cards(
+    user_id: int,
+    deck_id: Optional[int] = None,
+    limit: int = 20,
+    include_new: bool = True,
+) -> list[dict]:
+    """取得使用者目前到期應複習的卡片（依箱子由低到高、到期時間由早到晚），不足時可補入未學新卡。"""
+    init_flashcard_tables()
+    limit_n = int(limit)
+    if limit_n <= 0:
+        return []
+    now_str = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
+    results: list[dict] = []
+
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        due_sql = """
+            SELECT c.*, d.name AS deck_name, p.box AS box, p.next_review_at AS next_review_at
+            FROM flashcard_cards c
+            LEFT JOIN flashcard_decks d ON c.deck_id = d.id
+            JOIN flashcard_progress p ON p.card_id = c.id AND p.user_id = ?
+            WHERE p.next_review_at IS NOT NULL AND p.next_review_at <= ?
+        """
+        due_params: list = [user_id, now_str]
+        if deck_id is not None:
+            due_sql += " AND c.deck_id = ?"
+            due_params.append(deck_id)
+        due_sql += " ORDER BY p.box ASC, p.next_review_at ASC, c.id ASC LIMIT ?"
+        due_params.append(limit_n)
+
+        cursor.execute(due_sql, tuple(due_params))
+        results.extend(dict(r) for r in cursor.fetchall())
+
+        if include_new and len(results) < limit_n:
+            remaining = limit_n - len(results)
+            new_sql = """
+                SELECT c.*, d.name AS deck_name, 1 AS box, NULL AS next_review_at
+                FROM flashcard_cards c
+                LEFT JOIN flashcard_decks d ON c.deck_id = d.id
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM flashcard_progress p
+                    WHERE p.card_id = c.id AND p.user_id = ?
+                )
+            """
+            new_params: list = [user_id]
+            if deck_id is not None:
+                new_sql += " AND c.deck_id = ?"
+                new_params.append(deck_id)
+            new_sql += " ORDER BY c.id ASC LIMIT ?"
+            new_params.append(remaining)
+
+            cursor.execute(new_sql, tuple(new_params))
+            results.extend(dict(r) for r in cursor.fetchall())
+
+    return results
+
+
+def count_due_cards(user_id: Optional[int] = None, deck_id: Optional[int] = None) -> dict:
+    """統計到期複習卡片與未學新卡數量（user_id=None 時統計全頻道學習者之到期不重複卡片數）。"""
+    init_flashcard_tables()
+    now_str = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
+    with get_conn() as conn:
+        cursor = conn.cursor()
+        if user_id is not None:
+            due_sql = """
+                SELECT COUNT(*)
+                FROM flashcard_cards c
+                JOIN flashcard_progress p ON p.card_id = c.id AND p.user_id = ?
+                WHERE p.next_review_at IS NOT NULL AND p.next_review_at <= ?
+            """
+            due_params: list = [user_id, now_str]
+            new_sql = """
+                SELECT COUNT(*)
+                FROM flashcard_cards c
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM flashcard_progress p
+                    WHERE p.card_id = c.id AND p.user_id = ?
+                )
+            """
+            new_params: list = [user_id]
+            if deck_id is not None:
+                due_sql += " AND c.deck_id = ?"
+                due_params.append(deck_id)
+                new_sql += " AND c.deck_id = ?"
+                new_params.append(deck_id)
+
+            due_review = int(cursor.execute(due_sql, tuple(due_params)).fetchone()[0])
+            new_cards = int(cursor.execute(new_sql, tuple(new_params)).fetchone()[0])
+            return {
+                "due_review": due_review,
+                "new_cards": new_cards,
+                "total_due": due_review + new_cards,
+            }
+
+        due_sql = """
+            SELECT COUNT(DISTINCT p.card_id)
+            FROM flashcard_progress p
+            JOIN flashcard_cards c ON c.id = p.card_id
+            WHERE p.next_review_at IS NOT NULL AND p.next_review_at <= ?
+        """
+        due_params = [now_str]
+        total_sql = "SELECT COUNT(*) FROM flashcard_cards"
+        total_params: list = []
+        if deck_id is not None:
+            due_sql += " AND c.deck_id = ?"
+            due_params.append(deck_id)
+            total_sql += " WHERE deck_id = ?"
+            total_params.append(deck_id)
+
+        due_review = int(cursor.execute(due_sql, tuple(due_params)).fetchone()[0])
+        total_cards = int(cursor.execute(total_sql, tuple(total_params)).fetchone()[0])
+        return {
+            "due_review": due_review,
+            "new_cards": 0,
+            "total_due": due_review,
+            "total_cards": total_cards,
+        }
+
+
+def get_daily_push_config(channel_id: int) -> Optional[dict]:
+    """取得指定頻道的每日單字卡推播設定。"""
+    init_flashcard_tables()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM flashcard_daily_push_config WHERE channel_id = ?",
+            (int(channel_id),),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def upsert_daily_push_config(
+    channel_id: int,
+    *,
+    enabled: Optional[bool] = None,
+    push_hour: Optional[int] = None,
+    push_minute: Optional[int] = None,
+    last_pushed_date: Optional[str] = None,
+    last_topic_index: Optional[int] = None,
+) -> dict:
+    """建立或更新指定頻道的每日單字卡推播設定。"""
+    init_flashcard_tables()
+    cid = int(channel_id)
+    now_str = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
+    existing = get_daily_push_config(cid)
+
+    enabled_val = (1 if enabled else 0) if enabled is not None else (int(existing["enabled"]) if existing else 0)
+    hour_val = (
+        max(0, min(23, int(push_hour)))
+        if push_hour is not None
+        else (int(existing["push_hour"]) if existing else 9)
+    )
+    minute_val = (
+        max(0, min(59, int(push_minute)))
+        if push_minute is not None
+        else (int(existing["push_minute"]) if existing else 0)
+    )
+    date_val = str(last_pushed_date) if last_pushed_date is not None else (str(existing["last_pushed_date"]) if existing else "")
+    topic_val = (
+        max(0, int(last_topic_index))
+        if last_topic_index is not None
+        else (int(existing["last_topic_index"]) if existing else 0)
+    )
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO flashcard_daily_push_config
+                (channel_id, enabled, push_hour, push_minute, last_pushed_date, last_topic_index, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(channel_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                push_hour = excluded.push_hour,
+                push_minute = excluded.push_minute,
+                last_pushed_date = excluded.last_pushed_date,
+                last_topic_index = excluded.last_topic_index,
+                updated_at = excluded.updated_at
+            """,
+            (cid, enabled_val, hour_val, minute_val, date_val, topic_val, now_str),
+        )
+        conn.commit()
+    return {
+        "channel_id": cid,
+        "enabled": enabled_val,
+        "push_hour": hour_val,
+        "push_minute": minute_val,
+        "last_pushed_date": date_val,
+        "last_topic_index": topic_val,
+        "updated_at": now_str,
+    }
+
+
+def list_enabled_daily_push_configs() -> list[dict]:
+    """列出所有已開啟每日單字卡推播的頻道設定。"""
+    init_flashcard_tables()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM flashcard_daily_push_config WHERE enabled = 1 ORDER BY channel_id ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def mark_daily_push_sent(channel_id: int, date_str: str, next_topic_index: int) -> None:
+    """紀錄該頻道今日已完成推播並推進精選主題索引。"""
+    upsert_daily_push_config(
+        channel_id,
+        last_pushed_date=str(date_str),
+        last_topic_index=max(0, int(next_topic_index)),
+    )
+
+
 # -------------------------------------------------------------
 # 3. Anki (.apkg) 與純文字批次匯入引擎 (Import Engine)
 # -------------------------------------------------------------
@@ -1037,9 +1291,10 @@ def import_anki_apkg(
                             "SELECT front FROM flashcard_cards WHERE deck_id = ?", (deck_id,)
                         ).fetchall()}
 
-                    imported_cards = []
+                    cards_batch = []
                     media_count = 0
                     remaining_media_budget = MAX_TOTAL_MEDIA_BYTES
+                    now_str = datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
 
                     # 分批讀取 notes，避免 SQLite 參數上限
                     all_notes = []
@@ -1060,10 +1315,12 @@ def import_anki_apkg(
                         if not front or not (back or reading):
                             continue
                         clean_front = re.sub(r"\[[^\]]+\]|\([^)]+\)", "", front).strip() or front
-                        if clean_front in existing_fronts or front in existing_fronts:
+                        norm_front, norm_reading = _normalize_card_front_and_reading(front, reading)
+                        if clean_front in existing_fronts or front in existing_fronts or norm_front in existing_fronts:
                             continue
                         existing_fronts.add(clean_front)
                         existing_fronts.add(front)
+                        existing_fronts.add(norm_front)
 
                         audio_filename = ""
                         image_filename = ""
@@ -1081,20 +1338,31 @@ def import_anki_apkg(
                             media_count += extracted
                             remaining_media_budget = max(0, remaining_media_budget - written)
 
-                        card = add_card(
+                        cards_batch.append((
                             deck_id,
-                            front=front,
-                            reading=reading,
-                            back=back,
-                            example_jp=parsed["ex_jp"],
-                            example_zh=parsed["ex_zh"],
-                            notes=parsed["notes"],
-                            image_filename=image_filename,
-                            audio_filename=audio_filename,
-                            pos=parsed["pos"],
-                            pitch=parsed["pitch"]
-                        )
-                        imported_cards.append(card)
+                            norm_front,
+                            norm_reading,
+                            back.strip(),
+                            parsed["ex_jp"].strip(),
+                            parsed["ex_zh"].strip(),
+                            parsed["notes"].strip(),
+                            image_filename.strip(),
+                            "both",
+                            audio_filename.strip(),
+                            parsed["pos"].strip(),
+                            parsed["pitch"].strip(),
+                            now_str,
+                        ))
+
+                    if cards_batch:
+                        with get_conn() as local_conn:
+                            local_conn.executemany(
+                                """INSERT INTO flashcard_cards
+                                   (deck_id, front, reading, back, example_jp, example_zh, notes, image_filename, image_side, audio_filename, pos, pitch, created_at)
+                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                cards_batch,
+                            )
+                    imported_count = len(cards_batch)
             finally:
                 cur.close()
                 conn.close()
@@ -1107,7 +1375,7 @@ def import_anki_apkg(
             extract_media=False if file_path else extract_media,
         )
 
-    count = len(imported_cards)
+    count = imported_count
     return {
         "success": True,
         "deck_name": resolved_deck_name,
@@ -1156,14 +1424,16 @@ def get_card_audio_path(card: dict) -> Optional[Path]:
                     _extract_zip_member_limited(zf, db_name, Path(db_path), MAX_LOCAL_UNCOMPRESSED_DB_BYTES)
                     conn = sqlite3.connect(db_path)
                     cur = conn.cursor()
-                    if target_nid is not None:
-                        cur.execute("SELECT flds FROM notes WHERE id = ?", (target_nid,))
-                    else:
-                        escaped_front = _escape_like(str(card.get("front") or ""))
-                        cur.execute("SELECT flds FROM notes WHERE flds LIKE ? ESCAPE '\\'", (f"%{escaped_front}%",))
-                    row = cur.fetchone()
-                    cur.close()
-                    conn.close()
+                    try:
+                        if target_nid is not None:
+                            cur.execute("SELECT flds FROM notes WHERE id = ?", (target_nid,))
+                        else:
+                            escaped_front = _escape_like(str(card.get("front") or ""))
+                            cur.execute("SELECT flds FROM notes WHERE flds LIKE ? ESCAPE '\\'", (f"%{escaped_front}%",))
+                        row = cur.fetchone()
+                    finally:
+                        cur.close()
+                        conn.close()
 
                     if row:
                         m_sound = re.search(r"\[sound:([^\]]+)\]", row[0])

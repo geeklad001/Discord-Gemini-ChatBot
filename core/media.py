@@ -280,9 +280,32 @@ async def _safe_stream_get(
     return None
 
 
+_URL_TOKEN_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+_TRAILING_URL_PUNCT = ".,;:!?'\"`~"
+_BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def _extract_clean_urls(text: str) -> list[str]:
+    """Extract http/https URLs while stripping trailing punctuation and unmatched closing brackets."""
+    cleaned: list[str] = []
+    for raw in _URL_TOKEN_RE.findall(text or ""):
+        url = raw
+        while url:
+            ch = url[-1]
+            if ch in _TRAILING_URL_PUNCT:
+                url = url[:-1]
+            elif ch in _BRACKET_PAIRS and url.count(ch) > url.count(_BRACKET_PAIRS[ch]):
+                url = url[:-1]
+            else:
+                break
+        if url and url not in cleaned:
+            cleaned.append(url)
+    return cleaned
+
+
 async def fetch_url_preview(text: str, logger: Optional[logging.Logger] = None) -> str:
     """自動偵測訊息中的網址，在通過 SSRF 檢查後非同步抓取網頁文字摘要（限制大小與類型，並加上防提示詞注入標籤）。"""
-    urls = re.findall(r'https?://[^\s<>"]+', text)
+    urls = _extract_clean_urls(text)
     if not urls:
         return ""
 
@@ -351,7 +374,7 @@ async def fetch_custom_emojis_stickers_and_gifs(
         elif emb.url and is_gif_or_media_share_url(emb.url):
             candidate_gif_urls.append(emb.url)
 
-    for u in re.findall(r'https?://[^\s<>"]+', message.content or ""):
+    for u in _extract_clean_urls(message.content or ""):
         if is_gif_or_media_share_url(u) and u not in candidate_gif_urls:
             candidate_gif_urls.append(u)
 
@@ -482,8 +505,8 @@ async def fetch_custom_emojis_stickers_and_gifs(
     return visual_items, text_notes
 
 
-def is_audio_attachment(att) -> bool:
-    """判斷 Discord 訊息附件是否為支援的語音或音訊檔案（排除 video/* 與 image/* 以免與 .webm 衝突）。"""
+def is_audio_attachment(att, *, is_voice_message: bool = False) -> bool:
+    """判斷 Discord 訊息附件是否為支援的語音或音訊檔案（排除 video/* 與 image/*，並支援原生語音訊息標記）。"""
     if att is None:
         return False
     ctype_l = (getattr(att, "content_type", "") or "").lower().strip()
@@ -493,6 +516,8 @@ def is_audio_attachment(att) -> bool:
     if ctype_l.startswith("audio/"):
         return True
     if fname_l == "voice-message.ogg" or fname_l.endswith(SUPPORTED_AUDIO_EXTENSIONS):
+        return True
+    if is_voice_message and (not ctype_l or ctype_l == "application/octet-stream"):
         return True
     return False
 
@@ -569,6 +594,7 @@ async def build_current_message_media_parts(
     logger: Optional[logging.Logger] = None,
     *,
     enable_audio: bool = False,
+    is_japanese_mode: Optional[bool] = None,
 ) -> list[types.Part]:
     """為當前觸發的 Discord 訊息建立多模態 Parts（YouTube、短影片、圖片/GIF、語音、表情符號與貼圖）。"""
     media_parts: list[types.Part] = []
@@ -622,6 +648,8 @@ async def build_current_message_media_parts(
     if msg.attachments:
         video_loaded = False
         audio_loaded = False
+        is_voice_flag = bool(getattr(getattr(msg, "flags", None), "voice", False))
+        jp_audio_feedback = True if is_japanese_mode is None else bool(is_japanese_mode)
         for att in msg.attachments:
             fname_l = (att.filename or "").lower()
             ctype_l = (att.content_type or "").lower()
@@ -702,7 +730,7 @@ async def build_current_message_media_parts(
                     if logger:
                         logger.error(f"❌ 加載影片附件失敗: {vid_err}")
 
-            elif enable_audio and is_audio_attachment(att):
+            elif enable_audio and is_audio_attachment(att, is_voice_message=is_voice_flag):
                 if audio_loaded:
                     if logger:
                         logger.debug(f"⚠️ ({context_label}) 單則訊息最多載入 1 個語音/音檔附件，已略過額外音檔: {att.filename}")
@@ -714,14 +742,19 @@ async def build_current_message_media_parts(
                     ))
                     continue
                 media_parts.append(types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime))
-                media_parts.append(types.Part.from_text(
-                    text=(
+                if jp_audio_feedback:
+                    audio_prompt_text = (
                         f"\n(系統提示：使用者傳送了語音/音檔 {safe_fname_tag}。請直接仔細聆聽對方說的日文或雙語內容：\n"
                         f"1. 在 `[JP]` 區段先以自然日語直接接話回應對方說的內容。\n"
                         f"2. 在 `[ZH]` 區段除了翻譯回覆外，請附上一小段精簡實用的 `🎙️ 口說回饋`："
                         f"先轉寫你聽到的那句日文，再針對發音清晰度、高低音調、長短音/促音或語速自然度給予溫柔具體的鼓勵與建議。)"
                     )
-                ))
+                else:
+                    audio_prompt_text = (
+                        f"\n(系統提示：使用者傳送了一段語音訊息／音訊附件 {safe_fname_tag}。"
+                        f"請直接聆聽裡面的說話內容、語氣與問題，以自然口吻直接回應，無須強制進行外語發音評分。)"
+                    )
+                media_parts.append(types.Part.from_text(text=audio_prompt_text))
                 audio_loaded = True
                 if logger:
                     logger.info(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from google.genai import types
@@ -24,6 +25,7 @@ from engines.game_wiki.pack import (
     resolve_wiki_paths,
 )
 from engines.game_wiki.search import (
+    _record_wiki_miss_safe,
     extract_focused_entry_body,
     search_wiki_entries,
     suggest_wiki_entries,
@@ -52,7 +54,88 @@ def is_game_or_korean_context(text: str) -> bool:
     return any(str(trig).lower() in t_lower for trig in triggers if str(trig).strip())
 
 
-def _format_entry_for_rag(e: dict, query_text: str = "", max_links: int = 12) -> str:
+_LINK_HARD_Q_RE = re.compile(
+    r"(?<![a-z0-9])(?:ep[1-3]|h[1-4]|d[1-3]|apo)h(?![a-z0-9])|困難|하드|핟|41\.[89]|42\.0|42[萬万만]|418140|2하드",
+    re.IGNORECASE,
+)
+_LINK_NORMAL_Q_RE = re.compile(
+    r"(?<![a-z0-9])(?:ep[1-3]|h[1-4]|d[1-3]|apo)n(?![a-z0-9])|普通|普難|노말|2노말|21\.3|21[萬万만]|213520|椅先|체선",
+    re.IGNORECASE,
+)
+_LINK_HARD_MARKERS = (
+    "困", "하드", "ep1h", "ep2h", "ep3h", "h1h", "h2h", "h3h", "h4h", "apoh", "41.8", "41.9", "42.0", "418140",
+)
+_LINK_NORMAL_MARKERS = (
+    "普", "노말", "ep1n", "ep2n", "ep3n", "h1n", "h2n", "h3n", "h4n", "apon", "21.3", "213520", "212880", "212830", "椅先", "체선",
+)
+_LINK_SCORE_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+_LINK_HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+_LINK_ROLE_CUES = (
+    "시남이", "주유천하", "올치어", "可樂", "槌", "椅", "醫", "紅弓", "綠弓", "球棒", "滅火器", "봄버", "백어", "체어", "메딕",
+)
+
+
+def _prioritize_resource_links(
+    parsed_links: list[tuple[str, str]],
+    query_text: str = "",
+) -> list[tuple[str, str]]:
+    """依提問難度（EP2H 困難 vs EP2N 普通）、韓服偏好、影片與分數字元重排導覽連結，避免截斷誤傷核心攻略。"""
+    if not query_text or len(parsed_links) <= 1:
+        return parsed_links
+
+    q_lower = query_text.lower()
+    has_hard = bool(_LINK_HARD_Q_RE.search(q_lower))
+    has_normal = bool(_LINK_NORMAL_Q_RE.search(q_lower))
+    wants_hard = has_hard and not has_normal
+    wants_normal = has_normal and not has_hard
+    wants_korean = any(k in q_lower for k in ("韓國", "韓服", "한국"))
+    wants_video = any(k in q_lower for k in ("影片", "教學", "實戰", "參考", "youtube", "yt"))
+
+    cue_tokens = set(_LINK_SCORE_NUM_RE.findall(q_lower))
+    for rc in _LINK_ROLE_CUES:
+        if rc in q_lower:
+            cue_tokens.add(rc)
+
+    def _score_link(item: tuple[int, tuple[str, str]]) -> tuple[float, int]:
+        idx, (lbl, url) = item
+        lbl_l = lbl.lower()
+        url_l = url.lower()
+        combined = f"{lbl_l} {url_l}"
+        score = 0.0
+
+        is_hard_link = any(m in combined for m in _LINK_HARD_MARKERS)
+        is_normal_link = any(m in combined for m in _LINK_NORMAL_MARKERS)
+
+        if wants_hard:
+            if is_hard_link:
+                score += 6.0
+            elif is_normal_link:
+                score -= 5.0
+        elif wants_normal:
+            if is_normal_link:
+                score += 6.0
+            elif is_hard_link:
+                score -= 5.0
+
+        if wants_korean:
+            if "韓服" in lbl or "韓國" in lbl or _LINK_HANGUL_RE.search(lbl) or "cafe.naver.com" in url_l:
+                score += 3.0
+            if "tiaoma" in lbl_l or "台灣中文" in lbl:
+                score -= 3.0
+
+        if wants_video and ("youtube.com/watch" in url_l or "youtu.be" in url_l):
+            score += 2.0
+
+        for tok in cue_tokens:
+            if tok in lbl_l:
+                score += 2.0
+
+        return (-score, idx)
+
+    return [pair for _, pair in sorted(enumerate(parsed_links), key=_score_link)]
+
+
+def _format_entry_for_rag(e: dict, query_text: str = "", max_links: int = 16) -> str:
     """為隨改版變動 (volatile) 的條目補上時效基準提醒，並於含有站內導覽連結時附上真實連結；長篇總表自動摘錄重點。"""
     body = e["body"]
     if query_text and len(body) > 1100:
@@ -88,7 +171,8 @@ def _format_entry_for_rag(e: dict, query_text: str = "", max_links: int = 12) ->
         seen_urls.add(u)
         parsed_links.append((lbl, u))
     if parsed_links and max_links > 0:
-        links_block = "\n".join(f"  * {lbl}：{u}" for lbl, u in parsed_links[:max_links])
+        ordered_links = _prioritize_resource_links(parsed_links, query_text)
+        links_block = "\n".join(f"  * {lbl}：{u}" for lbl, u in ordered_links[:max_links])
         body += (
             f"\n- 🔗 **攻略影片與文章導覽**：\n{links_block}"
             "\n  （1對1對應標題與網址，勿合併或改寫）"
@@ -96,7 +180,7 @@ def _format_entry_for_rag(e: dict, query_text: str = "", max_links: int = 12) ->
     return body
 
 
-def _format_entry_for_lookup(e: dict) -> str:
+def _format_entry_for_lookup(e: dict, query_text: str = "", max_links: int = 10) -> str:
     """為 `!wiki` 指令與工具查詢結果附加精簡的條目 ID、來源與整理基準日註記。"""
     src = e.get("source") or e.get("source_file") or "本地知識庫"
     upd = e.get("updated_at") or "基礎庫"
@@ -113,9 +197,10 @@ def _format_entry_for_lookup(e: dict) -> str:
             continue
         seen_urls.add(u)
         extra_links.append((lbl, u))
+    ordered_links = _prioritize_resource_links(extra_links, query_text) if extra_links else []
     res_note = (
-        " ｜ 🔗 導覽：" + " ; ".join(f"{lbl}: {u}" for lbl, u in extra_links[:4])
-        if extra_links
+        " ｜ 🔗 導覽：" + " ; ".join(f"{lbl}: {u}" for lbl, u in ordered_links[:max_links])
+        if ordered_links and max_links > 0
         else ""
     )
     footer = f"\n└ `ID: {e['id']}` ｜ 📂 來源：{src} ｜ 📅 基準：{upd}{fresh_note}{sup_note}{guide_note}{res_note}"
@@ -293,6 +378,7 @@ def build_auto_rag_context(
 
     # 🛑 情況 A：屬於知識庫領域提問，但本地知識庫【完全沒有】對應專有條目！
     if not has_hits and in_domain:
+        _record_wiki_miss_safe(primary_query or query_text, source="auto_rag")
         return _build_no_hit_rag_context(
             primary_query,
             ocr_extracted_text,
@@ -436,6 +522,7 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
     dynamic_notes = result.get("dynamic_notes", [])
 
     if not ranked_hits and not dynamic_notes:
+        _record_wiki_miss_safe(q, source="tool_lookup")
         suggestions = suggest_wiki_entries(q, max_suggestions=4)
         if suggestions:
             sug_lines = "\n".join(
@@ -453,7 +540,7 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
         out.append(note)
     for e in ranked_hits:
         focused_body, _ = extract_focused_entry_body(e, q, max_chars=1200)
-        out.append(_format_entry_for_lookup({**e, "body": focused_body}))
+        out.append(_format_entry_for_lookup({**e, "body": focused_body}, query_text=q, max_links=10))
 
     seen_ids = {e["id"] for e in ranked_hits}
     filtered_related = [
@@ -464,7 +551,7 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
         out.append("\n**【延伸關聯條目】**：")
         for r in filtered_related:
             rel_body, _ = extract_focused_entry_body(r, q, max_chars=400)
-            out.append(_format_entry_for_lookup({**r, "body": rel_body}))
+            out.append(_format_entry_for_lookup({**r, "body": rel_body}, query_text=q, max_links=4))
     return "\n\n".join(out)
 
 

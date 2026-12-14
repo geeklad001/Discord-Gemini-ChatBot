@@ -5,20 +5,24 @@ import json
 import logging
 import random
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from google import genai
 from google.genai import types
 
 from cogs.flashcard_views import (
+    DailyLessonSaveView,
+    DailyPushReviewView,
     FlashcardStudyView,
     ShadowingResultView,
+    build_daily_lesson_embed,
     build_shadowing_prompt_embed,
 )
-from engines import flashcard_engine, safety_guardrail, shadowing_engine
+from engines import flashcard_daily, flashcard_engine, safety_guardrail, shadowing_engine
 from core import media
 from core.chat_pipeline import is_target_channel
 from core.config import (
@@ -83,6 +87,132 @@ class FlashcardCog(commands.Cog):
         self.logger = logger
         self.active_quiz_channels: set[int] = set()
 
+    async def cog_load(self) -> None:
+        if not self.daily_push_loop.is_running():
+            self.daily_push_loop.start()
+
+    async def cog_unload(self) -> None:
+        if self.daily_push_loop.is_running():
+            self.daily_push_loop.cancel()
+
+    @tasks.loop(minutes=1)
+    async def daily_push_loop(self):
+        """背景排程：每分鐘檢查是否到達各頻道設定的每日單字卡／精選推播時間。"""
+        if not self.settings.enable_flashcard_mode:
+            return
+        try:
+            configs = await asyncio.to_thread(flashcard_engine.list_enabled_daily_push_configs)
+        except Exception as exc:
+            self.logger.warning(f"讀取每日單字卡推播設定失敗: {exc}")
+            return
+        if not configs:
+            return
+
+        now = datetime.now(flashcard_engine.TZ_TAIPEI)
+        today_str = now.strftime("%Y-%m-%d")
+        now_hm = (now.hour, now.minute)
+
+        for cfg in configs:
+            if str(cfg.get("last_pushed_date") or "") == today_str:
+                continue
+            target_hm = (int(cfg.get("push_hour", 9)), int(cfg.get("push_minute", 0)))
+            if now_hm < target_hm:
+                continue
+            try:
+                await self.run_daily_push_for_channel(int(cfg["channel_id"]), force=False)
+            except Exception as exc:
+                self.logger.warning(
+                    f"每日單字卡推播失敗 (channel_id={cfg.get('channel_id')}): {exc}",
+                    exc_info=True,
+                )
+
+    @daily_push_loop.before_loop
+    async def before_daily_push_loop(self):
+        await self.bot.wait_until_ready()
+
+    async def _is_admin_or_owner(self, ctx: commands.Context) -> bool:
+        if await is_bot_owner(self.bot, self.settings, ctx.author):
+            return True
+        perms = getattr(ctx.author, "guild_permissions", None)
+        return bool(
+            perms
+            and (
+                getattr(perms, "administrator", False)
+                or getattr(perms, "manage_guild", False)
+                or getattr(perms, "manage_messages", False)
+            )
+        )
+
+    async def run_daily_push_for_channel(
+        self,
+        channel_id: int,
+        *,
+        force: bool = False,
+        channel_override=None,
+    ) -> str:
+        """執行指定頻道的每日 SRS 複習或每日單詞／文法精選推播。"""
+        if not self.settings.enable_flashcard_mode:
+            return "disabled"
+
+        cfg = await asyncio.to_thread(flashcard_engine.get_daily_push_config, channel_id)
+        if not self.settings.enable_japanese_mode and not force and not (cfg and cfg.get("enabled")):
+            return "disabled"
+
+        now = datetime.now(flashcard_engine.TZ_TAIPEI)
+        today_str = now.strftime("%Y-%m-%d")
+        if not force and cfg and str(cfg.get("last_pushed_date") or "") == today_str:
+            return "already_sent"
+
+        channel = channel_override or self.bot.get_channel(channel_id)
+        if channel is None and hasattr(self.bot, "fetch_channel"):
+            try:
+                channel = await self.bot.fetch_channel(channel_id)
+            except Exception:
+                channel = None
+        if channel is None:
+            return "channel_not_found"
+
+        counts = await asyncio.to_thread(flashcard_engine.count_due_cards, None)
+        due_review = int(counts.get("due_review", 0))
+        total_cards = int(counts.get("total_cards", 0))
+        topic_idx = int(cfg.get("last_topic_index", 0)) if cfg else 0
+
+        if due_review > 0:
+            embed = discord.Embed(
+                title="🌸 每日 SRS 複習時間",
+                description=truncate_embed_text(
+                    f"早安！目前題庫共有 **{due_review}** 張已學習過的單字卡到期囉（總題庫 `{total_cards}` 張）。\n\n"
+                    "• 點擊 **📖 開始今日複習** 立即展開你自己的間隔重複複習（只顯示你的到期與待學卡片）！\n"
+                    "• 想額外多學一個實用詞彙或文法，也可點擊 **✨ 今日單詞／文法加餐**！",
+                    max_len=3800,
+                ),
+                color=0x57F287,
+            )
+            embed.set_footer(text=f"每日推播日期：{today_str} ｜ 也可隨時輸入 /card due 開始複習")
+            view = DailyPushReviewView(
+                bot=self.bot,
+                gemini_client=self.gemini_client,
+                settings=self.settings,
+                logger=self.logger,
+                topic_index=topic_idx,
+            )
+            await channel.send(embed=embed, view=view)
+            await asyncio.to_thread(flashcard_engine.mark_daily_push_sent, channel_id, today_str, topic_idx)
+            return "srs"
+
+        lesson, next_idx = flashcard_daily.pick_daily_jp_lesson(topic_idx)
+        embed = build_daily_lesson_embed(lesson, title="🌸 每日單詞／文法精選小卡")
+        view = DailyLessonSaveView(
+            settings=self.settings,
+            logger=self.logger,
+            lesson=lesson,
+            topic_index=next_idx,
+            bot=self.bot,
+        )
+        await channel.send(embed=embed, view=view)
+        await asyncio.to_thread(flashcard_engine.mark_daily_push_sent, channel_id, today_str, next_idx)
+        return "lesson"
+
     async def _send_import_result(self, ctx: commands.Context, res: dict, source_label: str = "") -> None:
         if not res.get("success"):
             await ctx.send(f"❌ 匯入失敗：{str(res.get('error', '未知錯誤'))[:500]}")
@@ -101,8 +231,8 @@ class FlashcardCog(commands.Cog):
             desc_str = (
                 f"已掃描 {source_label[:120]} 並維護 **{res['total_decks']}** 個等級牌組（本次新增 **{new_added}** 張單字卡）！\n\n"
                 f"**各等級牌組清單：**\n" + "\n".join(deck_lines) + "\n\n"
-                f"👉 隨時輸入 `!card <等級名稱>`（例如 `!card N5` 或 `!card N3高頻`）即可開始複習！\n"
-                f"👉 或輸入 `!decks` 查看所有牌組清單～🌸"
+                f"👉 隨時輸入 `/card study` 並指定等級（例如 `/card study deck:N5` 或 `/card study deck:N3高頻`）即可開始複習！\n"
+                f"👉 或輸入 `/card decks` 查看所有牌組清單～🌸"
             )
             embed = discord.Embed(
                 title=title_str[:256],
@@ -117,7 +247,7 @@ class FlashcardCog(commands.Cog):
         if new_cnt == 0:
             await ctx.send(
                 f"ℹ️ 本次未新增任何單字卡，牌組 **`{deck_disp}`** 內的單字卡均已存在（自動去重保護）！\n"
-                f"隨時可以輸入 `!card {deck_disp}` 開始複習～🌸"
+                f"隨時可以輸入 `/card study deck:{deck_disp}` 開始複習～🌸"
             )
             return
 
@@ -126,7 +256,7 @@ class FlashcardCog(commands.Cog):
         await ctx.send(
             f"🎉 成功{origin_txt}匯入 **{new_cnt}** 張單字卡！{media_info}\n"
             f"📚 牌組名稱：`{deck_disp}`\n"
-            f"隨時可以輸入 `!card {deck_disp}` 開始複習～🌸"
+            f"隨時可以輸入 `/card study deck:{deck_disp}` 開始複習～🌸"
         )
 
     async def _handle_decks(self, ctx: commands.Context) -> None:
@@ -144,25 +274,25 @@ class FlashcardCog(commands.Cog):
             description=truncate_embed_text("\n".join(lines)) if lines else "目前沒有任何牌組。",
             color=0x5865F2,
         )
-        embed.set_footer(text="提示：使用 !card deck <牌組名> 切換預設牌組，或直接 !card <牌組名> 開始複習！")
+        embed.set_footer(text="提示：使用 /card set_deck 切換預設牌組，或直接 /card study 選擇牌組開始複習！")
         await ctx.send(embed=embed)
 
     async def _handle_set_deck(self, ctx: commands.Context, arg: Optional[str]) -> None:
         if not arg or not arg.strip():
             user_deck = await asyncio.to_thread(flashcard_engine.get_user_active_deck, ctx.author.id)
-            await ctx.send(f"📌 您目前的預設收集牌組為：`{user_deck['name'][:120]}`。\n若要切換，請輸入 `!card deck <牌組名或編號>`。")
+            await ctx.send(f"📌 您目前的預設收集牌組為：`{user_deck['name'][:120]}`。\n若要切換，請輸入 `/card set_deck` 並選擇目標牌組。")
             return
         clean_q = arg.strip()
         target = await asyncio.to_thread(flashcard_engine.get_deck, clean_q)
         if not target:
-            await ctx.send(f"❌ 找不到名稱或編號為 `{clean_q[:120]}` 的牌組！請先用 `!card decks` 查看清單。")
+            await ctx.send(f"❌ 找不到名稱或編號為 `{clean_q[:120]}` 的牌組！請先用 `/card decks` 查看清單。")
             return
         await asyncio.to_thread(flashcard_engine.set_user_active_deck, ctx.author.id, target["id"])
         await ctx.send(f"📌 已將您的預設牌組切換為：`{target['name'][:120]}`！之後收錄的單字都會優先加入此處。")
 
     async def _handle_new_deck(self, ctx: commands.Context, arg: Optional[str]) -> None:
         if not arg or not arg.strip():
-            await ctx.send("❓ 請輸入新牌組名稱，例如：`!card newdeck 日本旅行生活日常`")
+            await ctx.send("❓ 請輸入新牌組名稱，例如：`/card new_deck name:日本旅行生活日常`")
             return
         parts = arg.strip().split(maxsplit=1)
         dname = parts[0][:100]
@@ -173,7 +303,7 @@ class FlashcardCog(commands.Cog):
             ddesc,
             created_by=ctx.author.display_name,
         )
-        await ctx.send(f"✅ 牌組「**{d['name']}**」已就緒！可以使用 `!card deck {d['name']}` 設為預設。")
+        await ctx.send(f"✅ 牌組「**{d['name']}**」已就緒！可以使用 `/card set_deck deck:{d['name']}` 設為預設。")
 
     async def _handle_del_deck(self, ctx: commands.Context, arg: Optional[str]) -> None:
         if not self.settings.enable_japanese_mode:
@@ -294,13 +424,14 @@ class FlashcardCog(commands.Cog):
     async def _send_import_guide(self, ctx: commands.Context) -> None:
         """顯示 `!card import` 匯入教學（僅 Bot Owner 額外附上本機 data/imports/ 可用清單）。"""
         guide_embed = discord.Embed(
-            title="📥 單字卡批次匯入指南 (`!card import`)",
+            title="📥 單字卡批次匯入指南 (`/card import`)",
             description=truncate_embed_text(
                 "支援 **2 種方便的匯入方式**：\n\n"
-                "**方式 1️⃣：直接在聊天室貼上多行文字（最簡單免檔案！）**\n"
-                "```text\n!card import 日本旅行\n桜 - さくら - 櫻花\n美味しい - おいしい - 好吃的\n乾杯 - かんぱい - 乾杯\n```\n"
-                "**方式 2️⃣：在 Discord 拖曳上傳檔案**\n"
-                "按聊天框左邊的 `➕` 上傳 `.apkg` 或 `.txt`/`.tsv`/`.csv` 檔案，並在發送留言打：`!card import [自訂牌組名]`"
+                "**方式 1️⃣：使用 `/card import` 貼上多行文字（最簡單免檔案！）**\n"
+                "輸入 `/card import` 並填入 `deck_name:日本旅行`，再將以下內容貼入 `text`：\n"
+                "```text\n桜 - さくら - 櫻花\n美味しい - おいしい - 好吃的\n乾杯 - かんぱい - 乾杯\n```\n"
+                "**方式 2️⃣：透過 `/card import` 上傳檔案**\n"
+                "在 `/card import` 的 `file` 欄位上傳 `.apkg` 或 `.txt`/`.tsv`/`.csv` 檔案（可選填 `deck_name` 自訂牌組名）"
             ),
             color=0x5865F2,
         )
@@ -328,11 +459,11 @@ class FlashcardCog(commands.Cog):
                     subdeck_sample += f" 等 {len(subdecks)} 個等級"
                 local_lines.append(
                     f"• `{p.name}`\n  └ 內含等級子牌組：{subdeck_sample}\n"
-                    f"  └ 一鍵全自動分類：`!card import {p.name} all` 或 `!card import all`\n"
-                    f"  └ 單一等級匯入：`!card import {p.name} N3高頻` 或 `!card import N5`"
+                    f"  └ 一鍵全自動分類：`/card import deck_name:{p.name} all` 或 `/card import deck_name:all`\n"
+                    f"  └ 單一等級匯入：`/card import deck_name:{p.name} N3高頻` 或 `/card import deck_name:N5`"
                 )
             else:
-                local_lines.append(f"• `{p.name}` ➔ 直接輸入 `!card import {p.name}` 即可匯入！")
+                local_lines.append(f"• `{p.name}` ➔ 直接輸入 `/card import deck_name:{p.name}` 即可匯入！")
 
         local_hint = (
             "📂 **目前偵測到 `data/imports/` 資料夾內可直接匯入的檔案：**\n" + "\n".join(local_lines)
@@ -343,7 +474,7 @@ class FlashcardCog(commands.Cog):
             title="📂 本機匯入資料夾 (`data/imports/`) 清單（僅擁有者可見）",
             description=truncate_embed_text(
                 "直接把 Anki `.apkg` 或 `.txt` 放進本機 `data/imports/` 資料夾，然後輸入：\n"
-                "`!card import 檔名.apkg [等級/子牌組名]`（例如 `!card import NEW-JLPT.apkg N3高頻`）\n\n"
+                "`/card import deck_name:檔名.apkg [等級/子牌組名]`（例如 `/card import deck_name:NEW-JLPT.apkg N3高頻`）\n\n"
                 f"{local_hint}"
             ),
             color=0x5865F2,
@@ -424,7 +555,7 @@ class FlashcardCog(commands.Cog):
 
     async def _handle_add(self, ctx: commands.Context, arg: Optional[str]) -> None:
         if not arg or not arg.strip():
-            await ctx.send("❓ 請提供單字內容，例如：`!card add 桜 さくら 櫻花` 或直接 `!card add 桜` 由 AI 補全！")
+            await ctx.send("❓ 請提供單字內容，例如：`/card add content:桜 さくら 櫻花` 或直接 `/card add content:桜` 由 AI 補全！")
             return
 
         user_deck = await asyncio.to_thread(flashcard_engine.get_user_active_deck, ctx.author.id)
@@ -531,7 +662,7 @@ class FlashcardCog(commands.Cog):
 
     async def _handle_generate(self, ctx: commands.Context, arg: Optional[str]) -> None:
         if not arg or not arg.strip():
-            await ctx.send("❓ 請提供想學習的主題與數量，例如：`!card generate 日本居酒屋必備 8`")
+            await ctx.send("❓ 請提供想學習的主題與數量，例如：`/card generate topic:日本居酒屋必備 count:8`")
             return
 
         parts = arg.strip().rsplit(maxsplit=1)
@@ -611,40 +742,167 @@ class FlashcardCog(commands.Cog):
 
                 await ctx.send(
                     f"🎉 成功打造主題牌組「**{deck_name}**」！共收錄 **{imported}** 張實用單字卡。\n"
-                    f"立即輸入 `!card {deck_name}` 開始複習，或是輸入 `!quiz {deck_name}` 進行搶答測驗！"
+                    f"立即輸入 `/card study deck:{deck_name}` 開始複習，或是輸入 `/card quiz deck:{deck_name}` 進行搶答測驗！"
                 )
             except Exception as e:
                 self.logger.error(f"AI 生成單字卡失敗: {e}", exc_info=True)
                 await ctx.send("❌ 牌組生成暫時失敗，請稍後再試。")
 
+    async def _handle_daily(self, ctx: commands.Context, arg: Optional[str]) -> None:
+        """處理 `!card daily [on [HH:MM]|off|now|status]` 每日推播管理指令。"""
+        tokens = (arg or "").strip().split()
+        action = tokens[0].lower() if tokens else "status"
+
+        if action in ("on", "enable", "開啟", "開"):
+            if not await self._is_admin_or_owner(ctx):
+                await ctx.send("🔒 僅限伺服器管理員或機器人擁有者可設定每日單字卡自動推播排程。")
+                return
+            existing = await asyncio.to_thread(flashcard_engine.get_daily_push_config, ctx.channel.id)
+            hh = int(existing["push_hour"]) if existing else 9
+            mm = int(existing["push_minute"]) if existing else 0
+            if len(tokens) > 1:
+                m_time = re.fullmatch(r"(\d{1,2})[:：](\d{2})", tokens[1].strip())
+                if not m_time:
+                    await ctx.send("⚠️ 時間格式錯誤，請使用 24 小時制 `HH:MM`，例如：`/card daily action:on time_hhmm:09:00` 或 `/card daily action:on time_hhmm:21:30`。")
+                    return
+                hh = int(m_time.group(1))
+                mm = int(m_time.group(2))
+                if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                    await ctx.send("⚠️ 小時須為 `00-23`、分鐘須為 `00-59`，例如：`/card daily action:on time_hhmm:09:00`。")
+                    return
+            cfg = await asyncio.to_thread(
+                flashcard_engine.upsert_daily_push_config,
+                ctx.channel.id,
+                enabled=True,
+                push_hour=hh,
+                push_minute=mm,
+            )
+            await ctx.send(
+                f"⏰ 已為本頻道開啟每日單字卡推播！\n"
+                f"每天台灣時間 **{cfg['push_hour']:02d}:{cfg['push_minute']:02d}** 將自動檢查到期複習或推送每日單詞／文法精選。"
+            )
+            return
+
+        if action in ("off", "disable", "關閉", "關"):
+            if not await self._is_admin_or_owner(ctx):
+                await ctx.send("🔒 僅限伺服器管理員或機器人擁有者可關閉每日單字卡自動推播排程。")
+                return
+            await asyncio.to_thread(
+                flashcard_engine.upsert_daily_push_config,
+                ctx.channel.id,
+                enabled=False,
+            )
+            await ctx.send("🔕 已關閉本頻道的每日單字卡自動推播。隨時可輸入 `/card daily action:on` 重新開啟。")
+            return
+
+        if action in ("now", "push", "立即", "馬上"):
+            res = await self.run_daily_push_for_channel(
+                ctx.channel.id,
+                force=True,
+                channel_override=ctx.channel,
+            )
+            if res == "disabled":
+                await ctx.send("⚠️ 目前未啟用單字卡功能，無法執行每日推播。")
+            return
+
+        if action in ("status", "狀態", "info", ""):
+            def _load_status_sync():
+                cfg = flashcard_engine.get_daily_push_config(ctx.channel.id)
+                user_counts = flashcard_engine.count_due_cards(ctx.author.id)
+                chan_counts = flashcard_engine.count_due_cards(None)
+                return cfg, user_counts, chan_counts
+
+            cfg, user_counts, chan_counts = await asyncio.to_thread(_load_status_sync)
+            is_enabled = bool(cfg and cfg.get("enabled"))
+            hh = int(cfg["push_hour"]) if cfg else 9
+            mm = int(cfg["push_minute"]) if cfg else 0
+            last_date = (cfg.get("last_pushed_date") if cfg else "") or "尚未推播"
+            status_line = f"✅ 已開啟（每天台灣時間 `{hh:02d}:{mm:02d}`）" if is_enabled else f"🔕 未開啟（預設時間 `{hh:02d}:{mm:02d}`）"
+
+            embed = discord.Embed(
+                title="⏰ 每日單字卡與 SRS 推播狀態",
+                description=(
+                    f"**頻道排程狀態**：{status_line}\n"
+                    f"**上次推播日期**：`{last_date}`\n"
+                    f"**你的個人進度**：待複習 `{user_counts['due_review']}` 張到期卡片 ｜ 未學新卡 `{user_counts['new_cards']}` 張\n"
+                    f"**全頻道到期題庫**：`{chan_counts['due_review']}` 張（總題庫 `{chan_counts.get('total_cards', 0)}` 張）"
+                ),
+                color=0x5865F2 if is_enabled else 0x95A5A6,
+            )
+            embed.set_footer(text="指令：/card daily [on|off|now|status]  ·  立即複習：/card due")
+            await ctx.send(embed=embed)
+            return
+
+        await ctx.send("❓ 用法：`/card daily`（可選 `action:on|off|now|status` 與 `time_hhmm:HH:MM`）")
+
     async def _handle_study(self, ctx: commands.Context, sub: str, arg: Optional[str]) -> None:
+        is_due_mode = sub in ("due", "review", "今日複習")
+
         def _prepare_study_sync():
             t_deck = None
-            if sub:
-                if sub in ("study", "複習", "學習", "play"):
-                    if arg:
-                        t_deck = flashcard_engine.get_deck(arg.strip())
-                else:
-                    possible_name = (sub + (" " + arg if arg else "")).strip()
-                    t_deck = flashcard_engine.get_deck(possible_name) or flashcard_engine.get_deck(sub)
+            scope_deck_id: Optional[int] = None
 
-            if not t_deck:
-                t_deck = flashcard_engine.get_user_active_deck(ctx.author.id)
+            if is_due_mode:
+                if arg and arg.strip():
+                    t_deck = flashcard_engine.get_deck(arg.strip())
+                    if t_deck:
+                        scope_deck_id = t_deck["id"]
+                    else:
+                        t_deck = flashcard_engine.get_user_active_deck(ctx.author.id)
+                        scope_deck_id = t_deck["id"]
+                due_list = flashcard_engine.get_due_cards(
+                    ctx.author.id,
+                    deck_id=scope_deck_id,
+                    limit=1,
+                    include_new=True,
+                )
+                chosen_card = due_list[0] if due_list else None
+                if chosen_card and t_deck is None:
+                    t_deck = flashcard_engine.get_deck(str(chosen_card["deck_id"]), exact_only=True)
+                if t_deck is None:
+                    t_deck = flashcard_engine.get_user_active_deck(ctx.author.id)
+            else:
+                if sub:
+                    if sub in ("study", "複習", "學習", "play"):
+                        if arg:
+                            t_deck = flashcard_engine.get_deck(arg.strip())
+                    else:
+                        possible_name = (sub + (" " + arg if arg else "")).strip()
+                        t_deck = flashcard_engine.get_deck(possible_name) or flashcard_engine.get_deck(sub)
 
-            chosen_card = flashcard_engine.get_random_card_from_deck(t_deck["id"])
+                if not t_deck:
+                    t_deck = flashcard_engine.get_user_active_deck(ctx.author.id)
+                scope_deck_id = t_deck["id"]
+
+                due_list = flashcard_engine.get_due_cards(
+                    ctx.author.id,
+                    deck_id=scope_deck_id,
+                    limit=1,
+                    include_new=False,
+                )
+                chosen_card = (
+                    due_list[0]
+                    if due_list
+                    else flashcard_engine.get_random_card_from_deck(scope_deck_id)
+                )
+
             if not chosen_card:
-                return t_deck, None, [], None
+                return t_deck, scope_deck_id, None, [], None
             decks_list = flashcard_engine.list_decks()[:25]
             progress = flashcard_engine.get_card_progress(ctx.author.id, chosen_card["id"])
-            return t_deck, chosen_card, decks_list, progress
+            return t_deck, scope_deck_id, chosen_card, decks_list, progress
 
-        target_deck, card, preloaded_decks, preloaded_progress = await asyncio.to_thread(_prepare_study_sync)
+        target_deck, scope_deck_id, card, preloaded_decks, preloaded_progress = await asyncio.to_thread(_prepare_study_sync)
         if not card:
+            if is_due_mode:
+                scope_label = f"牌組「**{target_deck['name'][:100]}**」" if (arg and arg.strip() and target_deck) else "目前所有牌組"
+                await ctx.send(f"🎉 太棒了！{scope_label}目前沒有待複習的到期或新卡片囉！輸入 `/card study` 可隨機複習其他單字。")
+                return
             await ctx.send(
                 f"🌸 牌組「**{target_deck['name'][:100]}**」目前還沒有卡片喔！\n"
-                f"• 使用 `!card add <單字>` 新增單字\n"
-                f"• 夾帶 `.apkg` 檔案並輸入 `!card import` 匯入\n"
-                f"• 輸入 `!card decks` 查看其他可用牌組"
+                f"• 使用 `/card add` 新增單字\n"
+                f"• 使用 `/card import` 上傳 `.apkg` 檔案匯入\n"
+                f"• 輸入 `/card decks` 查看其他可用牌組"
             )
             return
 
@@ -654,8 +912,9 @@ class FlashcardCog(commands.Cog):
             settings=self.settings,
             logger=self.logger,
             user_id=ctx.author.id,
-            deck_id=target_deck["id"],
+            deck_id=scope_deck_id,
             card=card,
+            due_only=is_due_mode,
             preloaded_decks=preloaded_decks,
             preloaded_deck_name=target_deck["name"],
             preloaded_progress=preloaded_progress,
@@ -695,6 +954,10 @@ class FlashcardCog(commands.Cog):
             await self._handle_add(ctx, arg)
         elif sub in ("generate", "gen", "生成", "造詞"):
             await self._handle_generate(ctx, arg)
+        elif sub in ("daily", "每日"):
+            await self._handle_daily(ctx, arg)
+        elif sub in ("due", "review", "今日複習"):
+            await self._handle_study(ctx, sub, arg)
         else:
             await self._handle_study(ctx, sub, arg)
 
@@ -931,7 +1194,7 @@ class FlashcardCog(commands.Cog):
                 )
             except Exception as exc:
                 self.logger.warning(f"日語跟讀發音評測失敗: {exc}", exc_info=True)
-                await message.channel.send("⚠️ 語音發音評測暫時無法連線，請稍後再輸入 `!shadow` 重試喔！")
+                await message.channel.send("⚠️ 語音發音評測暫時無法連線，請稍後再輸入 `/card shadow` 重試喔！")
                 return True
 
             score = int(result["score"])

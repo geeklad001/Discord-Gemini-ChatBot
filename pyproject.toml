@@ -1,0 +1,26 @@
+[project]
+name = "discord-gemini-bot"
+version = "2.7.0"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+    ".git",
+    ".venv",
+    ".venv_tts",
+    "__pycache__",
+    "data",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = [
+    "E501",  # 中文文案、Prompt 與部分既有行長超過 120 字元
+    "B008",  # discord.py / commands 預設參數用法
+    "B904",  # 既有例外轉拋維持現狀
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["core", "cogs", "engines", "services", "scripts"]

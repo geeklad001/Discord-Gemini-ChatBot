@@ -33,6 +33,14 @@ from core.llm_client import (
     get_active_model_cooldowns,
     reset_model_cooldowns,
 )
+from core.llm_profiles import (
+    load_all_profiles,
+    redact_llm_secrets,
+    resolve_model_profile,
+    resolve_profile_api_key,
+    set_active_settings,
+)
+from core.openai_adapter import list_openai_models
 from core.owner_views import send_with_owner_details
 from engines import assistant_db
 
@@ -60,14 +68,21 @@ _RESTORABLE_SETTINGS_FIELDS: tuple[str, ...] = (
     "enable_japanese_mode",
     "enable_flashcard_mode",
     "enable_game_wiki",
+    "wiki_require_approval",
     "enable_board_games",
     "enable_voice_tts",
+    "enable_general_voice_input",
     "enable_safety_guardrail",
     "primary_model",
     "fallback_models",
     "final_fallback_model",
+    "openai_base_url",
+    "openai_default_model",
+    "llm_profiles_file",
     "tts_ai_auto_read_jp",
     "tts_ai_auto_read_general",
+    "auto_sync_slash_commands",
+    "disable_prefix_commands",
 )
 
 _VALID_TABS: tuple[tuple[str, str], ...] = (
@@ -124,7 +139,7 @@ def _check_ffmpeg(settings: BotSettings) -> dict[str, Any]:
             "name": "FFmpeg 語音轉檔工具",
             "ok": False,
             "detail": "未偵測到 ffmpeg，語音頻道播放與語音克隆無法運作",
-            "fix_hint": "請安插 ffmpeg 到系統 PATH，或從 !setup 關閉語音 TTS",
+            "fix_hint": "請安插 ffmpeg 到系統 PATH，或從 /admin setup 關閉語音 TTS",
         }
     return {
         "name": "FFmpeg 語音轉檔工具",
@@ -175,7 +190,7 @@ def _check_discord_text_channels(
         hints: list[str] = []
         if missing_channels:
             parts.append("找不到頻道：" + "；".join(missing_channels))
-            hints.append("請至 !setup 的「📺 頻道綁定」重新選擇有效頻道（或確認機器人已加入該伺服器）")
+            hints.append("請至 /admin setup 的「📺 頻道綁定」重新選擇有效頻道（或確認機器人已加入該伺服器）")
         if perm_issues:
             parts.append("權限不足：" + "；".join(perm_issues))
             hints.append("請在 Discord 伺服器或頻道設定中為機器人開啟缺少的文字/Embed/附檔/討論串權限")
@@ -290,14 +305,55 @@ async def _check_gemini_api(
             "fix_hint": "",
         }
     except Exception as exc:
-        err_msg = str(exc)
-        if settings.gemini_api_key:
-            err_msg = err_msg.replace(settings.gemini_api_key, "[REDACTED]")
+        err_msg = redact_llm_secrets(str(exc), settings)
         return {
             "name": "Gemini Flash-Lite API 連線",
             "ok": False,
             "detail": f"API 測試失敗：{err_msg[:180]}",
             "fix_hint": "請確認 GEMINI_API_KEY 是否有效，或至「🤖 模型策略」切換模型 / 清除 429 冷卻",
+        }
+
+
+async def _check_openai_compat_api(
+    settings: BotSettings,
+    logger: logging.Logger,
+) -> Optional[dict[str, Any]]:
+    profiles = load_all_profiles(settings)
+    active_prof = resolve_model_profile(settings.primary_model, settings=settings)
+    target_prof = None
+    if active_prof.backend == "openai_compat" and (active_prof.base_url or settings.openai_base_url):
+        target_prof = active_prof
+    else:
+        for prof in profiles.values():
+            if prof.backend == "openai_compat" and (prof.base_url or settings.openai_base_url):
+                target_prof = prof
+                break
+
+    base_url = (
+        (target_prof.base_url if target_prof else "")
+        or settings.openai_base_url
+    ).strip()
+    if not base_url:
+        return None
+
+    try:
+        api_key = resolve_profile_api_key(target_prof, settings) if target_prof else settings.openai_api_key
+        model_ids = await list_openai_models(base_url, api_key=api_key, timeout=6.0)
+        preview = ", ".join(model_ids[:5]) if model_ids else "（端點未回傳模型清單）"
+        return {
+            "name": "OpenAI 相容端點連線",
+            "ok": True,
+            "detail": f"連線成功（`{base_url}`｜可用模型：{preview}）",
+            "fix_hint": "",
+        }
+    except Exception as exc:
+        logger.debug(f"OpenAI 相容端點健檢失敗: {exc}")
+        err_msg = redact_llm_secrets(str(exc), settings)
+        return {
+            "name": "OpenAI 相容端點連線",
+            "ok": False,
+            "detail": f"端點測試失敗（`{base_url}`）：{err_msg[:160]}",
+            "fix_hint": "請確認本地/相容模型伺服器是否已啟動、OPENAI_BASE_URL 與金鑰環境變數是否正確",
         }
 
 
@@ -483,6 +539,11 @@ async def run_environment_health_check(
     if include_api_ping and gemini_client is not None:
         results.append(await _check_gemini_api(settings, gemini_client, check_logger))
 
+    if include_api_ping:
+        openai_check = await _check_openai_compat_api(settings, check_logger)
+        if openai_check is not None:
+            results.append(openai_check)
+
     f5_check = await _check_f5_tts(settings)
     if f5_check is not None:
         results.append(f5_check)
@@ -527,7 +588,7 @@ class SetupPanelView(discord.ui.View):
             return True
         if not interaction.response.is_done():
             await interaction.response.send_message(
-                "🔒 僅限機器人擁有者（Bot Owner）可操作 `!setup` 設定與健檢面板。",
+                "🔒 僅限機器人擁有者（Bot Owner）可操作 `/admin setup` 設定與健檢面板。",
                 ephemeral=True,
             )
         return False
@@ -600,17 +661,42 @@ class SetupPanelView(discord.ui.View):
 
     def _add_model_items(self) -> None:
         current_primary = self.cog.settings.primary_model
-        options = [
-            discord.SelectOption(
-                label=model_name,
-                value=model_name,
-                description="目前首選模型" if model_name == current_primary else "點擊切換為首選模型",
-                default=(model_name == current_primary),
+        profiles = load_all_profiles(self.cog.settings)
+
+        candidate_ids: list[str] = list(FLASH_LITE_PRESET_MODELS)
+        for pid, prof in profiles.items():
+            if pid not in candidate_ids and (prof.backend == "openai_compat" or pid not in FLASH_LITE_PRESET_MODELS):
+                candidate_ids.append(pid)
+
+        if current_primary and current_primary not in candidate_ids:
+            candidate_ids.insert(0, current_primary)
+
+        if len(candidate_ids) > 25:
+            trimmed = candidate_ids[:25]
+            if current_primary and current_primary not in trimmed:
+                trimmed[-1] = current_primary
+            candidate_ids = trimmed
+
+        options = []
+        for model_id in candidate_ids:
+            prof = profiles.get(model_id)
+            if model_id == current_primary:
+                desc = "目前首選模型"
+            elif prof is not None and prof.backend == "openai_compat":
+                desc = f"OpenAI 相容：{prof.model}"[:100]
+            else:
+                desc = "點擊切換為首選模型"
+            label_txt = f"{model_id} [OpenAI]" if (prof and prof.backend == "openai_compat") else model_id
+            options.append(
+                discord.SelectOption(
+                    label=label_txt[:100],
+                    value=model_id[:100],
+                    description=desc,
+                    default=(model_id == current_primary),
+                )
             )
-            for model_name in FLASH_LITE_PRESET_MODELS
-        ]
         model_select = discord.ui.Select(
-            placeholder="🤖 選擇首選模型 (Flash-Lite / Flash / Gemma 4)...",
+            placeholder="🤖 選擇首選模型 (Gemini / OpenAI 相容)...",
             options=options,
             min_values=1,
             max_values=1,
@@ -758,6 +844,7 @@ class SetupPanelView(discord.ui.View):
             chosen = select.values[0]
             await asyncio.to_thread(assistant_db.set_runtime_config_override, "primary_model", chosen)
             apply_runtime_overrides(self.cog.settings, {"primary_model": chosen})
+            set_active_settings(self.cog.settings)
             self.health_results = None
             self.status_note = f"🤖 已將首選模型更新為 `{chosen}`"
             self._rebuild_items()
@@ -782,6 +869,7 @@ class SetupPanelView(discord.ui.View):
                 "final_fallback_model": DEFAULT_FINAL_FALLBACK_MODEL,
             },
         )
+        set_active_settings(self.cog.settings)
         self.health_results = None
         self.status_note = f"♻️ 已重置為預設混合輪替鏈（首選：`{DEFAULT_PRIMARY_MODEL}`，含 Flash / Hydrogen 高峰備援）"
         self._rebuild_items()
@@ -804,6 +892,7 @@ class SetupPanelView(discord.ui.View):
                 "final_fallback_model": DEFAULT_FINAL_FALLBACK_MODEL,
             },
         )
+        set_active_settings(self.cog.settings)
         self.health_results = None
         self.status_note = f"🪶 已切換為純 Flash-Lite 輪替鏈（首選：`{DEFAULT_PRIMARY_MODEL}`）"
         self._rebuild_items()
@@ -979,10 +1068,16 @@ class SetupPanelView(discord.ui.View):
                 ),
                 color=0xA855F7,
             )
+            active_prof = resolve_model_profile(s.primary_model, settings=s)
+            backend_desc = (
+                f"OpenAI 相容 (`{active_prof.model}` @ `{active_prof.base_url or s.openai_base_url or '未設URL'}`)"
+                if active_prof.backend == "openai_compat"
+                else f"Google Gemini (`{active_prof.model}`)"
+            )
             embed.add_field(
                 name="📌 目前輪替鏈設定",
                 value=truncate_embed_text(
-                    f"**首選**：`{s.primary_model}`\n"
+                    f"**首選**：`{s.primary_model}`（{backend_desc}）\n"
                     f"**備援**：`{', '.join(s.fallback_models) or '無'}`\n"
                     f"**最終保底**：`{s.final_fallback_model or '已停用'}`",
                     max_len=950,
@@ -1029,7 +1124,7 @@ class SetupPanelView(discord.ui.View):
                     value=truncate_embed_text(val, max_len=950),
                     inline=False,
                 )
-        embed.set_footer(text="💡 快速指令：隨時可輸入 !setup check 直接執行完整健檢")
+        embed.set_footer(text="💡 快速指令：隨時可使用 /admin setup check:True 直接執行完整健檢")
         return embed
 
 
@@ -1070,6 +1165,7 @@ class SetupCog(commands.Cog):
 
         for field_name in _RESTORABLE_SETTINGS_FIELDS:
             setattr(self.settings, field_name, getattr(refreshed, field_name))
+        set_active_settings(self.settings)
         return True
 
     async def sync_feature_cogs(self) -> list[str]:
@@ -1121,6 +1217,7 @@ class SetupCog(commands.Cog):
 
         if self.settings.enable_game_wiki:
             if self.bot.get_cog("WikiCog") is None:
+                await asyncio.to_thread(game_wiki_engine.init_wiki_staging_tables)
                 await asyncio.to_thread(game_wiki_engine.load_wiki_entries)
                 await self.bot.add_cog(WikiCog(self.bot, self.gemini_client, self.settings, self.logger))
                 changes.append("+WikiCog")
@@ -1144,7 +1241,7 @@ class SetupCog(commands.Cog):
     async def cog_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         if isinstance(error, (commands.MissingRequiredArgument, commands.BadArgument)):
             if is_target_channel(ctx.channel, self.settings):
-                await ctx.send("❓ 指令格式不正確，請使用 `!setup` 或 `!setup check`。")
+                await ctx.send("❓ 指令格式不正確，請使用 `/admin setup` 或 `/admin setup check:True`。")
             return
         self.logger.error(f"❌ SetupCog 指令執行錯誤 ({ctx.command}): {error}", exc_info=error)
 
@@ -1178,23 +1275,25 @@ class SetupCog(commands.Cog):
                     channel=ctx.channel,
                     include_api_ping=True,
                 )
-            view = SetupPanelView(
-                self,
-                active_tab="health",
-                health_results=results,
-                health_included_api=True,
-            )
+            def _make_setup_view() -> SetupPanelView:
+                return SetupPanelView(
+                    self,
+                    active_tab="health",
+                    health_results=list(results),
+                    health_included_api=True,
+                )
         else:
-            view = SetupPanelView(self, active_tab="features")
+            def _make_setup_view() -> SetupPanelView:
+                return SetupPanelView(self, active_tab="features")
 
-        embed = view.build_embed()
+        embed = _make_setup_view().build_embed()
         await send_with_owner_details(
             ctx,
             bot=self.bot,
             settings=self.settings,
             public_content="🔐 **系統設定與診斷面板已就緒**，請點擊下方按鈕開啟僅你可見的互動面板。",
             owner_embed=embed,
-            owner_view_factory=lambda: view,
+            owner_view_factory=_make_setup_view,
             button_label="⚙️ 開啟設定面板（僅擁有者）",
             owner_only_command=True,
         )

@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 from discord.ext import commands
@@ -21,7 +21,7 @@ from cogs.boardgame_views import (
     build_stats_embed,
 )
 from cogs.lifesim_cog import LifeSimSetupView, build_atlas_embed
-from core.chat_pipeline import is_target_channel
+from core.chat_pipeline import build_reply_send_kwargs, is_target_channel
 from core.config import BotSettings, resolve_bot_display_name
 from core.llm_client import generate_with_fallback, get_safety_settings
 from engines import boardgame_engine as bg
@@ -75,6 +75,7 @@ class BoardGameCog(commands.Cog):
         last_note: str = "",
         selected_sq: Optional[str] = None,
         content_text: Optional[str] = None,
+        reply_to: Any = None,
     ) -> discord.Message:
         bot_name = self._resolve_bot_name(guild=getattr(channel, "guild", None), channel=channel)
         embed = _build_board_embed(game, last_note=last_note, selected_sq=selected_sq, bot_name=bot_name)
@@ -83,12 +84,13 @@ class BoardGameCog(commands.Cog):
         clean_content = (content_text or "").strip() or None
         if clean_content and len(clean_content) > 1900:
             clean_content = clean_content[:1900] + "..."
+        reply_kw = build_reply_send_kwargs(reply_to, channel)
         if game["status"] == "waiting":
-            sent = await channel.send(content=clean_content, embed=embed, view=view)
+            sent = await channel.send(content=clean_content, embed=embed, view=view, **reply_kw)
             view.message = sent
             return sent
         board_file = await _render_board_file(game, highlight_from=selected_sq)
-        sent = await channel.send(content=clean_content, file=board_file, embed=embed, view=view)
+        sent = await channel.send(content=clean_content, file=board_file, embed=embed, view=view, **reply_kw)
         view.message = sent
         return sent
 
@@ -163,7 +165,7 @@ class BoardGameCog(commands.Cog):
                     retry_err = "回傳內容未包含合法座標或 JSON"
                     continue
                 updated, ai_note = await asyncio.to_thread(bg.apply_move, game["id"], 0, mv)
-                card_note = f"🧠 我方 ({used_model})：{ai_note}"
+                card_note = f"🧠 我方：{ai_note}"
                 taunt_msg = f"我下在 **`{mv}`**！{taunt}" if taunt else f"我下在 **`{mv}`**。"
                 return updated, card_note, taunt_msg
             except ValueError as e:
@@ -283,7 +285,7 @@ class BoardGameCog(commands.Cog):
             entries = await asyncio.to_thread(ls.get_user_country_dex, ctx.author.id)
             embed.add_field(
                 name="🗺️ 80億分之1 世界圖鑑",
-                value=f"已解鎖 **{len(entries)} / 197** 個國家與地區（輸入 `!play 圖鑑` 查看詳情）",
+                value=f"已解鎖 **{len(entries)} / 197** 個國家與地區（輸入 `/life action:atlas` 查看詳情）",
                 inline=False,
             )
             await ctx.send(embed=embed)
@@ -296,7 +298,7 @@ class BoardGameCog(commands.Cog):
                 if active_life and life_cog:
                     await life_cog.send_life_card(ctx.channel, active_life, note="已重新顯示你目前的人生模擬進度")
                     return
-                await ctx.send("🎲 目前此頻道沒有進行中的棋局或人生模擬。輸入 `!play` 開一局吧！")
+                await ctx.send("🎲 目前此頻道沒有進行中的棋局或人生模擬。輸入 `/play` 開一局吧！")
                 return
             await self.send_game_card(ctx.channel, active, last_note="已重新顯示目前盤面")
             return
@@ -351,6 +353,8 @@ class BoardGameCog(commands.Cog):
                 tl = tok.lower()
                 if tl in ("llm", "gemini", "ai", "沉浸", "劇情"):
                     story_mode = "llm"
+                elif tl in ("hybrid", "混合", "精華", "平衡"):
+                    story_mode = "hybrid"
                 elif tl in ("fast", "stat", "極速", "統計"):
                     story_mode = "fast"
                 elif tl in ("population", "pop", "人口"):
@@ -368,7 +372,7 @@ class BoardGameCog(commands.Cog):
 
         gtype = bg.resolve_game_type(tokens[0])
         if not gtype:
-            await ctx.send(f"❓ 找不到遊戲 `{tokens[0]}`。輸入 `!play` 可開啟遊戲大廳與遊戲清單！")
+            await ctx.send(f"❓ 找不到遊戲 `{tokens[0]}`。輸入 `/play` 可開啟遊戲大廳與遊戲清單！")
             return
 
         mode = "pve"
@@ -406,7 +410,7 @@ class BoardGameCog(commands.Cog):
                 bot_name=bot_name,
             )
         except ValueError as e:
-            await ctx.send(f"⚠️ {e}（可直接說「重貼棋盤」或輸入 `!play board` 叫回面板）")
+            await ctx.send(f"⚠️ {e}（可直接說「重貼棋盤」或輸入 `/play game:board` 叫回面板）")
             return
 
         await self.send_game_card(ctx.channel, game, last_note="新對局已開啟！")
@@ -418,11 +422,11 @@ class BoardGameCog(commands.Cog):
             return
         if not move_text or not move_text.strip():
             bot_name = self._resolve_bot_name(guild=ctx.guild, channel=ctx.channel)
-            await ctx.send(f"❓ 請輸入座標或欄號（如 `!m d3`、`!m e2e4`），或直接點擊棋盤卡片按鈕／用口語請 {bot_name} 下棋！")
+            await ctx.send(f"❓ 請輸入座標或欄號（如 `/move coord:d3`、`/move coord:e2e4`），或直接點擊棋盤卡片按鈕／用口語請 {bot_name} 下棋！")
             return
         active = await asyncio.to_thread(bg.get_active_game, ctx.channel.id)
         if not active or active["status"] != "active":
-            await ctx.send("🎲 目前此頻道沒有進行中的棋局（輸入 `!play` 或說「我想下棋」即可開局）。")
+            await ctx.send("🎲 目前此頻道沒有進行中的棋局（輸入 `/play` 或說「我想下棋」即可開局）。")
             return
         async with self._get_game_lock(active["id"]):
             try:

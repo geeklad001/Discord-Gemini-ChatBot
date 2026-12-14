@@ -27,10 +27,12 @@ from core.config import (
     STRICT_FLASH_LITE_FALLBACK_MODELS,
     BotSettings,
     apply_runtime_overrides,
+    use_runtime_settings,
 )
 from core.llm_client import get_active_model_cooldowns, reset_model_cooldowns
 from engines import (
     assistant_db,
+    assistant_tools,
     boardgame_engine,
     flashcard_engine,
     lifesim_engine,
@@ -201,6 +203,28 @@ class TestRuntimeConfigDBAndOverrides(unittest.TestCase):
             self.assertEqual(res, [])
             self.assertEqual(s.target_channel_id, 222222)
 
+    def test_wiki_require_approval_and_runtime_settings_contextvar(self):
+        self.assertIn("wiki_require_approval", assistant_db.RUNTIME_CONFIG_ALLOWED_KEYS)
+        assistant_db.set_runtime_config_override("wiki_require_approval", "false")
+        self.assertEqual(assistant_db.get_runtime_config_overrides()["wiki_require_approval"], "false")
+        s = _make_settings(enable_japanese_mode=True, wiki_require_approval=True)
+        applied = apply_runtime_overrides(s, assistant_db.get_runtime_config_overrides())
+        self.assertIn("wiki_require_approval", applied)
+        self.assertFalse(s.wiki_require_approval)
+
+        # Even when env has ENABLE_JAPANESE_MODE=true, active BotSettings(enable_japanese_mode=False) wins inside use_runtime_settings
+        assistant_db.save_memory("每週六打團", user_name="Tester", user_id=101, scope="shared")
+        with patch.dict(os.environ, {"ENABLE_JAPANESE_MODE": "true"}):
+            self.assertIn("情侶長期記憶庫", assistant_db.format_shared_memories_for_prompt())
+            self.assertIn("兩人的日常收藏", flashcard_engine.get_default_inbox_deck_name())
+            s_comm = _make_settings(enable_japanese_mode=False, enable_safety_guardrail=False)
+            with use_runtime_settings(s_comm):
+                self.assertIn("群組長期記憶與共識庫", assistant_db.format_shared_memories_for_prompt())
+                self.assertIn("預設單字收集箱", flashcard_engine.get_default_inbox_deck_name())
+                _, _, _, jp_flag, gr_flag = assistant_tools._get_memory_actor_context()
+                self.assertFalse(jp_flag)
+                self.assertFalse(gr_flag)
+
 
 class TestHealthCheckAndSetupPanel(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -279,7 +303,7 @@ class TestHealthCheckAndSetupPanel(unittest.IsolatedAsyncioTestCase):
 
         by_name = {r["name"]: r for r in results}
         self.assertFalse(by_name["FFmpeg 語音轉檔工具"]["ok"])
-        self.assertIn("!setup", by_name["FFmpeg 語音轉檔工具"]["fix_hint"])
+        self.assertIn("/admin setup", by_name["FFmpeg 語音轉檔工具"]["fix_hint"])
         self.assertFalse(by_name["Discord 頻道文字與討論串權限"]["ok"])
         self.assertIn("嵌入連結", by_name["Discord 頻道文字與討論串權限"]["detail"])
         self.assertIn("建立公開討論串", by_name["Discord 頻道文字與討論串權限"]["detail"])
@@ -546,6 +570,17 @@ class TestHealthCheckAndSetupPanel(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(inter_kwargs["view"], SetupPanelView)
         self.assertEqual(inter_kwargs["view"].active_tab, "health")
         self.assertIs(inter_kwargs["view"].message, ephem_msg)
+
+        # Clicking launcher button a second time spawns a fresh SetupPanelView instance
+        owner_inter2 = MagicMock()
+        owner_inter2.user = SimpleNamespace(id=9000)
+        owner_inter2.response = MagicMock()
+        owner_inter2.response.send_message = AsyncMock()
+        owner_inter2.original_response = AsyncMock(return_value=MagicMock())
+        await launcher_btn.callback(owner_inter2)
+        second_view = owner_inter2.response.send_message.call_args.kwargs["view"]
+        self.assertIsInstance(second_view, SetupPanelView)
+        self.assertIsNot(second_view, inter_kwargs["view"])
 
         # Owner !setup check in DM directly sends SetupPanelView
         dm_ctx = MagicMock()

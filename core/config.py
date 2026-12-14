@@ -1,8 +1,11 @@
 """Configuration, profile/env resolution, and shared formatting helpers."""
 
+import contextlib
+import contextvars
 import logging
 import os
 import sys
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -10,7 +13,7 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 圖片上限 10 MB
 MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024    # 文字設定檔上限 2 MB
@@ -56,9 +59,12 @@ _RUNTIME_OVERRIDE_BOOL_KEYS: frozenset[str] = frozenset({
     "wiki_require_approval",
     "enable_board_games",
     "enable_voice_tts",
+    "enable_general_voice_input",
     "enable_safety_guardrail",
     "tts_ai_auto_read_jp",
     "tts_ai_auto_read_general",
+    "auto_sync_slash_commands",
+    "disable_prefix_commands",
 })
 _RUNTIME_OVERRIDE_SAFE_KEYS: frozenset[str] = _RUNTIME_OVERRIDE_BOOL_KEYS | frozenset({
     "target_channel_id",
@@ -67,7 +73,76 @@ _RUNTIME_OVERRIDE_SAFE_KEYS: frozenset[str] = _RUNTIME_OVERRIDE_BOOL_KEYS | froz
     "primary_model",
     "fallback_models",
     "final_fallback_model",
+    "openai_base_url",
+    "openai_default_model",
+    "llm_profiles_file",
 })
+RUNTIME_CONFIG_ALLOWED_KEYS: frozenset[str] = _RUNTIME_OVERRIDE_SAFE_KEYS
+
+current_bot_settings: contextvars.ContextVar[Optional["BotSettings"]] = contextvars.ContextVar(
+    "current_bot_settings", default=None
+)
+current_bot_client: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "current_bot_client", default=None
+)
+
+
+@contextlib.contextmanager
+def use_runtime_settings(settings: Optional["BotSettings"], bot: Any = None):
+    """Temporarily bind active BotSettings (and optional Bot client) for the current execution context."""
+    tok_settings = current_bot_settings.set(settings)
+    tok_bot = current_bot_client.set(bot) if bot is not None else None
+    try:
+        yield
+    finally:
+        if tok_bot is not None:
+            current_bot_client.reset(tok_bot)
+        current_bot_settings.reset(tok_settings)
+
+
+def get_effective_bool_setting(attr_name: str, env_name: str, default: bool = True) -> bool:
+    """Read boolean setting from active ContextVar BotSettings first, falling back to os.getenv."""
+    active = current_bot_settings.get()
+    if active is not None and hasattr(active, attr_name):
+        return bool(getattr(active, attr_name))
+    return _parse_bool(os.getenv(env_name), default=default)
+
+
+def get_effective_channel_id(attr_name: str, env_name: str) -> Optional[int]:
+    """Read optional channel ID from active ContextVar BotSettings first, falling back to os.getenv."""
+    active = current_bot_settings.get()
+    if active is not None and hasattr(active, attr_name):
+        val = getattr(active, attr_name)
+        if not val:
+            return None
+        try:
+            cid = int(val)
+            return cid if cid > 0 else None
+        except (TypeError, ValueError):
+            return None
+    return _parse_optional_channel_id(os.getenv(env_name), env_name, None)
+
+
+def get_effective_owner_ids() -> tuple[int, ...]:
+    """Resolve effective Bot Owner IDs from active BotSettings/bot client, or os.getenv fallback."""
+    active = current_bot_settings.get()
+    base_ids: list[int] = (
+        list(active.bot_owner_ids)
+        if active is not None
+        else list(_parse_int_tuple(os.getenv("BOT_OWNER_IDS")))
+    )
+    bot = current_bot_client.get()
+    if bot is not None:
+        raw_owner_id = getattr(bot, "owner_id", None)
+        if isinstance(raw_owner_id, int) and not isinstance(raw_owner_id, bool) and raw_owner_id > 0:
+            if raw_owner_id not in base_ids:
+                base_ids.append(raw_owner_id)
+        raw_owner_ids = getattr(bot, "owner_ids", None)
+        if raw_owner_ids:
+            for item in raw_owner_ids:
+                if isinstance(item, int) and not isinstance(item, bool) and item > 0 and item not in base_ids:
+                    base_ids.append(item)
+    return tuple(base_ids)
 
 
 def _strip_inline_comment(raw: Optional[str]) -> str:
@@ -188,12 +263,19 @@ class BotSettings:
     game_wiki_dir: str = ""
     enable_board_games: bool = True
     enable_voice_tts: bool = True
+    enable_general_voice_input: bool = False
     enable_safety_guardrail: bool = True
     disable_safety_settings: bool = True
     enable_user_voice_clone: bool = False
+    auto_sync_slash_commands: bool = True
+    disable_prefix_commands: bool = True
     primary_model: str = DEFAULT_PRIMARY_MODEL
     fallback_models: list[str] = field(default_factory=lambda: list(DEFAULT_FALLBACK_MODELS))
     final_fallback_model: str = DEFAULT_FINAL_FALLBACK_MODEL
+    openai_base_url: str = ""
+    openai_api_key: str = ""
+    openai_default_model: str = ""
+    llm_profiles_file: str = "data/llm_profiles.json"
     sliding_window_limit: int = 50
     thread_window_limit: int = 100
     enable_rolling_summary: bool = True
@@ -216,6 +298,8 @@ class BotSettings:
     tts_clone_cooldown_seconds: int = 600
     tts_clone_approval_mode: str = "auto"
     bot_owner_ids: tuple[int, ...] = ()
+    extra_general_channel_ids: tuple[int, ...] = ()
+    chat_debounce_seconds: float = 1.2
 
     @property
     def models_to_try(self) -> list[str]:
@@ -226,10 +310,24 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
     """Build BotSettings from environment variables and validate required keys."""
     discord_token = (os.getenv("DISCORD_BOT_TOKEN") or "").strip()
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    openai_base_url = (os.getenv("OPENAI_BASE_URL") or "").strip().rstrip("/")
+    openai_api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    openai_default_model = (os.getenv("OPENAI_MODEL") or os.getenv("OPENAI_DEFAULT_MODEL") or "").strip()
+    llm_profiles_file = (os.getenv("LLM_PROFILES_FILE") or "data/llm_profiles.json").strip() or "data/llm_profiles.json"
     target_raw = (os.getenv("TARGET_CHANNEL_ID") or "").strip()
 
-    if not discord_token or not gemini_key or not target_raw:
-        raise ValueError("缺少環境變數！請確認 .env 檔案中是否已設定 DISCORD_BOT_TOKEN、GEMINI_API_KEY 與 TARGET_CHANNEL_ID。")
+    has_gemini = bool(gemini_key)
+    has_openai = bool(openai_base_url and openai_default_model)
+    if not discord_token or not target_raw or (not has_gemini and not has_openai):
+        raise ValueError(
+            "缺少環境變數！請確認 .env 檔案中是否已設定 DISCORD_BOT_TOKEN、TARGET_CHANNEL_ID，"
+            "以及 GEMINI_API_KEY（或 OPENAI_BASE_URL ＋ OPENAI_MODEL）。"
+        )
+
+    if openai_base_url:
+        parsed_url = urllib.parse.urlparse(openai_base_url)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+            raise ValueError("OPENAI_BASE_URL 格式不正確，僅支援有效的 http:// 或 https:// 網址。")
 
     try:
         target_channel_id = int(target_raw)
@@ -237,17 +335,28 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         raise ValueError("TARGET_CHANNEL_ID 必須為純數字！請檢查 .env 設定。") from exc
 
     fb_raw = os.getenv("FALLBACK_MODELS", "").strip()
-    fallback_models = (
-        [m.strip() for m in fb_raw.split(",") if m.strip()]
-        if fb_raw
-        else list(DEFAULT_FALLBACK_MODELS)
-    )
-    primary_model = (os.getenv("PRIMARY_MODEL", DEFAULT_PRIMARY_MODEL) or DEFAULT_PRIMARY_MODEL).strip()
+    if fb_raw:
+        fallback_models = [m.strip() for m in fb_raw.split(",") if m.strip()]
+    elif not has_gemini and has_openai:
+        fallback_models = []
+    else:
+        fallback_models = list(DEFAULT_FALLBACK_MODELS)
+
+    primary_raw = (os.getenv("PRIMARY_MODEL") or "").strip()
+    if primary_raw:
+        primary_model = primary_raw
+    elif not has_gemini and has_openai:
+        primary_model = "openai-default"
+    else:
+        primary_model = DEFAULT_PRIMARY_MODEL
+
     final_fb_raw = _strip_inline_comment(os.getenv("FINAL_FALLBACK_MODEL"))
     if final_fb_raw.lower() in ("none", "off", "false", "disable"):
         final_fallback_model = ""
     elif final_fb_raw:
         final_fallback_model = final_fb_raw
+    elif not has_gemini and has_openai:
+        final_fallback_model = ""
     else:
         final_fallback_model = primary_model if "flash-lite" in primary_model.lower() else DEFAULT_FINAL_FALLBACK_MODEL
     tts_api_raw = os.getenv("TTS_API_URL")
@@ -270,6 +379,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         game_wiki_dir=(os.getenv("GAME_WIKI_DIR") or "").strip(),
         enable_board_games=_parse_bool(os.getenv("ENABLE_BOARD_GAMES"), default=True),
         enable_voice_tts=_parse_bool(os.getenv("ENABLE_VOICE_TTS"), default=True),
+        enable_general_voice_input=_parse_bool(os.getenv("ENABLE_GENERAL_VOICE_INPUT"), default=False),
         enable_safety_guardrail=_parse_bool(os.getenv("ENABLE_SAFETY_GUARDRAIL"), default=True),
         disable_safety_settings=_parse_bool(os.getenv("DISABLE_SAFETY_SETTINGS"), default=True),
         enable_user_voice_clone=_parse_bool(
@@ -279,9 +389,15 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
             or os.getenv("ENABLE_VOICE_CLONE"),
             default=False,
         ),
+        auto_sync_slash_commands=_parse_bool(os.getenv("AUTO_SYNC_SLASH_COMMANDS"), default=True),
+        disable_prefix_commands=_parse_bool(os.getenv("DISABLE_PREFIX_COMMANDS"), default=True),
         primary_model=primary_model,
         fallback_models=fallback_models,
         final_fallback_model=final_fallback_model,
+        openai_base_url=openai_base_url,
+        openai_api_key=openai_api_key,
+        openai_default_model=openai_default_model,
+        llm_profiles_file=llm_profiles_file,
         sliding_window_limit=max(10, min(120, _parse_int(os.getenv("SLIDING_WINDOW_LIMIT"), default=50))),
         thread_window_limit=max(20, min(200, _parse_int(os.getenv("THREAD_WINDOW_LIMIT"), default=100))),
         enable_rolling_summary=_parse_bool(os.getenv("ENABLE_ROLLING_SUMMARY"), default=True),
@@ -304,6 +420,8 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         tts_clone_cooldown_seconds=max(0, min(86400, _parse_int(os.getenv("TTS_CLONE_COOLDOWN_SECONDS"), default=600))),
         tts_clone_approval_mode=clone_approval_mode,
         bot_owner_ids=_parse_int_tuple(os.getenv("BOT_OWNER_IDS")),
+        extra_general_channel_ids=_parse_int_tuple(os.getenv("EXTRA_GENERAL_CHANNEL_IDS")),
+        chat_debounce_seconds=max(0.0, min(5.0, _parse_float(os.getenv("CHAT_DEBOUNCE_SECONDS"), default=1.2))),
     )
 
 
@@ -371,6 +489,31 @@ def apply_runtime_overrides(settings: BotSettings, overrides: dict[str, str]) ->
             if models:
                 settings.fallback_models = models
                 applied.append(key)
+            continue
+
+        if key == "openai_base_url":
+            stripped = _strip_inline_comment(raw_str).rstrip("/")
+            if not stripped:
+                settings.openai_base_url = ""
+                applied.append(key)
+            else:
+                parsed_url = urllib.parse.urlparse(stripped)
+                if parsed_url.scheme in ("http", "https") and parsed_url.hostname:
+                    settings.openai_base_url = stripped
+                    applied.append(key)
+            continue
+
+        if key == "openai_default_model":
+            settings.openai_default_model = _strip_inline_comment(raw_str)
+            applied.append(key)
+            continue
+
+        if key == "llm_profiles_file":
+            stripped = _strip_inline_comment(raw_str)
+            if stripped:
+                settings.llm_profiles_file = stripped
+                applied.append(key)
+            continue
 
     return applied
 

@@ -1,4 +1,4 @@
-"""Unit and async UI tests for slim !help embeds, topic resolution, HelpView, and AssistantCog.help_command."""
+"""Unit and async UI tests for slim /help embeds, topic resolution, HelpView, and AssistantCog.help_command."""
 
 import logging
 import sys
@@ -18,9 +18,12 @@ from cogs.assistant_cog import AssistantCog
 from cogs.help_views import HelpView
 from core.config import BotSettings
 from core.help_embeds import (
+    build_admin_help_embed,
     build_help_overview_embed,
     build_help_topic_embed,
     build_system_help_embed,
+    build_tools_help_embed,
+    build_tts_help_embed,
     get_available_help_topics,
     resolve_help_topic_key,
 )
@@ -82,32 +85,33 @@ class TestHelpEmbedsAndTopics(unittest.TestCase):
             settings = _make_settings(mode)
             emb = build_help_overview_embed(settings)
             self.assertLess(_embed_total_len(emb), 1000, f"Overview too long in {mode} mode")
-            self.assertTrue(all(f.inline for f in emb.fields))
+            self.assertTrue(all(not f.inline for f in emb.fields))
+            self.assertNotIn("`", emb.footer.text or "")
 
             combined_text = " ".join(
                 [emb.title or "", emb.description or "", emb.footer.text or ""]
                 + [f"{f.name} {f.value}" for f in emb.fields]
             )
-            for forbidden in ("!setup", "!models", "!reload", "!tts bind"):
+            for forbidden in ("/admin setup", "/admin models", "/admin reload", "/tts bind"):
                 self.assertNotIn(forbidden, combined_text)
 
     def test_available_topics_by_mode(self):
         couple_keys = [t["key"] for t in get_available_help_topics(_make_settings("couple"))]
         self.assertEqual(
             couple_keys,
-            ["overview", "wiki", "game", "tts", "jp", "rpg", "lore", "tools", "admin"],
+            ["overview", "wiki", "game", "tts", "jp", "rpg", "lore", "tools", "tourney", "admin"],
         )
 
         community_keys = [t["key"] for t in get_available_help_topics(_make_settings("community"))]
         self.assertEqual(
             community_keys,
-            ["overview", "wiki", "game", "tts", "rpg", "lore", "tools", "admin"],
+            ["overview", "wiki", "game", "tts", "rpg", "lore", "tools", "tourney", "admin"],
         )
 
         starter_keys = [t["key"] for t in get_available_help_topics(_make_settings("starter"))]
         self.assertEqual(
             starter_keys,
-            ["overview", "rpg", "lore", "tools", "admin"],
+            ["overview", "rpg", "lore", "tools", "tourney", "admin"],
         )
 
     def test_topic_resolution_and_builders(self):
@@ -126,6 +130,11 @@ class TestHelpEmbedsAndTopics(unittest.TestCase):
             ("todo", "tools"),
             ("remind", "tools"),
             ("feedback", "tools"),
+            ("tourney", "tourney"),
+            ("比賽", "tourney"),
+            ("競賽", "tourney"),
+            ("rank", "tourney"),
+            ("排行", "tourney"),
             ("admin", "admin"),
             ("system", "admin"),
             ("setup", "admin"),
@@ -137,37 +146,43 @@ class TestHelpEmbedsAndTopics(unittest.TestCase):
 
         game_emb, game_notice = build_help_topic_embed(couple, "game")
         self.assertIsNone(game_notice)
-        self.assertTrue(any("!play" in f.value for f in game_emb.fields))
-        self.assertTrue(any("!life" in f.value for f in game_emb.fields))
+        self.assertTrue(any("/play" in f.value for f in game_emb.fields))
+        self.assertTrue(any("/life" in f.value for f in game_emb.fields))
 
         jp_emb, jp_notice = build_help_topic_embed(couple, "jp")
         self.assertIsNone(jp_notice)
-        self.assertTrue(any("!card decks" in f.value for f in jp_emb.fields))
-        self.assertTrue(any("!shadow" in f.value for f in jp_emb.fields))
-        self.assertTrue(any("!quiz" in f.value for f in jp_emb.fields))
+        self.assertTrue(any("/card decks" in f.value for f in jp_emb.fields))
+        self.assertTrue(any("/card shadow" in f.value for f in jp_emb.fields))
+        self.assertTrue(any("/card quiz" in f.value for f in jp_emb.fields))
 
         tools_emb, tools_notice = build_help_topic_embed(couple, "tools")
         self.assertIsNone(tools_notice)
-        self.assertTrue(any("!todo" in f.value for f in tools_emb.fields))
-        self.assertTrue(any("!remind" in f.value for f in tools_emb.fields))
-        self.assertTrue(any("!feedback" in f.value for f in tools_emb.fields))
+        self.assertTrue(any("/todo" in f.value for f in tools_emb.fields))
+        self.assertTrue(any("/remind" in f.value for f in tools_emb.fields))
+        self.assertTrue(any("/feedback" in f.value for f in tools_emb.fields))
+
+        tourney_emb, tourney_notice = build_help_topic_embed(couple, "tourney")
+        self.assertIsNone(tourney_notice)
+        tourney_text = " ".join(f.value for f in tourney_emb.fields)
+        for phrase in ("/rank", "/tourney start", "4 人"):
+            self.assertIn(phrase, tourney_text)
 
         admin_emb, admin_notice = build_help_topic_embed(couple, "admin")
         self.assertIsNone(admin_notice)
         admin_text = " ".join(f.value for f in admin_emb.fields)
-        for cmd in ("!setup", "!models", "!reload", "!wiki pending", "!tts channel"):
+        for cmd in ("/admin setup", "/admin models", "/admin reload", "/wiki pending", "/tts channel"):
             self.assertIn(cmd, admin_text)
 
         starter = _make_settings("starter")
         starter_admin_emb, _ = build_help_topic_embed(starter, "admin")
         starter_admin_text = " ".join(f.value for f in starter_admin_emb.fields)
-        self.assertIn("!setup", starter_admin_text)
-        self.assertNotIn("!wiki pending", starter_admin_text)
-        self.assertNotIn("!tts channel", starter_admin_text)
+        self.assertIn("/admin setup", starter_admin_text)
+        self.assertNotIn("/wiki pending", starter_admin_text)
+        self.assertNotIn("/tts channel", starter_admin_text)
 
         sys_emb = build_system_help_embed()
-        self.assertTrue(any("!todo" in f.value for f in sys_emb.fields))
-        self.assertTrue(any("!setup" in f.value for f in sys_emb.fields))
+        self.assertTrue(any("/todo" in f.value for f in sys_emb.fields))
+        self.assertTrue(any("/admin setup" in f.value for f in sys_emb.fields))
 
     def test_disabled_topic_notices(self):
         starter = _make_settings("starter")
@@ -182,6 +197,66 @@ class TestHelpEmbedsAndTopics(unittest.TestCase):
             self.assertIsNotNone(notice)
             self.assertIn(expected_phrase, notice)
             self.assertNotIn("TTS", notice)
+
+    def test_all_topic_embeds_layout_limits_and_consistency(self):
+        for mode in ("couple", "community", "starter"):
+            settings = _make_settings(mode)
+            for topic in get_available_help_topics(settings):
+                emb, notice = build_help_topic_embed(settings, topic["key"])
+                self.assertIsNone(notice, f"Unexpected notice for {mode}/{topic['key']}")
+                self.assertIsNotNone(emb)
+                self.assertLessEqual(len(emb.title or ""), 256)
+                self.assertLessEqual(len(emb.description or ""), 4096)
+                self.assertLessEqual(len(emb.description or ""), 100, f"Description >100 in {mode}/{topic['key']}")
+                self.assertLessEqual(len(emb.fields), 25)
+                self.assertLessEqual(_embed_total_len(emb), 6000)
+                self.assertTrue(all(not f.inline for f in emb.fields), f"Inline field in {mode}/{topic['key']}")
+                for f in emb.fields:
+                    self.assertLessEqual(len(f.name or ""), 256)
+                    self.assertLessEqual(len(f.value or ""), 1024)
+                footer_text = emb.footer.text if emb.footer else ""
+                self.assertTrue(bool(footer_text), f"Missing footer in {mode}/{topic['key']}")
+                self.assertNotIn("`", footer_text, f"Backtick in footer of {mode}/{topic['key']}")
+
+            admin_emb = build_admin_help_embed(settings)
+            self.assertTrue(any("擁有者" in (f.name or "") for f in admin_emb.fields))
+            admin_combined = " ".join(
+                [admin_emb.title or "", admin_emb.description or "", admin_emb.footer.text or ""]
+                + [f"{f.name} {f.value}" for f in admin_emb.fields]
+            )
+            self.assertNotIn("AUTO_SYNC_SLASH_COMMANDS", admin_combined)
+            self.assertNotIn("DISABLE_PREFIX_COMMANDS", admin_combined)
+
+            if settings.enable_voice_tts:
+                tts_emb = build_tts_help_embed(settings)
+                tts_field_names = [f.name or "" for f in tts_emb.fields]
+                self.assertTrue(any("/tts" in n for n in tts_field_names))
+                self.assertTrue(any("/voice" in n for n in tts_field_names))
+                tts_only_field = next(f for f in tts_emb.fields if "/tts" in (f.name or ""))
+                voice_only_field = next(f for f in tts_emb.fields if "/voice" in (f.name or ""))
+                self.assertIsNot(tts_only_field, voice_only_field)
+                self.assertNotIn("/voice", tts_only_field.value)
+                self.assertNotIn("/tts", voice_only_field.value)
+
+            for sys_emb in (build_system_help_embed(), build_system_help_embed(settings)):
+                self.assertLessEqual(len(sys_emb.title or ""), 256)
+                self.assertLessEqual(len(sys_emb.description or ""), 100)
+                self.assertLessEqual(len(sys_emb.fields), 25)
+                self.assertLessEqual(_embed_total_len(sys_emb), 6000)
+                self.assertTrue(all(not f.inline for f in sys_emb.fields))
+                for f in sys_emb.fields:
+                    self.assertLessEqual(len(f.name or ""), 256)
+                    self.assertLessEqual(len(f.value or ""), 1024)
+                sys_footer = sys_emb.footer.text if sys_emb.footer else ""
+                self.assertTrue(bool(sys_footer))
+                self.assertNotIn("`", sys_footer)
+
+        tools_emb = build_tools_help_embed()
+        tools_combined = " ".join(
+            [tools_emb.title or "", tools_emb.description or "", tools_emb.footer.text or ""]
+            + [f"{f.name} {f.value}" for f in tools_emb.fields]
+        )
+        self.assertNotIn("上方分類", tools_combined)
 
 
 class TestHelpViewAndCommand(unittest.IsolatedAsyncioTestCase):

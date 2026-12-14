@@ -1458,6 +1458,47 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
         finally:
             reset_model_cooldowns()
 
+    async def test_audio_disabled_and_url_punctuation_cleanup(self):
+        from core.chat_pipeline import _build_user_message_parts
+        from core.media import _extract_clean_urls
+
+        audio_att = SimpleNamespace(
+            filename="voice-message.ogg",
+            content_type="audio/ogg",
+            size=1024,
+            duration=3.0,
+            read=AsyncMock(return_value=b"OggS\x00\x02"),
+        )
+        msg = SimpleNamespace(
+            author=SimpleNamespace(display_name="Tester"),
+            clean_content="",
+            content="",
+            stickers=[],
+            attachments=[audio_att],
+        )
+        parts = await _build_user_message_parts(
+            msg,
+            include_current_media=True,
+            enable_audio=False,
+            context_label="日常群聊",
+        )
+        text_joined = "\n".join(getattr(p, "text", "") or "" for p in parts)
+        self.assertNotIn("日語/雙語語音訊息", text_joined)
+        self.assertIn("未啟用語音檔辨識", text_joined)
+        self.assertFalse(any(getattr(p, "inline_data", None) is not None for p in parts))
+
+        extracted = _extract_clean_urls(
+            "看這個(https://example.com/a)、還有 https://example.com/b。以及 https://en.wikipedia.org/wiki/Python_(programming_language)！"
+        )
+        self.assertEqual(
+            extracted,
+            [
+                "https://example.com/a",
+                "https://example.com/b",
+                "https://en.wikipedia.org/wiki/Python_(programming_language)",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

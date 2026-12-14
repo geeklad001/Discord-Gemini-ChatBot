@@ -236,7 +236,7 @@ class VoiceSettingsMixin:
             )
             if target_muted:
                 await ctx.send(
-                    "🔇 已設定**不要自動朗讀你打的文字**（改回開啟請輸入 `!voice on` 或從 `!voice` 面板點按鈕；明確使用 `!say` 仍可發聲）。"
+                    "🔇 已設定**不要自動朗讀你打的文字**（改回開啟請輸入 `/voice mute state:on` 或從 `/voice panel` 面板點按鈕；明確使用 `/tts say` 仍可發聲）。"
                 )
             else:
                 await ctx.send("🔊 已恢復**自動朗讀你在文字區打的文字**。")
@@ -244,14 +244,14 @@ class VoiceSettingsMixin:
 
         if self.settings.enable_user_voice_clone:
             clone_msg = (
-                "🔒 語音克隆需經安全轉檔與機器人擁有者審核，無法由 `!voice` 直接註冊。\n"
-                "👉 請改用 `!voiceclone [槽位] [名稱 |] <逐字稿>` 並**夾帶 3～15 秒音檔**送出申請（輸入 `!voiceclone` 可看說明）。"
+                "🔒 語音克隆需經安全轉檔與機器人擁有者審核，無法由 `/voice` 直接註冊。\n"
+                "👉 請改用 `/voice clone_submit` 上傳 **3～15 秒音檔**與逐字稿送出申請（輸入 `/voice clone_guide` 可看說明）。"
             )
         else:
             clone_msg = (
                 "🔒 私人語音克隆僅限機器人擁有者設定，不開放線上註冊或上傳。"
-                "如需申請專屬聲線請直接聯絡機器人擁有者（輸入 `!voiceclone` 查看申請說明），"
-                "或使用 `!voice` 選擇內建／已授權聲線。"
+                "如需申請專屬聲線請直接聯絡機器人擁有者（輸入 `/voice clone_guide` 查看申請說明），"
+                "或使用 `/voice panel` 選擇內建／已授權聲線。"
             )
 
         async def _reset_personal() -> str:
@@ -284,15 +284,15 @@ class VoiceSettingsMixin:
             list_title="🎙️ 可用聲線清單",
             list_f5_header="\n**🎙️ 特色／專屬聲線**",
             list_color=0x38BDF8,
-            list_footer="輸入 !voice 開啟選單、!voice off/on 開關不讀字，或 !voiceclone 了解專屬語音克隆",
-            pitch_invalid_msg="❌ 音高請輸入整數，例如 `!voice pitch +10` 或 `!voice pitch -8`（範圍 `-30..+30`）。",
-            rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `!voice rate +15` 或 `!voice rate -10`（範圍 `-50..+50`）。",
+            list_footer="輸入 /voice panel 開啟選單、/voice mute 開關不讀字，或 /voice clone_guide 了解專屬語音克隆",
+            pitch_invalid_msg="❌ 音高請輸入整數，例如 `/voice pitch hz:10` 或 `/voice pitch hz:-8`（範圍 `-30..+30`）。",
+            rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `/voice rate percent:15` 或 `/voice rate percent:-10`（範圍 `-50..+50`）。",
             pitch_info_prefix="ℹ️ 你目前的音高調整為",
             rate_info_prefix="ℹ️ 你目前的語速調整為",
             pitch_updated_prefix="✅ 已設定你的音高為",
             rate_updated_prefix="✅ 已設定你的語速為",
             switched_prefix="✅ 已切換你的聲線為：",
-            not_found_hint="可用聲線，請輸入 `!voice` 開啟選單或 `!voice list` 查看清單。",
+            not_found_hint="可用聲線，請輸入 `/voice panel` 開啟選單或 `/voice list` 查看清單。",
             clone_reject_msg=clone_msg,
             reset_fn=_reset_personal,
             save_fn=_save_personal,
@@ -392,19 +392,19 @@ class VoiceSettingsMixin:
             list_footer=(
                 "🌸 日語共學模式僅可使用標準日語聲線（如 Nanami / Keita）"
                 if is_jp
-                else "輸入 !voice bot 開啟下拉選單，或 !voice bot [jp] <關鍵字> 直接切換"
+                else "輸入 /voice bot 開啟下拉選單，或 /voice bot action:set value:<關鍵字> 直接切換"
             ),
-            pitch_invalid_msg="❌ 音高請輸入整數，例如 `!voice bot pitch +8` 或 `!voice bot jp pitch -5`。",
-            rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `!voice bot rate +15` 或 `!voice bot jp rate -15`。",
+            pitch_invalid_msg="❌ 音高請輸入整數，例如 `/voice bot action:pitch value:+8` 或 `/voice bot mode:jp action:pitch value:-5`。",
+            rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `/voice bot action:rate value:+15` 或 `/voice bot mode:jp action:rate value:-15`。",
             pitch_info_prefix=f"ℹ️ {bot_name} **{mode_label}**目前的音高為",
             rate_info_prefix=f"ℹ️ {bot_name} **{mode_label}**目前的語速為",
             pitch_updated_prefix=f"✅ 已設定 {bot_name} **{mode_label}**音高為",
             rate_updated_prefix=f"✅ 已設定 {bot_name} **{mode_label}**語速為",
             switched_prefix=f"✅ 已設定 {bot_name} **{mode_label}**聲線為：",
             not_found_hint=(
-                "日語標準聲線，請輸入 `!voice bot jp` 開啟選單或 `!voice bot jp list` 查看清單。"
+                "日語標準聲線，請輸入 `/voice bot mode:jp` 開啟選單或 `/voice bot mode:jp action:list` 查看清單。"
                 if is_jp
-                else "公開聲線，請輸入 `!voice bot` 開啟選單或 `!voice bot list` 查看清單。"
+                else "公開聲線，請輸入 `/voice bot` 開啟選單或 `/voice bot action:list` 查看清單。"
             ),
             clone_reject_msg=(
                 f"🔒 {bot_name} 日語共學聲線僅可使用標準日語聲線。"

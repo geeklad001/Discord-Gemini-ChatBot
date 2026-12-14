@@ -237,7 +237,7 @@ class TestDatabaseAndEngines(unittest.TestCase):
 
         # Bystander message in an empty RPG channel must NOT auto-create a character
         empty_prompt = rpg_engine.format_rpg_context_for_prompt(900, 101, "路人甲")
-        self.assertIn("!rpg join", empty_prompt)
+        self.assertIn("/rpg join", empty_prompt)
         self.assertEqual(rpg_engine.get_all_characters_in_channel(900), [])
         self.assertIsNone(rpg_engine.get_rpg_character(900, 101))
 

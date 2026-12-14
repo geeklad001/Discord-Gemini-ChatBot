@@ -19,6 +19,7 @@ from engines.game_wiki.constants import (
     _WHITESPACE_RE,
     logger,
 )
+from engines.game_wiki.fts import invalidate_fts_index
 from engines.game_wiki.pack import (
     get_active_wiki_pack,
     get_generic_keywords,
@@ -34,7 +35,14 @@ _WIKI_CACHE: dict = {
     "entries": [],          # list[dict]
     "entries_by_id": {},    # dict[str, dict]
 }
+_WIKI_CACHE_VERSION: int = 0
 _CACHE_PATHS: tuple[str, str, str] = ("", "", "")
+
+
+def get_wiki_cache_version() -> int:
+    """回傳目前知識庫快取的版本遞增計數器（供 FTS5 索引快取鍵使用）。"""
+    with _WIKI_LOCK:
+        return _WIKI_CACHE_VERSION
 
 _CSV_URL_PAREN_RE = re.compile(r"\(https?://[^\)]+\)")
 _CSV_TW_TAG_RE = re.compile(r"\(\s*台服\s*\)")
@@ -605,7 +613,7 @@ def load_wiki_entries(force_reload: bool = False) -> list[dict]:
     載入並快取目前生效 pack 的 `*.md` 與角色譯名 CSV 所有知識庫條目。
     當偵測到任何檔案修改時間 (mtime) 或 pack_root 變更時自動熱重載，無須重啟 Bot。
     """
-    global _CACHE_PATHS
+    global _CACHE_PATHS, _WIKI_CACHE_VERSION
     with _WIKI_LOCK:
         paths = resolve_wiki_paths()
         pack_root: Path = paths["pack_root"]
@@ -620,6 +628,8 @@ def load_wiki_entries(force_reload: bool = False) -> list[dict]:
                 _WIKI_CACHE["entries"] = []
                 _WIKI_CACHE["entries_by_id"] = {}
                 _CACHE_PATHS = current_paths
+                _WIKI_CACHE_VERSION += 1
+                invalidate_fts_index()
             return []
 
         md_files = sorted(wiki_dir.glob("*.md"))
@@ -688,6 +698,8 @@ def load_wiki_entries(force_reload: bool = False) -> list[dict]:
         _WIKI_CACHE["entries"] = all_entries
         _WIKI_CACHE["entries_by_id"] = by_id
         _CACHE_PATHS = current_paths
+        _WIKI_CACHE_VERSION += 1
+        invalidate_fts_index()
         display_title = str(pack.get("display_title") or pack.get("pack_name") or "社群知識庫")
         logger.info(
             f"📚 已載入 {display_title} Contextual-LightRAG 知識庫：共 {len(all_entries)} 個條目 "

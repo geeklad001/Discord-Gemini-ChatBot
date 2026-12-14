@@ -1066,7 +1066,7 @@ print("CATALOG_PRIVACY_OK")
         self.assertFalse(allowed_mentions.users)
         self.assertIn("<@9000>", embed.description)
         self.assertIn("聯絡", embed.description)
-        self.assertTrue(any("!voice" in f.value for f in embed.fields))
+        self.assertTrue(any("/voice" in f.value for f in embed.fields))
 
         # 2. !tts clone routes to the same notice embed
         regular_ctx.send.reset_mock()
@@ -1083,10 +1083,11 @@ print("CATALOG_PRIVACY_OK")
         self.assertIn("機器人擁有者", no_owner_embed.description)
         self.assertNotIn("<@>", no_owner_embed.description)
 
-        # 4. COMMANDS.md stays under 2000 chars and includes !voiceclone
+        # 4. COMMANDS.md stays under 2000 chars and includes /voice clone_guide & /voice clone_submit
         commands_doc = (ROOT / "docs" / "COMMANDS.md").read_text(encoding="utf-8")
         self.assertLess(len(commands_doc), 2000)
-        self.assertIn("!voiceclone", commands_doc)
+        self.assertIn("/voice clone_guide", commands_doc)
+        self.assertIn("/voice clone_submit", commands_doc)
 
     def test_f5_server_register_delete_and_token_security(self):
         tts_server_py = ROOT / "services" / "tts_server.py"
@@ -1930,6 +1931,15 @@ finally:
         self.assertEqual(len(routed_voices), len(fast_chunks))
         self.assertTrue(all(v == ("zh-CN-YunxiNeural", 0, -16) for v in routed_voices))
 
+        # 2d. Immediately following pure-Chinese text MUST still use zh-TW-YunJheNeural (not locked out by English routing!)
+        routed_voices.clear()
+        with patch.object(synth, "_stream_edge_once", side_effect=track_stream):
+            _, _, zh_used_fb = await synth.synthesize(
+                "你好，今天天氣很好", "edge:zh-TW-YunJheNeural", rate_pct=0, pitch_hz=0
+            )
+        self.assertFalse(zh_used_fb)
+        self.assertEqual(routed_voices, [("zh-TW-YunJheNeural", 0, 0)])
+
         # 3. Overflow regression test: oversized English clause must still strictly respect max_chunk_chars
         overflow_txt = "Every morning before work, " + "alpha " * 25
         small_chunks = tts_engine.split_into_speech_chunks(overflow_txt.strip(), max_chunk_chars=45)
@@ -2192,7 +2202,7 @@ finally:
                 self.assertNotIn(jargon, desc_default)
                 self.assertNotIn(jargon, footer_default)
             self.assertIn("開啟中", desc_default)
-            self.assertIn("!voiceclone", desc_default)
+            self.assertIn("/voice clone_guide", desc_default)
             self.assertIn("申請與聯絡說明", desc_default)
             settings.enable_user_voice_clone = True
             settings.tts_clone_approval_mode = "auto"
@@ -2460,6 +2470,43 @@ print("SHORT_UTTERANCE_HELPERS_OK")
             )
             self.assertEqual(res.returncode, 0, msg=f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}")
             self.assertIn("SHORT_UTTERANCE_HELPERS_OK", res.stdout)
+
+    async def test_say_admin_bypass_and_join_move_protection_under_require_in_vc(self):
+        bot = MagicMock()
+        bot.is_owner = AsyncMock(return_value=False)
+        bot.user = SimpleNamespace(id=99999)
+        cog = TtsCog(bot, _make_settings(), MagicMock())
+        tts_engine.update_guild_tts_settings(500, require_in_vc=True)
+
+        vc_a = SimpleNamespace(id=3001, name="語音房A", voice_states={111: SimpleNamespace(channel=None)})
+        vc_b = SimpleNamespace(id=3002, name="語音房B", voice_states={})
+        vc_a.voice_states[111] = SimpleNamespace(channel=vc_a)
+        vc = MagicMock()
+        vc.channel = vc_a
+        vc.is_connected.return_value = True
+        vc.move_to = AsyncMock()
+
+        guild = MagicMock()
+        guild.id = 500
+        guild.voice_client = vc
+
+        # 1. Admin outside VC can still use !say under require_in_vc=True
+        fake_pipeline = MagicMock()
+        fake_pipeline.enqueue.return_value = True
+        cog.pipelines[500] = fake_pipeline
+
+        admin_ctx = _make_ctx(user_id=222, guild_id=500, channel_id=1001, administrator=True)
+        admin_ctx.guild = guild
+        await cog.say_command.callback(cog, admin_ctx, text="管理員房外測試")
+        fake_pipeline.enqueue.assert_called_once()
+
+        # 2. Non-admin in another VC CANNOT yank bot away via !join while vc_a has active listeners
+        outside_ctx = _make_ctx(user_id=333, guild_id=500, channel_id=1001)
+        outside_ctx.guild = guild
+        outside_ctx.author.voice = SimpleNamespace(channel=vc_b)
+        await cog.join_command.callback(cog, outside_ctx)
+        vc.move_to.assert_not_awaited()
+        self.assertIn("已開啟同房限制", outside_ctx.send.call_args.args[0])
 
 
 if __name__ == "__main__":

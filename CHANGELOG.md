@@ -4,6 +4,32 @@
 
 ---
 
+## [v2.7.0] - 2026-12-15
+
+本次更新完成 **全模組 19 組 `/` 斜線指令遷移與中英雙語在地化**、**`/help` 視覺排版重構**、**原生 Discord Reply 與防重入對話協調器重構**、**多後端 OpenAI 相容 LLM 與每模型參數檔熱切換**、**社群比賽計分排行與 AI 讀分審核系統**、**知識庫 SQLite FTS5 / BM25 混合檢索**，以及 **多頻道綁定／週期提醒／遙測統計／日語每日推播** 等重大功能升級：
+
+### 🌟 重點新功能與升級
+
+* **⚡ 全模組 19 組 `/` 斜線指令、中英雙語在地化與隱私分級**（[cogs/slash/](cogs/slash/)、[cogs/slash_cog.py](cogs/slash_cog.py)、[cogs/slash/i18n.py](cogs/slash/i18n.py)、[core/config.py](core/config.py)）
+  * **統一斜線指令介面與雙語翻譯**：透過 `SlashCog` 與 `BotCommandTranslator`（`_T(en, zh)`）提供英文預設與繁／簡體中文雙語斜線指令介面，並支援開機自動同步 `AUTO_SYNC_SLASH_COMMANDS`。
+  * **舊 `!` 前綴退場引導與隱私分級**：提供 `DISABLE_PREFIX_COMMANDS` 開關，輸入舊 `!` 前綴時引導改用 `/` 斜線指令；私密類型指令（如 `/todo`、`/feedback`、`/voice clone_submit` 等）全面採用 Ephemeral 回覆，僅操作者自己可見。
+* **📖 `/help` 互動排版與分類卡片視覺重構**（[core/help_embeds.py](core/help_embeds.py)、[cogs/help_views.py](cogs/help_views.py)）
+  * **卡片視覺優化**：`build_help_overview_embed`、`build_help_topic_embed` 與 `HelpView` 改為單欄防折行總覽、統一 `🔒`（私密）／`👁️`（公開）標記與一致頁尾，移除密集括號牆，並拆分管理員／擁有者區塊與 `/tts`／`/voice` 說明區塊。
+* **💬 原生 Discord Reply 回覆、多使用者獨立回覆與防重入協調器重構**（[core/chat/](core/chat/)、[core/chat_pipeline.py](core/chat_pipeline.py)）
+  * **對話管線模組化**：將 `core/chat_pipeline.py` 拆為 `coordinator.py`（`ChannelTurnCoordinator` 防重入與多使用者合併協調）、`dispatch.py`（`build_reply_send_kwargs`、`build_safe_reply_reference` 原生 Reply 派送）、`history.py`、`prompts.py` 與 `cards.py`，支援多使用者獨立回覆與完整回覆鏈上下文。
+* **🔌 多後端 OpenAI 相容 LLM 與每模型參數檔熱切換**（[core/openai_adapter.py](core/openai_adapter.py)、[core/llm_profiles.py](core/llm_profiles.py)、[data/llm_profiles.example.json](data/llm_profiles.example.json)）
+  * **本地／第三方後端支援**：新增非同步 `OpenAI-compatible` 轉接層（支援訊息／工具呼叫轉換、`<think>` 標籤過濾與自訂 `base_url`）與 `ModelProfile` 每模型參數檔（`temperature`、`top_p`、`reasoning_effort`、多模態能力旗標等），支援純本地免 Gemini API Key 啟動，並可透過 `/admin model_use` 與 `/admin model_profile` 即時切換。
+* **🏆 社群比賽計分排行與 AI 讀分審核系統**（[engines/tournament_engine.py](engines/tournament_engine.py)、[cogs/tournament_cog.py](cogs/tournament_cog.py)、[cogs/tournament_views.py](cogs/tournament_views.py)）
+  * **隊伍投稿、AI 視覺讀分與即時排行**：支援 4 人固定隊伍投稿截圖／影片，由 AI 自動視覺讀分並產生持久化審核卡（`TournamentReviewView`、`TournamentEditScoreModal`、`TournamentRejectModal`），提供防跨隊鎖定、`/rank` 40 萬達標線即時排行（`TournamentLeaderboardView`）與 `/tourney` 建賽／補掃描／開獎匯出流程。
+* **🔍 知識庫 SQLite FTS5 / BM25 混合檢索與語境導覽連結排序**（[engines/game_wiki/fts.py](engines/game_wiki/fts.py)、[engines/game_wiki/rag.py](engines/game_wiki/rag.py)、[engines/game_wiki/search.py](engines/game_wiki/search.py)）
+  * **混合檢索與語境排序**：新增記憶體內 SQLite FTS5 / BM25 索引（`tokenize_for_fts`、`query_fts_scores`），依中／英／韓文字集邊界精準斷詞；結合難度、韓服、影片與分數語境進行優先排序，並擴大檢索導覽連結上限。
+* **📅 多頻道綁定 `/channel`、週期提醒 `/remind every`、遙測統計 `/admin stats` 與日語每日推播**（[cogs/reminder_views.py](cogs/reminder_views.py)、[engines/flashcard_daily.py](engines/flashcard_daily.py)）
+  * **頻道、提醒與共學循環強化**：支援多頻道綁定與風格設定（`/channel`）、`daily`／`weekdays`／`weekly`／`monthly` 及定時區間週期提醒（`/remind every` 與 `cogs/reminder_views.py`）、`/admin stats` 運行遙測統計，以及 `DAILY_JP_LESSONS`（N5–N3 單字文法）日語每日推播與對話生詞擷取。
+* **🧪 工程品質與測試驗證**（[pyproject.toml](pyproject.toml)、[.github/workflows/ci.yml](.github/workflows/ci.yml)、[docs/COMMANDS.md](docs/COMMANDS.md)）
+  * **CI 規範與雙模式測試驗證**：新增 `pyproject.toml`（設定 `version = "2.7.0"` 與 Ruff 規則）與 GitHub Actions CI 工作流程（`py_compile`、`ruff check`、預設與 `GAME_WIKI_DIR=""` 獨立模式單元測試），於雙模式下均通過 **243 項單元測試**；並確認 `docs/COMMANDS.md` 維持 `< 2000` 字元（1,759 字元）。
+
+---
+
 ## [v2.6.0] - 2026-12-06
 
 本次更新完成 **雙層長期記憶系統升級**、**長對話上下文視窗與滾動摘要（Scheme A/B/C/D）**、**全功能黑名單 `!blacklist` 機制**，以及 **Discord 底層實作細節隔離與擁有者專用 Ephemeral 卡片**：

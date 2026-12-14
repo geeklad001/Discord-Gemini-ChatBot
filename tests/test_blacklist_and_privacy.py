@@ -467,6 +467,7 @@ class TestBlacklistAndGlobalBlocking(unittest.IsolatedAsyncioTestCase, _Isolated
             enable_game_wiki=False,
             enable_board_games=False,
             enable_voice_tts=False,
+            disable_prefix_commands=False,
             bot_owner_ids=(9000,),
         )
         blocked_user = _make_user(777, "BlockedUser")
@@ -879,10 +880,63 @@ class TestGuildPrivacyIsolation(unittest.IsolatedAsyncioTestCase, _IsolatedDbMix
             admin_text = " ".join(f"{f.name} {f.value}" for f in build_admin_help_embed(settings).fields)
             sys_text = " ".join(f"{f.name} {f.value}" for f in build_system_help_embed(settings).fields)
             for txt in (admin_text, sys_text):
-                self.assertIn("!blacklist", txt)
+                self.assertIn("/blacklist", txt)
                 self.assertNotIn("Git Diff", txt)
                 self.assertNotIn("Flash-Lite", txt)
                 self.assertNotIn("data/imports", txt)
+        finally:
+            await bot.close()
+
+    async def test_todo_and_remind_list_remain_public_for_non_owners(self):
+        settings = _make_settings(bot_owner_ids=(9000,))
+        normal_user = _make_user(101, "NormalUser")
+        bot = commands.Bot(command_prefix="!", intents=discord.Intents.none(), help_command=None)
+        bot.is_owner = AsyncMock(return_value=False)
+        assistant_cog = AssistantCog(bot, settings, MagicMock())
+
+        assistant_db.add_todo("買鮮奶", user_name="NormalUser")
+        assistant_db.add_reminder(
+            1001,
+            normal_user.id,
+            "NormalUser",
+            "2099-01-01T12:00:00+08:00",
+            "開會提醒",
+        )
+
+        def _make_ctx(author):
+            guild = SimpleNamespace(id=500, name="Guild")
+            ch = SimpleNamespace(id=1001, guild=guild)
+            ctx = MagicMock()
+            ctx.author = author
+            ctx.channel = ch
+            ctx.guild = guild
+            ctx.send = AsyncMock(return_value=MagicMock())
+            return ctx
+
+        try:
+            # 1. !todo
+            ctx_todo = _make_ctx(normal_user)
+            await assistant_cog.todo_command.callback(assistant_cog, ctx_todo)
+            kw_todo = ctx_todo.send.call_args.kwargs
+            self.assertIn("embed", kw_todo)
+            self.assertNotIn("view", kw_todo)
+            self.assertIn("買鮮奶", kw_todo["embed"].description)
+
+            # 2. !todo all
+            ctx_todo_all = _make_ctx(normal_user)
+            await assistant_cog.todo_command.callback(assistant_cog, ctx_todo_all, action="all")
+            kw_all = ctx_todo_all.send.call_args.kwargs
+            self.assertIn("embed", kw_all)
+            self.assertNotIn("view", kw_all)
+            self.assertIn("買鮮奶", kw_all["embed"].description)
+
+            # 3. !remind list
+            ctx_rem = _make_ctx(normal_user)
+            await assistant_cog.remind_command.callback(assistant_cog, ctx_rem, time_spec="list")
+            kw_rem = ctx_rem.send.call_args.kwargs
+            self.assertIn("embed", kw_rem)
+            self.assertNotIn("view", kw_rem)
+            self.assertIn("開會提醒", kw_rem["embed"].description)
         finally:
             await bot.close()
 

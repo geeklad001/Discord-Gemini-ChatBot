@@ -5,7 +5,12 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 import discord
 
-from core.config import _parse_bool, _parse_int_tuple, _parse_optional_channel_id, resolve_bot_display_name
+from core.config import (
+    get_effective_bool_setting,
+    get_effective_channel_id,
+    get_effective_owner_ids,
+    resolve_bot_display_name,
+)
 from engines import (
     assistant_db,
     boardgame_engine,
@@ -27,7 +32,7 @@ def _is_msg_author_mod_or_owner(msg: Optional[discord.Message]) -> bool:
     author = getattr(msg, "author", None)
     if author is None:
         return False
-    owner_ids = _parse_int_tuple(os.getenv("BOT_OWNER_IDS"))
+    owner_ids = get_effective_owner_ids()
     author_id = getattr(author, "id", None)
     if author_id is not None:
         try:
@@ -50,8 +55,8 @@ def _get_memory_actor_context() -> tuple[Optional[discord.Message], int, str, bo
     author = getattr(msg, "author", None)
     user_id = int(getattr(author, "id", 0) or 0)
     user_name = getattr(author, "display_name", None) or "共同"
-    is_jp_mode = _parse_bool(os.getenv("ENABLE_JAPANESE_MODE"), default=True)
-    guardrail_on = _parse_bool(os.getenv("ENABLE_SAFETY_GUARDRAIL"), default=True)
+    is_jp_mode = get_effective_bool_setting("enable_japanese_mode", "ENABLE_JAPANESE_MODE", default=True)
+    guardrail_on = get_effective_bool_setting("enable_safety_guardrail", "ENABLE_SAFETY_GUARDRAIL", default=True)
     return msg, user_id, user_name, is_jp_mode, guardrail_on
 
 
@@ -208,12 +213,13 @@ def query_todos() -> str:
     return "\n".join(lines)
 
 
-def set_reminder(target_time_iso: str, reminder_message: str) -> str:
+def set_reminder(target_time_iso: str, reminder_message: str, recurrence: str = "") -> str:
     """
-    設定定時提醒。
+    設定定時提醒（支援單次或週期性重複提醒）。
     參數:
       target_time_iso: 目標提醒時間，必須為 ISO 8601 格式字串（例如 '2026-10-31T15:30:00+08:00'）。必須根據當前台北時間 (UTC+8) 計算。
       reminder_message: 時間到達時要提醒的內容（例如：「出門倒垃圾」、「關火」、「搶票」）。
+      recurrence: 可選重複週期規則，留空為單次提醒；支援 'daily'（每日）、'weekdays'（平日）、'weekly'（每週）、'monthly'（每月）或 'every:2h' / 'every:30m' / 'every:3d'。
     """
     msg = current_discord_msg.get()
     channel_id = msg.channel.id if msg else 0
@@ -228,14 +234,31 @@ def set_reminder(target_time_iso: str, reminder_message: str) -> str:
     if dt <= now:
         return f"設定的時間 {target_time_iso} 已經過去了，請設定未來的時間。"
 
+    norm_rule = ""
+    raw_rec = (recurrence or "").strip()
+    if raw_rec and raw_rec.lower() not in ("none", "off", "once", "單次"):
+        parsed = assistant_db.parse_recurrence_spec(raw_rec)
+        if not parsed:
+            return (
+                f"無法辨識重複週期格式「{raw_rec}」，請使用 daily、weekdays、weekly、monthly "
+                "或 every:2h / every:30m / every:3d。"
+            )
+        norm_rule = parsed
+
     rid = assistant_db.add_reminder(
         channel_id=channel_id,
         user_id=user_id,
         user_name=user_name,
         remind_at_iso=dt.isoformat(),
-        content=reminder_message
+        content=reminder_message,
+        recurrence_rule=norm_rule,
     )
     formatted_time = dt.strftime("%Y-%m-%d %H:%M")
+    if norm_rule:
+        return (
+            f"已設定週期提醒（編號 #{rid}，週期：{norm_rule}）！"
+            f"下次會在 {formatted_time} 提醒 {user_name}：「{reminder_message}」。"
+        )
     return f"已設定提醒（編號 #{rid}）！我會在 {formatted_time} 提醒 {user_name}：「{reminder_message}」。"
 
 
@@ -301,8 +324,7 @@ def add_flashcard_card(
     elif user_id:
         deck = flashcard_engine.get_user_active_deck(user_id)
     else:
-        is_jp_mode = _parse_bool(os.getenv("ENABLE_JAPANESE_MODE"), default=True)
-        default_box = "⭐ 兩人的日常收藏" if is_jp_mode else "📚 預設單字收集箱"
+        default_box = flashcard_engine.get_default_inbox_deck_name()
         deck = flashcard_engine.get_or_create_deck(default_box)
 
     card = flashcard_engine.add_card(
@@ -389,9 +411,9 @@ def _resolve_tool_channel_id(msg: Optional[discord.Message], *, for_lifesim: boo
         if boardgame_engine.get_latest_game_in_channel(cid, include_finished_hours=4) is not None:
             return cid
 
-    is_jp_mode = _parse_bool(os.getenv("ENABLE_JAPANESE_MODE"), default=True)
-    tts_cid = _parse_optional_channel_id(os.getenv("TTS_CHANNEL_ID"), "TTS_CHANNEL_ID", None)
-    target_cid = _parse_optional_channel_id(os.getenv("TARGET_CHANNEL_ID"), "TARGET_CHANNEL_ID", None)
+    is_jp_mode = get_effective_bool_setting("enable_japanese_mode", "ENABLE_JAPANESE_MODE", default=True)
+    tts_cid = get_effective_channel_id("tts_channel_id", "TTS_CHANNEL_ID")
+    target_cid = get_effective_channel_id("target_channel_id", "TARGET_CHANNEL_ID")
     if is_jp_mode and tts_cid and cid == tts_cid and target_cid:
         if for_lifesim:
             if lifesim_engine.get_active_life_run(target_cid, user_id=uid) is not None:
@@ -665,7 +687,7 @@ def lifesim_decide(decision: str) -> str:
     channel_id = _resolve_tool_channel_id(msg, for_lifesim=True)
     active = lifesim_engine.get_active_life_run(channel_id, msg.author.id)
     if not active:
-        return "🌍 你目前在此頻道還沒有進行中的《80億分之1》人生。想立即投胎嗎？可以直接告訴我或輸入 `!play 1in8b`！"
+        return "🌍 你目前在此頻道還沒有進行中的《80億分之1》人生。想立即投胎嗎？可以直接告訴我或使用 `/life`（或 `/play game:1in8b`）！"
 
     raw = (decision or "").strip()
     low = raw.lower()
@@ -726,7 +748,7 @@ def lifesim_atlas() -> str:
         return "❌ 無法取得目前 Discord 頻道上下文。"
     entries = lifesim_engine.get_user_country_dex(msg.author.id)
     if not entries:
-        return f"🗺️ {msg.author.display_name} 目前還沒有解鎖任何國家（0 / 197）。快輸入 `!play 1in8b` 投胎一次吧！"
+        return f"🗺️ {msg.author.display_name} 目前還沒有解鎖任何國家（0 / 197）。快使用 `/life`（或 `/play game:1in8b`）投胎一次吧！"
     top = "、".join(f"{e['country_name']}({e['runs_count']}次)" for e in entries[:12])
     more = f" 等共 {len(entries)} 國" if len(entries) > 12 else ""
     return f"🗺️ {msg.author.display_name} 的《80億分之1》世界國家圖鑑：已解鎖 **{len(entries)} / 197** 國（{top}{more}）。"
@@ -743,7 +765,7 @@ def submit_user_feedback(
     一般日常閒聊、情緒抱怨或單純知識問答請勿呼叫此工具。
     參數:
       category: 回饋分類，可填 'wiki'（知識庫資料錯誤或缺失）、'bug'（功能異常/報錯）、'feature'（功能建議或新點子許願）、'ux'（體驗/排版/語氣改善）、'other'（其他）。
-      summary: 一句話簡短標題摘要（80 字內，例如「聖誕工坊 R6 配額與實測不符」或「建議新增某某功能」）。
+      summary: 一句話簡短標題摘要（80 字內，例如「某條目設定與最新實測不符」或「建議新增某某功能」）。
       detail: 完整問題說明、修正依據或具體建議內容。
     """
     msg = current_discord_msg.get()
@@ -774,7 +796,7 @@ def submit_user_feedback(
             "回覆時請簡短確認即可，不要 @提及或點名回報者。"
         )
     if status == "rate_limited":
-        return "剛剛才剛記錄過一筆回饋，請稍候片刻再記錄下一筆（或直接使用 !feedback 指令）。"
+        return "剛剛才剛記錄過一筆回饋，請稍候片刻再記錄下一筆（或直接使用 `/feedback submit` 指令）。"
     return "回饋內容為空，無法記錄。"
 
 

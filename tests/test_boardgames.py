@@ -238,6 +238,7 @@ class TestBoardGames(unittest.TestCase):
             updated, note, taunt = asyncio.run(cog._pick_and_apply_llm_move(g))
         self.assertEqual(updated["move_count"], 2)
         self.assertIn("C3", note)
+        self.assertNotIn("m1", note)
         self.assertNotIn("這步不錯吧", note)
         self.assertIn("這步不錯吧", taunt)
 
@@ -337,6 +338,41 @@ class TestBoardGames(unittest.TestCase):
 
         g_norm = bg.create_game(300, "othello", "pve", 1, "Alice", "normal", bot_name="革命群專屬機器人")
         self.assertTrue(g_norm["p2_name"].startswith("革命群專屬機器人（"))
+
+    def test_play_command_1in8b_hybrid_mode(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        from cogs.boardgame_cog import BoardGameCog
+        from core.config import BotSettings
+
+        settings = BotSettings(
+            env_file=".env",
+            bot_instance_name="TestBot",
+            discord_bot_token="t",
+            gemini_api_key="k",
+            target_channel_id=310,
+        )
+        life_cog = SimpleNamespace(start_life_and_send=AsyncMock())
+        bot = MagicMock()
+        bot.get_cog.side_effect = lambda name: life_cog if name == "LifeSimCog" else None
+        cog = BoardGameCog(bot, MagicMock(), settings, MagicMock())
+
+        typing_cm = MagicMock()
+        typing_cm.__aenter__ = AsyncMock(return_value=None)
+        typing_cm.__aexit__ = AsyncMock(return_value=False)
+        ch = SimpleNamespace(id=310, typing=lambda: typing_cm)
+        ctx = SimpleNamespace(
+            channel=ch,
+            guild=None,
+            author=SimpleNamespace(id=1, display_name="Alice"),
+            message=SimpleNamespace(mentions=[]),
+            send=AsyncMock(),
+        )
+        asyncio.run(cog.play_command.callback(cog, ctx, args="1in8b hybrid 未來"))
+        life_cog.start_life_and_send.assert_awaited_once()
+        kw = life_cog.start_life_and_send.call_args.kwargs
+        self.assertEqual(kw["story_mode"], "hybrid")
+        self.assertEqual(kw["era"], "future_2050")
 
 
 if __name__ == "__main__":

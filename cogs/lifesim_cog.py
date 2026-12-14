@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import discord
 from discord.ext import commands
@@ -13,7 +13,7 @@ from google import genai
 from google.genai import types
 
 from core.access_control import GuardedView
-from core.chat_pipeline import is_target_channel
+from core.chat_pipeline import build_reply_send_kwargs, is_target_channel
 from core.config import BotSettings, resolve_bot_display_name, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
 from engines import lifesim_engine as ls
@@ -88,7 +88,7 @@ def build_leaderboard_embed(metric: str = "age", rows: Optional[list[dict]] = No
     if not data:
         return discord.Embed(
             title=title,
-            description=f"{subtitle}\n\n目前尚無完整紀錄，快輸入 `!life` 展開你的全球人生吧！",
+            description=f"{subtitle}\n\n目前尚無完整紀錄，快輸入 `/life` 展開你的全球人生吧！",
             color=color,
         )
 
@@ -128,7 +128,7 @@ def build_leaderboard_embed(metric: str = "age", rows: Optional[list[dict]] = No
         description=truncate_embed_text("\n".join(lines), max_len=3800),
         color=color,
     )
-    embed.set_footer(text="輸入 !life top [age|comeback|dex] 或點擊下方按鈕切換榜單")
+    embed.set_footer(text="輸入 /life action:top 或點擊下方按鈕切換榜單")
     return embed
 
 
@@ -265,7 +265,7 @@ def build_atlas_embed(target_user: discord.abc.User, entries: list[dict]) -> dis
     if not entries:
         return discord.Embed(
             title=f"🗺️ {target_user.display_name} 的世界國家圖鑑（0 / {ls.TOTAL_COUNTRIES_COUNT}）",
-            description="還沒有在《80億分之1》出生或移居過任何國家！輸入 `!life` 或點擊「🌍 80億分之1」開始你的第一場投胎體驗吧。",
+            description="還沒有在《80億分之1》出生或移居過任何國家！輸入 `/life` 或點擊「🌍 80億分之1」開始你的第一場投胎體驗吧。",
             color=0x3498DB,
         )
     top_lines = [
@@ -373,7 +373,7 @@ class LifeSimSetupView(GuardedView):
 
     async def _check_owner(self, interaction: discord.Interaction) -> bool:
         if self.owner_id and interaction.user.id != self.owner_id:
-            await interaction.response.send_message("ℹ️ 請輸入 `!life` 或 `!play` 開啟你自己的設定面板，才不會點到別人的喔！", ephemeral=True)
+            await interaction.response.send_message("ℹ️ 請輸入 `/life` 或 `/play` 開啟你自己的設定面板，才不會點到別人的喔！", ephemeral=True)
             return False
         return True
 
@@ -596,7 +596,7 @@ class LifeSimActiveView(GuardedView):
     def _make_choice_cb(self, idx: int):
         async def _cb(interaction: discord.Interaction):
             if interaction.user.id != self.owner_id:
-                await interaction.response.send_message("ℹ️ 這段人生屬於原玩家，輸入 `!life` 或 `!play 1in8b` 可開啟你自己的投胎！", ephemeral=True)
+                await interaction.response.send_message("ℹ️ 這段人生屬於原玩家，輸入 `/life` 或 `/play game:1in8b` 可開啟你自己的投胎！", ephemeral=True)
                 return
             lock = self.cog._get_run_lock(self.run_id)
             if lock.locked():
@@ -616,7 +616,7 @@ class LifeSimActiveView(GuardedView):
 
     async def _on_custom_action(self, interaction: discord.Interaction):
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message("ℹ️ 這段人生屬於原玩家，輸入 `!life` 可開啟你自己的投胎！", ephemeral=True)
+            await interaction.response.send_message("ℹ️ 這段人生屬於原玩家，輸入 `/life` 可開啟你自己的投胎！", ephemeral=True)
             return
         await interaction.response.send_modal(
             LifeSimCustomDecisionModal(self.cog, self.run_id, self.owner_id, self)
@@ -906,6 +906,7 @@ class LifeSimCog(commands.Cog):
         include_birth_cert: bool = False,
         content_text: Optional[str] = None,
         skip_llm_epitaph: bool = False,
+        reply_to: Any = None,
     ) -> discord.Message:
         unlocked = len(await asyncio.to_thread(ls.get_user_country_dex, run["user_id"]))
         llm_epitaph = ""
@@ -938,10 +939,11 @@ class LifeSimCog(commands.Cog):
             png_bytes = await asyncio.to_thread(ls.render_birth_certificate_png, run)
             files.append(discord.File(io.BytesIO(png_bytes), filename="birth_cert.png"))
 
+        reply_kw = build_reply_send_kwargs(reply_to, channel)
         if files:
-            sent = await channel.send(content=clean_content, files=files, embed=embed, view=view)
+            sent = await channel.send(content=clean_content, files=files, embed=embed, view=view, **reply_kw)
         else:
-            sent = await channel.send(content=clean_content, embed=embed, view=view)
+            sent = await channel.send(content=clean_content, embed=embed, view=view, **reply_kw)
         view.message = sent
         return sent
 

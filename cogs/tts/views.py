@@ -223,7 +223,7 @@ class _BaseVoiceSelectView(GuardedView):
 class VoiceSelectView(_BaseVoiceSelectView):
     """Interactive personal voice & speed/pitch selector open to all users (no clone upload)."""
 
-    _not_owner_error = "❌ 這不是你的聲線設定選單，請自己輸入 `!voice` 開啟選單。"
+    _not_owner_error = "❌ 這不是你的聲線設定選單，請自己輸入 `/voice panel` 開啟選單。"
 
     def __init__(
         self,
@@ -250,16 +250,16 @@ class VoiceSelectView(_BaseVoiceSelectView):
         if getattr(self.cog.settings, "enable_user_voice_clone", False):
             if getattr(self.cog.settings, "tts_clone_approval_mode", "auto") == "manual":
                 clone_note = (
-                    "支援 `!voiceclone` 申請專屬克隆聲線"
-                    "（夾帶 3～15 秒清晰音檔＋逐字稿，待擁有者審核通過後啟用；輸入 `!voiceclone` 查看教學）"
+                    "支援 `/voice clone_submit` 申請專屬克隆聲線"
+                    "（上傳 3～15 秒清晰音檔＋逐字稿，待擁有者審核通過後啟用；輸入 `/voice clone_guide` 查看教學）"
                 )
             else:
                 clone_note = (
-                    "支援 `!voiceclone` 自助建立私人克隆聲線"
-                    "（夾帶 3～15 秒清晰音檔＋逐字稿，安檢通過立即啟用；輸入 `!voiceclone` 查看教學）"
+                    "支援 `/voice clone_submit` 自助建立私人克隆聲線"
+                    "（上傳 3～15 秒清晰音檔＋逐字稿，安檢通過立即啟用；輸入 `/voice clone_guide` 查看教學）"
                 )
         else:
-            clone_note = "想使用自訂角色聲線？可輸入 `!voiceclone` 查看申請與聯絡說明"
+            clone_note = "想使用自訂角色聲線？可輸入 `/voice clone_guide` 查看申請與聯絡說明"
 
         embed = discord.Embed(
             title="🎙️ 個人語音聲線設定",
@@ -268,7 +268,7 @@ class VoiceSelectView(_BaseVoiceSelectView):
                 f"• **語速 / 音高**：`{rate_str}` / `{pitch_str}`\n"
                 f"• **自動代說朗讀**：{mute_note}\n"
                 f"• **專屬語音克隆**：{clone_note}\n"
-                "• **微調指令**：`!voice rate <-50..+50>`、`!voice pitch <-30..+30>`、`!voice off` / `!voice on`、`!voice reset`"
+                "• **微調指令**：`/voice rate <-50..+50>`、`/voice pitch <-30..+30>`、`/voice mute`（`off`/`on`）、`/voice reset`"
             ),
             color=0x38BDF8,
         )
@@ -370,7 +370,7 @@ class VoiceSelectView(_BaseVoiceSelectView):
 class BotVoiceSelectView(_BaseVoiceSelectView):
     """Interactive guild-wide Bot AI voice & speed/pitch selector (Edge-TTS + public F5-TTS only)."""
 
-    _not_owner_error = "❌ 這不是你開啟的設定選單，請自行輸入 `!voice bot` 或 `!botvoice` 開啟選單。"
+    _not_owner_error = "❌ 這不是你開啟的設定選單，請自行輸入 `/voice bot` 開啟選單。"
 
     def __init__(
         self,
@@ -420,7 +420,7 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
             )
 
         lines.append(
-            "• **微調指令**：`!voice bot rate <-50..+50>`、`!voice bot pitch <-30..+30>`、`!voice bot jp ...`、`!voice bot reset`"
+            "• **微調指令**：`/voice bot action:rate`、`/voice bot action:pitch`、`/voice bot mode:jp`、`/voice bot action:reset`"
         )
         embed = discord.Embed(
             title=f"🤖 {self.bot_name} 的語音聲線設定"[:250],

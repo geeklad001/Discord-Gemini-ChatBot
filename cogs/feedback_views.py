@@ -59,7 +59,7 @@ def build_feedback_list_embed(
     )
 
     if not page_items:
-        body = "目前這個分類與狀態下還沒有任何回饋紀錄。\n💬 可直接用自然語言告訴我「建議...」或「這裡有錯」，或輸入 `!feedback <內容>` 提交。"
+        body = "目前這個分類與狀態下還沒有任何回饋紀錄。\n💬 可直接用自然語言告訴我「建議...」或「這裡有錯」，或使用 `/feedback submit` 提交。"
         color = 0x95A5A6
     else:
         blocks: list[str] = []
@@ -101,7 +101,7 @@ def build_feedback_list_embed(
         color=color,
     )
     embed.set_footer(
-        text=f"第 {safe_page + 1} / {total_pages} 頁 ｜ 查看詳情：!feedback view <編號> ｜ 提交：直接告訴我建議/錯誤或 !feedback <內容>"
+        text=f"第 {safe_page + 1} / {total_pages} 頁 ｜ 查看詳情：/feedback view <編號> ｜ 提交：直接告訴我建議/錯誤或 /feedback submit"
     )
     return embed
 

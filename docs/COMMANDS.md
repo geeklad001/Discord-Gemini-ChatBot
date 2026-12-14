@@ -1,45 +1,35 @@
 # 🌸 GeminiBot 全功能指令手冊
 
-無表格（<2000字）。支援看圖/貼圖/網址/3分內短片/YT與語音，可記住/提醒/待辦/回報。
+無表格（<2000字）。全面使用 19 組 `/` 斜線指令（開機自動同步；輸入舊 `!` 前綴會提示改用 `/`；部分指令採私密回覆僅自己可見）。可看圖/貼圖/網址/3分短片/YT與語音。
 
 ---
 
-📋 **待辦、提醒與回饋 (!todo / !remind / !feedback)**
-• `!todo` / `add <項>` / `done <#>` / `del <#>` / `all`
-• `!remind 10m 關火` / `18:30 倒垃圾` / `!reminds` / `!remind del <#>`
-• `!feedback [分類] <內容>`（`!fb`/`!回報`/`!建議`）：提建議（回覆可帶脈絡）
-• `!feedback list` / `view <#>`（公開）｜ **管理**：`done`/`triage`/`close`/`export`
+📋 **待辦、提醒與回饋 (`/todo` / `/remind` / `/feedback`)**
+• `/todo list|add|done|del`（私密）｜`/remind add|every|list|del`（公開）
+• `/feedback submit|list|view`（私密）｜**管**：`/admin feedback_manage`（`done`/`triage`/`close`/`export`）
 
-🧠 **長期記憶 (!memory)**
-• `!memory [me|shared]`：查記憶 ｜ `!remember [shared|me] <內容>` ｜ `!memory edit <#> <新內容>` ｜ `!forget <#>`（共用可共管）
+🧠 **長期記憶 (`/memory`)**
+• `/memory list [scope]` / `add [scope]` / `edit` / `del`（公開，支援共用共識與個人專屬）
 
-🗡️ **RPG 跑團與組隊 (!rpg / !party / !sheet / !roll)**
-• `!rpg start [主題]`：開串跑團（附 **🎲 檢定按鈕**，點擊續寫）
-• `!rpg join`/`leave` / `!party kick @隊友`：入退隊 ｜ `!party`：小隊面板
-• `!sheet [文字/檔]`：視覺角色卡（依題材換色）｜ `!rpg`：個人狀態
-• `!roll [骰子]`：擲骰（`!roll 2d6`）｜ `!rpg reset`：重置本局
+🗡️ **RPG 跑團與組隊 (`/rpg`)**
+• `/rpg start [topic]`（附🎲按鈕）｜`join`/`leave`/`kick`/`party`｜`sheet`｜`status`｜`roll`｜`rename`/`set_class`/`reset`
 
-💾 **存讀檔與設定集 (!save / !load / !note / !lore)**
-• `!save <名>`/`!load <名>`/`!saves`/`!rpg delsave <名>`：全隊進度
-• `!note <線索>`/`!journal`/`!rpg delnote <#>`：冒險手記
-• `!lore` / `add 詞|內容` / `import` / `del <#>` / `clear`
+💾 **存讀檔與設定集 (`/rpg` / `/lore`)**
+• `/rpg save`/`load`/`saves`/`del_save`｜`/rpg note`/`journal`/`del_note`｜`/lore list|add|import|del|clear`
 
-🌸 **日語單字、跟讀與搶答 (!card / !shadow / !quiz)**
-• `!card [牌組]`：互動字卡（原音/TTS/圖卡/解說/`🎙️ 跟讀`/複習）
-• `!shadow [日文]`：口說評測（日語頻可傳語音）
-• `!card add <詞>`/`decks`(`!decks`)/`import`/`generate`｜`!quiz [組] [數]`
+🌸 **日語單字、每日推播與跟讀 (`/card`)**
+• `/card study|due [deck]`（含`⭐ 存成單字卡`）｜`/card daily [status|on|off|now]`
+• `/card shadow`（口說評測）｜`/card add`/`decks`/`set_deck`/`new_deck`/`del_deck`/`import`/`generate`｜`/card quiz`
 
-🔊 **語音朗讀與聲線 (!join / !voice / !botvoice / !tts)**
-• `!join`/`!leave`(`!dc`)/`!say <字>`/`!skip`：進出房與代說
-• `!voice`（`off/on`不讀字）｜`!voice bot [jp]`（`!botvoice`）｜`!voiceclone`：克隆
-• `!tts status`/`channels`/`mute`｜**管理**：`channel`/`bind`/`ai`/`proxy`/`vconly`
-• **擁有者**：`!tts preload`/`keepalive`/`unload`/`reloadvoices`
+🔊 **語音朗讀與聲線 (`/tts` / `/voice`)**
+• `/tts join`/`leave`/`say`/`skip`/`status`/`channels`｜`/voice panel|set|rate|pitch|mute|reset|list|bot`
+• `/voice clone_guide`（公開教學）/`/voice clone_submit`（私密上傳）/`clone_manage`｜**管**：`/tts channel|bind|unbind|ignore|toggle|clear`｜**主**：`/tts owner`
 
-🎮 **桌遊大廳與 80 億分之 1 (!play / !life)**
-• `!play`：黑白/西洋/四子/五子棋（`!m <座標>`）｜ `!life [top|atlas]`：80億分之1
+🎮 **桌遊大廳與 80 億分之 1 (`/play` / `/move` / `/life`)**
+• `/play`：黑白/西洋/四子/五子棋（`/move <座標>`）｜`/life [start|top|atlas]`：80億分之1
 
-📚 **知識庫與系統 (!wiki / !help / !setup / !reload / !models / !blacklist)**
-• `!wiki [詞]`（`!圖鑑`）：查設定，含按鈕、`目錄`/`add`/`import`/`replace`/`list`/`del`、`pending`
-• `!help [分類]`：選單（`wiki`/`game`/`tts`/`jp`/`rpg`/`lore`/`tools`/`admin`）
-• `!blacklist [add|remove|list]`（`!bl`/`!黑名單`）：封鎖成員（擁有者可 `global`）
-• `!setup [check]`｜`!reload` / `!models` / `!reset [undo]`（`!unreset`）/ `!context [clear]`（詳情僅擁有者可見）
+📚 **知識庫、賽事、頻道與系統 (`/wiki` / `/rank` / `/tourney` / `/channel` / `/admin`)**
+• `/wiki search|browse|add|replace|import|list|del|pending`｜`/help [topic]`
+• `/rank [me] [page]`：查排行｜**管** `/tourney start|status|pending|scan|manual|rename|revoke|dq|awards|close`
+• `/channel list|bind|unbind|flag|style`｜`/blacklist list|add|remove`
+• `/admin setup|reload|reset|context|models|model_use|model_profile|stats|wiki_pending|sync`

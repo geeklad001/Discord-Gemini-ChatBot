@@ -477,13 +477,13 @@ def add_community_wiki_entries(entries_to_add: list[dict], author_name: str = ""
             remaining = max(0, max_total - existing_count)
             raise ValueError(
                 f"群友補充知識庫已達總數上限 {max_total} 筆（目前 {existing_count} 筆，僅剩 {remaining} 筆空間），"
-                "請先使用 `!wiki del <編號>` 清理舊條目後再試。"
+                "請先使用 `/wiki del` 清理舊條目後再試。"
             )
 
         if not existing_text:
             existing_text = (
                 f"# {display_title} — 社群補充知識庫 (Community Contributions)\n"
-                "> 本檔案由伺服器成員透過 `!wiki add`、`!wiki import` 與 `!wiki replace` 指令共同編輯維護，修改後自動熱重載生效。\n"
+                "> 本檔案由伺服器成員透過 `/wiki add`、`/wiki import` 與 `/wiki replace` 指令共同編輯維護，修改後自動熱重載生效。\n"
             )
 
         next_num = _get_next_contrib_id()
@@ -619,7 +619,7 @@ def replace_wiki_entry_with_community_hotfix(
         if target_entry is None:
             return {
                 "success": False,
-                "error": f"找不到與「{target_q}」相符的既有知識庫條目，請先用 `!wiki <關鍵字>` 確認條目 ID。",
+                "error": f"找不到與「{target_q}」相符的既有知識庫條目，請先用 `/wiki search` 確認條目 ID。",
             }
 
         base_name = _sanitize_yaml_scalar(target_entry.get("name_zh") or target_entry["id"])

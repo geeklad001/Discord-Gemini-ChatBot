@@ -522,12 +522,52 @@ def _expand_lightrag_relations(
     return [by_id[r] for r in candidate_rel_ids[:2]]
 
 
+def _focus_lore_candidates(scored: list[tuple[float, dict]], ctx: dict) -> None:
+    """短問句先找標題中的實體，再用限定詞區分同一實體的機制、章節與故事。"""
+    query = ctx["text_lower"]
+    if len(query) > 80:
+        return
+    topics = {
+        kw.lower() for _, entry in scored for kw in entry.get("keywords", [])
+        if isinstance(kw, str) and len(kw) >= 3 and kw.lower() in query
+        and kw.lower() not in ctx["generic_keywords"] and kw.lower() not in ctx["modifier_tokens"]
+        and kw.lower() in (entry.get("name_zh") or "").lower()
+        and re.search(r"[一-鿿가-힣]", kw)
+    }
+    if not topics:
+        return
+    story = any(word in query for word in ("故事", "劇情", "主線", "身世"))
+    tactic = any(word in query for word in ("怎麼打", "打法", "攻略", "對策"))
+    details = set(re.findall(r"(?=([一-鿿]{2}))", query))
+    chapters = set(re.findall(r"ep\d+", query))
+
+    def priority(item: tuple[float, dict]) -> tuple:
+        entry = item[1]
+        title = (entry.get("name_zh") or "").lower()
+        match = max((len(t) for t in topics if t in title), default=0)
+        if not match:
+            return (0,)
+        is_story = entry["category"] == "story_arc"
+        return (
+            match, story and is_story, tactic and not is_story,
+            sum(word in title for word in details),
+            any(ch in entry["body"].lower() for ch in chapters),
+        )
+
+    # 保留同分時的知識包排序，不改動社群熱修補的優先序。
+    positions = [i for i, (_, e) in enumerate(scored) if e["category"] != "community_contrib"]
+    ordered = sorted((scored[i] for i in positions), key=priority, reverse=True)
+    for index, pair in zip(positions, ordered):
+        scored[index] = pair
+
+
 def search_wiki_entries(
     query_text: str,
     max_slang: int = 8,
     max_lore: int = 4,
     expand_lightrag: bool = True,
     allow_bare_chapter_disambig: bool = True,
+    focus_lore: bool = False,
 ) -> dict:
     """
     混合式精準檢索 + LightRAG 1-hop 實體關聯展開 + CRAG 精準度評分 + 三維座標消歧義：
@@ -594,6 +634,8 @@ def search_wiki_entries(
 
     scored_slang.sort(key=lambda x: (-x[0], x[1]["id"]))
     scored_lore.sort(key=_entry_rank_key)
+    if focus_lore:
+        _focus_lore_candidates(scored_lore, query_ctx)
 
     slang_hits = [item[1] for item in scored_slang[:max_slang]]
     lore_hits = [item[1] for item in scored_lore[:max_lore]]

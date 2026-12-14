@@ -2,7 +2,7 @@
 
 專為 Discord 好友群、社群跑團與日語共學打造的免費自架 AI 機器人！連接 Google AI Studio 的 **Gemini Flash-Lite（免費額度友善＋多代 Flash-Lite 自動輪替保底）**，免信用卡、不用寫程式，就能一次擁有**多模態聊天、語音頻道朗讀、互動桌遊與 80 億分之 1 人生模擬、TRPG 跑團、日語雙頻道與單字卡、遊戲黑話圖鑑，以及長期記憶與定時提醒**！
 
-> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.7.0)](CHANGELOG.md)
+> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.7.1)](CHANGELOG.md)
 
 ---
 
@@ -57,6 +57,7 @@
 
 ### 6. 📚 可插拔遊戲／社群知識庫（`/wiki` ＋ `GAME_WIKI_DIR`）
 * **專為輕量模型打造的防幻覺檢索**：內建 `data/game_wiki_example/` 範例知識包，並支援透過 `.env` 的 `GAME_WIKI_DIR`（或 `data/wiki_dir.local`）掛載任何外部私有／公開知識庫（支援 `wiki_pack.json`、`prompt_rules.md`、`pack_hooks.py` 與 `resource_links` 多連結攻略導覽）；文字或圖片提問時會先由 Python 自動預檢索並注入精準事實（圖片支援兩階段 OCR 提取畫面文字與外文縮寫），大幅降低模型亂猜風險。
+* **自動檢索篇幅**：短問句會依標題中的專名和提問細節排序，最多帶入 3 筆主要長篇條目。一般提問以 5,900 字元為目標，找影片或來源時提高至 8,000，故事、群組總覽或圖片提問則為 10,000。超出時先減少延伸連結與背景資料，再摘錄次要條目。為保留核心證據、OCR、社群熱修補及防幻覺規則，必要時可超出目標。此限制只適用於對話自動檢索，不影響 \`/wiki\` 手動查詢。
 * **互動圖鑑＋群友共編待審機制**：輸入 `/wiki search`（支援關鍵字自動補全）或 `/wiki browse` 即可分頁瀏覽；群友可用圖卡上的 **`🖼️ 引用攻略圖`**（附完整出處與跨服隱私保護）、**`➕ 投稿新詞條`**／**`📝 建議修改 / 勘誤`** 按鈕表單，或用 `/wiki add` / `/wiki import`（貼文或傳 `.txt`/`.md`）與 `/wiki replace` 提交提案（預設進入 `WIKI_REQUIRE_APPROVAL` 待審佇列並產生 Git Diff，由管理員透過 `/wiki pending`（或 `/admin wiki_pending`）面板或 `scripts/export_wiki_pending.py` 離線審閱後熱重載生效）。
 
 ### 7. 🧠 長期記憶、對話脈絡、待辦清單、定時提醒與回饋信箱（`/memory` / `/admin` / `/todo` / `/remind` / `/feedback`）

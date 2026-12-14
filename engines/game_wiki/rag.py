@@ -54,6 +54,7 @@ def is_game_or_korean_context(text: str) -> bool:
     return any(str(trig).lower() in t_lower for trig in triggers if str(trig).strip())
 
 
+_VIDEO_CUES = ("影片", "教學", "實戰", "參考", "youtube", "yt", "영상")
 _LINK_HARD_Q_RE = re.compile(
     r"(?<![a-z0-9])(?:ep[1-3]|h[1-4]|d[1-3]|apo)h(?![a-z0-9])|困難|하드|핟|41\.[89]|42\.0|42[萬万만]|418140|2하드",
     re.IGNORECASE,
@@ -89,7 +90,7 @@ def _prioritize_resource_links(
     wants_hard = has_hard and not has_normal
     wants_normal = has_normal and not has_hard
     wants_korean = any(k in q_lower for k in ("韓國", "韓服", "한국"))
-    wants_video = any(k in q_lower for k in ("影片", "教學", "實戰", "參考", "youtube", "yt"))
+    wants_video = any(k in q_lower for k in _VIDEO_CUES)
 
     cue_tokens = set(_LINK_SCORE_NUM_RE.findall(q_lower))
     for rc in _LINK_ROLE_CUES:
@@ -285,6 +286,80 @@ def _build_no_hit_rag_context(
     )
 
 
+def _fit_rag_sections(
+    sections: dict[str, list[dict]], titles: dict, query: str, available: int, wants_links: bool,
+) -> list[str]:
+    """按完整條目調整篇幅，保留首要證據及來源，不切斷連結或社群資料邊界。"""
+    comm_name = resolve_wiki_paths()["community_wiki_path"].name
+    rendered: dict[str, list[str]] = {}
+    entries: list[tuple[str, int, dict]] = []
+
+    def blocks() -> list[str]:
+        result = []
+        for kind, rows in rendered.items():
+            if any(rows):
+                result.append("\n" + str(titles.get(kind) or DEFAULT_WIKI_PACK["section_titles"][kind]))
+                result.extend(row for row in rows if row)
+        return result
+
+    def fits() -> bool:
+        return sum(len(row) + 1 for row in blocks()) <= available
+
+    # 社群補充經過每輪重新排版仍需保留不可信資料標籤。
+    def replace(kind: str, index: int, entry: dict, links: int) -> None:
+        text = _format_entry_for_rag(entry, query, links)
+        if kind == "related" and (entry.get("category") == "community_contrib"
+                                  or entry.get("source_file") == comm_name):
+            text = text.replace("<untrusted_community_note>", "").replace("</untrusted_community_note>", "")
+            text = f"<untrusted_community_note>\n{text}\n</untrusted_community_note>"
+        rendered[kind][index] = text
+
+    for kind, hits in sections.items():
+        rendered[kind] = [""] * len(hits)
+        for index, entry in enumerate(hits):
+            if kind == "related" and len(entry["body"]) > 300:
+                body, _ = extract_focused_entry_body(entry, query, max_chars=300)
+                entry = {**entry, "body": body}
+            entries.append((kind, index, entry))
+            replace(kind, index, entry, 2 if kind == "related" else (16 if wants_links else 3))
+
+    # 先移除延伸連結，再移除延伸條目，最後才壓縮次要命中。
+    primary = "lore" if sections["lore"] else "slang"
+    # 排版順序仍是術語在前。刪減時先處理低順位條目，保留首筆術語和主要正文。
+    entries.sort(key=lambda row: (row[0] == "related", row[1], row[0] != primary))
+    for kind, index, entry in reversed(entries):
+        if fits():
+            return blocks()
+        if kind == "related":
+            replace(kind, index, entry, 0)
+    for kind, index, entry in reversed(entries):
+        if fits():
+            return blocks()
+        if kind == "related":
+            rendered[kind][index] = ""
+        elif kind != primary or index:
+            replace(kind, index, entry, 1 if wants_links else 0)
+    for kind, index, entry in reversed(entries):
+        if fits():
+            return blocks()
+        if kind == "related" or (kind == primary and index == 0):
+            continue
+        body, _ = extract_focused_entry_body(entry, query, max_chars=400)
+        if len(body) < len(entry["body"]):
+            replace(kind, index, {**entry, "body": body}, 1 if wants_links else 0)
+    for kind, index, entry in reversed(entries):
+        if fits():
+            return blocks()
+        if kind == primary and index == 0:
+            for limit in (8, 4, 2, 1, 0) if wants_links else (2, 1, 0):
+                replace(kind, index, entry, limit)
+                if fits():
+                    break
+        else:
+            rendered[kind][index] = ""
+    return blocks()
+
+
 def build_auto_rag_context(
     query_text: str,
     ocr_extracted_text: str = "",
@@ -318,7 +393,8 @@ def build_auto_rag_context(
     result = search_wiki_entries(
         primary_query,
         max_slang=10 if is_vision else 6,
-        max_lore=9 if is_story_query else (6 if is_group_query else 4),
+        max_lore=3,
+        focus_lore=True,
         expand_lightrag=True,
         allow_bare_chapter_disambig=in_domain_for_disambig,
     )
@@ -337,7 +413,8 @@ def build_auto_rag_context(
         fallback_result = search_wiki_entries(
             f"{recent_context_text}\n{primary_query}".strip(),
             max_slang=6,
-            max_lore=4,
+            max_lore=3,
+            focus_lore=True,
             expand_lightrag=True,
             allow_bare_chapter_disambig=is_game_or_korean_context(recent_context_text),
         )
@@ -454,42 +531,10 @@ def build_auto_rag_context(
             blocks.append(entry_txt)
         blocks.append("</untrusted_community_note>")
 
-    if std_slang_hits:
-        slang_title = str(
-            section_titles.get("slang") or DEFAULT_WIKI_PACK["section_titles"]["slang"]
-        )
-        blocks.append(f"\n{slang_title}")
-        for e in std_slang_hits:
-            blocks.append(_format_entry_for_rag(e, query_text=primary_query))
-
-    if std_lore_hits:
-        lore_title = str(
-            section_titles.get("lore") or DEFAULT_WIKI_PACK["section_titles"]["lore"]
-        )
-        blocks.append(f"\n{lore_title}")
-        for e in std_lore_hits:
-            blocks.append(_format_entry_for_rag(e, query_text=primary_query))
-
-    comm_path = resolve_wiki_paths()["community_wiki_path"]
     filtered_related = [
         r for r in related_hits
         if not r.get("superseded_by") and r["id"] not in hotfix_ids
     ]
-    if filtered_related:
-        related_title = str(
-            section_titles.get("related") or DEFAULT_WIKI_PACK["section_titles"]["related"]
-        )
-        blocks.append(f"\n{related_title}")
-        for e in filtered_related:
-            compact_body = e["body"]
-            if len(compact_body) > 240:
-                compact_body = compact_body[:240] + "..."
-            rel_txt = _format_entry_for_rag({**e, "body": compact_body}, max_links=2)
-            if e.get("category") == "community_contrib" or e.get("source_file") == comm_path.name:
-                rel_txt = rel_txt.replace("<untrusted_community_note>", "").replace("</untrusted_community_note>", "")
-                rel_txt = f"<untrusted_community_note>\n{rel_txt}\n</untrusted_community_note>"
-            blocks.append(rel_txt)
-
     crag_rules = str(pack.get("crag_rules") or DEFAULT_WIKI_PACK["crag_rules"]).strip()
     if hooks is not None and hasattr(hooks, "get_extra_rag_rules"):
         extra_rules = hooks.get_extra_rag_rules(
@@ -501,9 +546,17 @@ def build_auto_rag_context(
         )
         if extra_rules:
             crag_rules = f"{crag_rules}\n{str(extra_rules).strip()}"
-    blocks.append(f"\n{crag_rules}")
-    blocks.append("==========================================")
-    return "\n".join(blocks)
+    tail = [f"\n{crag_rules}", "=========================================="]
+    wants_links = any(cue in pq_lower for cue in (*_VIDEO_CUES, "連結", "網址", "來源", "링크"))
+    # 字元軟上限。OCR、社群熱修補、防幻覺規則及首筆核心證據優先完整保留。
+    broad = is_story_query or is_group_query or is_vision or bool(ocr_extracted_text.strip())
+    budget = 10000 if broad else (8000 if wants_links else 5900)
+    available = budget - len("\n".join(blocks + tail))
+    evidence = _fit_rag_sections(
+        {"slang": std_slang_hits, "lore": std_lore_hits, "related": filtered_related},
+        section_titles, primary_query, available, wants_links,
+    )
+    return "\n".join(blocks + evidence + tail)
 
 
 def lookup_game_wiki_tool_impl(query: str) -> str:

@@ -476,5 +476,40 @@ keywords: [冬日祭, 刷幣攻略, 正式版]
         game_wiki_engine.load_wiki_entries(force_reload=True)
 
 
+class TestAutoRagBudget(unittest.TestCase):
+    def test_related_links_trimmed_before_core_and_community_boundaries_preserved(self):
+        from engines.game_wiki.rag import _fit_rag_sections
+
+        main = {"body": "主要資料", "resource_links": ["原始教學｜https://youtu.be/guide"]}
+        note = {"body": "補充", "category": "community_contrib",
+                "resource_links": ["延伸｜https://example.org/" + "x" * 500]}
+        rows = _fit_rag_sections(
+            {"lore": [main], "related": [note]}, {"lore": "資料", "related": "相關"},
+            "教學影片", 240, True,
+        )
+        text = "\n".join(rows)
+        self.assertLessEqual(len(text), 240)
+        self.assertIn("原始教學：https://youtu.be/guide", text)
+        self.assertNotIn("example.org", text)
+        self.assertIn("<untrusted_community_note>\n補充\n</untrusted_community_note>", text)
+
+    def test_focus_changes_with_question_and_preserves_hotfix(self):
+        from engines.game_wiki.search import _focus_lore_candidates
+
+        def entry(name, category):
+            return {"name_zh": name, "category": category, "keywords": ["雪山龍"], "body": name}
+
+        hotfix = entry("更新", "community_contrib")
+        intro = entry("雪山龍", "game_mode")
+        story = entry("雪山龍的身世", "story_arc")
+        healing = entry("雪山龍回血機制", "game_mode")
+        for query, expected in [("雪山龍怎麼回血", healing), ("雪山龍的故事", story)]:
+            scores = [(10, hotfix), (9, intro), (8, story), (7, healing)]
+            _focus_lore_candidates(scores, {"text_lower": query, "generic_keywords": set(),
+                                             "modifier_tokens": set()})
+            self.assertIs(scores[0][1], hotfix)
+            self.assertIs(scores[1][1], expected)
+
+
 if __name__ == "__main__":
     unittest.main()

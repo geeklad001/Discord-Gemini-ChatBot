@@ -342,7 +342,7 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
         return []
 
     catalog = load_image_catalog()
-    scored: list[tuple[float, int, dict]] = []
+    scored: list[tuple[float, int, int, dict]] = []
 
     for idx, item in enumerate(catalog):
         title_l = str(item.get("title") or "").strip().lower()
@@ -417,10 +417,18 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
                 score += 1.0
 
         if score > 0:
-            scored.append((score, idx, item))
+            scored.append((score, matched_tokens, idx, item))
 
-    scored.sort(key=lambda row: (-row[0], row[1]))
-    return [row[2] for row in scored[:max_results]]
+    scored.sort(key=lambda row: (-row[0], row[2]))
+    if scored and len(tokens) >= 2:
+        top_score, top_matched = scored[0][0], scored[0][1]
+        if top_matched == len(tokens) and top_score >= 16.0:
+            cutoff = top_score * 0.45
+            scored = [
+                row for row in scored
+                if row[1] >= top_matched or row[0] >= cutoff
+            ]
+    return [row[3] for row in scored[:max_results]]
 
 
 def queue_wiki_images(items: list[dict], max_per_turn: int = 2) -> list[dict]:

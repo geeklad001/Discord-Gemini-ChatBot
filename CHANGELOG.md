@@ -4,6 +4,19 @@
 
 ---
 
+## [v2.7.4] - 2026-12-21
+
+- **雙層台灣繁體中文強制規範**（[core/zh_converter.py](core/zh_converter.py)、[core/config.py](core/config.py)、[core/chat/prompts.py](core/chat/prompts.py)、[core/context_summary.py](core/context_summary.py)、[cogs/lifesim_cog.py](cogs/lifesim_cog.py)、[cogs/flashcard_views.py](cogs/flashcard_views.py)、[tests/test_zh_converter.py](tests/test_zh_converter.py)）：
+  - 新增 `ENFORCE_TRADITIONAL_CHINESE=true`（支援執行期動態覆寫）並整合 `opencc-python-reimplemented>=0.1.7`（`s2tw` + 台灣慣用語保護，並於未安裝 `opencc` 時提供字元對應表降級），針對主對話、上下文摘要、`80 億分之 1` 人生模擬與單字卡家教解說統一輸出台灣繁體中文。
+  - 轉換器自動保護 `[JP]` 日語區段、假名子句、程式碼區塊、URL、Discord 標籤與韓文原文；偵測使用者明確要求簡體中文時自動放行（並排除抱怨簡體字之提問誤判）。
+  - 同步強化 4 份 `prompts/*.txt` 之繁體中文輸出規範，並於 `.env.example`、`.env.community.example`、`.env.starter.example` 與 `requirements.txt` 補齊設定與依賴。
+- **多時期角色立繪檢索升級與跨角色尾端防洩漏**（[engines/assistant_tools.py](engines/assistant_tools.py)、[engines/game_wiki/media.py](engines/game_wiki/media.py)、[tests/test_wiki_images_and_packs.py](tests/test_wiki_images_and_packs.py)）：
+  - `send_game_wiki_image(query, max_results=1..3)` 支援單時期精準附圖（如 `重啟立繪`、`S1 立繪`、`S2 立繪`）或跨時期並列對照（動態放寬單回合上限至 `max(2, limit)`）；同步更新 4 份 `prompts/*.txt` 工具使用說明。
+  - `search_wiki_images()` 加入雙詞以上全命中門檻，防止查詢僅有 1～2 張立繪的角色且 `max_results=3` 時誤補入其他角色圖片。
+- **版本與測試**：`APP_VERSION`、`pyproject.toml`、`README.md` 同步升級至 `v2.7.4`；全套件於預設與獨立模式皆通過 **258 項**單元測試（`py_compile` 157 檔全數通過、`docs/COMMANDS.md` 1,780 字）。
+
+---
+
 ## [v2.7.3] - 2026-12-20
 
 - **本地 OpenAI 相容模型備援順序強化與測試隔離**（[cogs/setup_cog.py](cogs/setup_cog.py)、[tests/test_openai_backend_and_profiles.py](tests/test_openai_backend_and_profiles.py)、[tests/test_setup_panel.py](tests/test_setup_panel.py)）：

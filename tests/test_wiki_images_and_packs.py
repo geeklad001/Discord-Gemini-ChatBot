@@ -202,6 +202,105 @@ class TestWikiImagesAndPacks(unittest.IsolatedAsyncioTestCase):
                 finally:
                     game_wiki_engine.pending_wiki_images.reset(token)
 
+    def test_send_game_wiki_image_supports_single_and_multi_era_max_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack_dir = Path(tmp) / "pack"
+            (pack_dir / "wiki").mkdir(parents=True)
+            (pack_dir / "wiki_pack.json").write_text(
+                json.dumps({"pack_name": "立繪測試", "image_catalog_file": "image_catalog.json"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            catalog = [
+                {
+                    "id": "img_char_a_reboot",
+                    "title": "角色A — 重啟版 (Reboot) 官方立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/a_reboot.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_a"],
+                    "keywords": ["角色A", "角色A 立繪", "角色A 重啟立繪", "重啟", "Reboot"],
+                },
+                {
+                    "id": "img_char_a_s1",
+                    "title": "角色A — 經典 S1 (第一季) 官方立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/a_s1.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_a"],
+                    "keywords": ["角色A", "角色A 立繪", "角色A S1 立繪", "S1", "經典"],
+                },
+                {
+                    "id": "img_char_a_s2",
+                    "title": "角色A — 經典 S2 (Division) 官方立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/a_s2.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_a"],
+                    "keywords": ["角色A", "角色A 立繪", "角色A S2 立繪", "S2", "Division"],
+                },
+                {
+                    "id": "img_char_b_reboot",
+                    "title": "角色B — 重啟版 (Reboot) 官方立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/b_reboot.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_b"],
+                    "keywords": ["角色B", "角色B 立繪", "角色B 重啟立繪", "重啟", "Reboot"],
+                },
+                {
+                    "id": "img_char_b_s1",
+                    "title": "角色B — 經典 S1 (Classic) 官方立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/b_s1.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_b"],
+                    "keywords": ["角色B", "角色B 立繪", "角色B S1 立繪", "S1", "經典"],
+                },
+            ]
+            (pack_dir / "image_catalog.json").write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+            with patch.dict(os.environ, {"GAME_WIKI_DIR": str(pack_dir)}):
+                # 1. Single era with max_results=1 queues only 1 matching image
+                pending: list[dict] = []
+                token = game_wiki_engine.pending_wiki_images.set(pending)
+                try:
+                    assistant_tools.send_game_wiki_image("角色A 重啟立繪", max_results=1)
+                    self.assertEqual([x["id"] for x in pending], ["img_char_a_reboot"])
+                    # 2. Calling again with max_results=1 for S1 queues BOTH
+                    assistant_tools.send_game_wiki_image("角色A S1 立繪", max_results=1)
+                    self.assertEqual([x["id"] for x in pending], ["img_char_a_reboot", "img_char_a_s1"])
+                finally:
+                    game_wiki_engine.pending_wiki_images.reset(token)
+
+                # 3. Multi-era comparison with max_results=3 queues all 3 eras
+                pending3: list[dict] = []
+                token3 = game_wiki_engine.pending_wiki_images.set(pending3)
+                try:
+                    assistant_tools.send_game_wiki_image("角色A 立繪", max_results=3)
+                    self.assertEqual(
+                        {x["id"] for x in pending3},
+                        {"img_char_a_reboot", "img_char_a_s1", "img_char_a_s2"},
+                    )
+                finally:
+                    game_wiki_engine.pending_wiki_images.reset(token3)
+
+                # 4. 2-era Character B with max_results=3 must NOT leak Character A
+                pending_b: list[dict] = []
+                token_b = game_wiki_engine.pending_wiki_images.set(pending_b)
+                try:
+                    assistant_tools.send_game_wiki_image("角色B 立繪", max_results=3)
+                    self.assertEqual(
+                        [x["id"] for x in pending_b],
+                        ["img_char_b_reboot", "img_char_b_s1"],
+                    )
+                finally:
+                    game_wiki_engine.pending_wiki_images.reset(token_b)
+
     async def test_dispatch_same_server_native_forward_and_fallback(self):
         item = _make_discord_image_item()
         channel = MagicMock()

@@ -13,6 +13,7 @@ import discord
 from google import genai
 from google.genai import types
 
+from core import zh_converter
 from core.config import BotSettings, resolve_prompt_path, use_runtime_settings
 from core.llm_client import generate_with_fallback, get_safety_settings, has_visible_text
 from engines import (
@@ -263,6 +264,20 @@ def build_dynamic_system_instruction(
                         extra_parts.append(
                             f"\n\n【《80億分之1》權威人生狀態（請使用 lifesim_start / lifesim_decide / lifesim_atlas，嚴禁自行編造數值或國籍結果）】\n{life_summary}"
                         )
+
+        if getattr(settings, "enforce_traditional_chinese", True):
+            if settings.enable_japanese_mode and prompt_filename == settings.system_prompt_file:
+                extra_parts.append(
+                    "\n\n【繁體中文輸出規範】\n"
+                    "`[ZH]` 區塊的中文一律嚴格使用台灣正體（繁體）中文與台灣慣用詞彙，嚴禁夾雜任何簡體字；"
+                    "`[JP]` 區塊與單字標註中的日文原詞維持標準日文漢字與假名。"
+                )
+            else:
+                extra_parts.append(
+                    "\n\n【繁體中文輸出規範】\n"
+                    "除引用外文原文（韓文、日文、英文）或專有連結外，所有中文回覆一律嚴格使用台灣正體（繁體）中文與台灣慣用詞彙，"
+                    "嚴禁夾雜任何簡體字（除非使用者明確要求轉換為簡體中文）。"
+                )
 
         if personal_mem_info:
             extra_parts.append(f"\n\n{personal_mem_info}")
@@ -595,6 +610,13 @@ async def prepare_and_generate_chat_response(
                 reply = safety_guardrail.sanitize_model_output(
                     reply,
                     enable_japanese_mode=settings.enable_japanese_mode,
+                ).strip()
+            if getattr(settings, "enforce_traditional_chinese", True) and not zh_converter.user_requested_simplified_chinese(
+                getattr(message, "clean_content", "") or ""
+            ):
+                reply = zh_converter.to_traditional_tw(
+                    reply,
+                    is_japanese_dual_mode=is_jp_turn,
                 ).strip()
             if not has_visible_text(reply):
                 raise RuntimeError(f"({context_label}) 輸出經安全護欄處理後為空白。")

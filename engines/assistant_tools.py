@@ -356,24 +356,30 @@ def lookup_game_wiki(query: str) -> str:
     return game_wiki_engine.lookup_game_wiki_tool_impl(query)
 
 
-def send_game_wiki_image(query: str) -> str:
+def send_game_wiki_image(query: str, max_results: int = 2) -> str:
     """
-    查詢並排程發送已收錄之遊戲／社群攻略參考圖（地圖、數值表、機制圖解等）至目前頻道，並自動附上完整原作者與出處連結。
-    僅在使用者明確詢問需要看圖、路線圖、地圖、圖解、數值表或參考攻略圖時呼叫；若查無精選圖片，嚴禁自行捏造圖片網址或假裝圖表存在。
+    查詢並排程發送已收錄之遊戲／社群攻略參考圖（地圖、數值表、機制圖解）或角色立繪／人物參考圖至目前頻道，並自動附上完整原作者與出處連結。
+    當使用者明確詢問需要看圖、路線圖、地圖、圖解、數值表、參考攻略圖，或詢問特定核心角色的外貌／立繪／人物參考圖時呼叫；若查無精選圖片，嚴禁自行捏造圖片網址或假裝圖表存在。
     參數:
-      query: 欲尋找攻略圖片的關鍵字（例如模式名稱、關卡名稱、圖表主題或詞條名稱）。
+      query: 欲尋找攻略圖片或角色立繪的關鍵字（例如模式名稱、關卡名稱、圖表主題、詞條名稱或「角色名 重啟立繪」「角色名 S1 立繪」「角色名 S2 立繪」「角色名 立繪」）。
+      max_results: 欲附上的最大圖片數（1～3，預設 2）：1=僅附最符合的單張（適合指定單一時期立繪或單張圖表）；2～3=同時附多張對照（適合比較不同時期造型或一次檢視多版本）。
     """
-    imgs = game_wiki_engine.search_wiki_images(query, max_results=2)
+    try:
+        limit = max(1, min(3, int(max_results)))
+    except (TypeError, ValueError):
+        limit = 2
+    imgs = game_wiki_engine.search_wiki_images(query, max_results=limit)
     if not imgs:
         return (
             f"目前手邊精選攻略圖庫中找不到與「{query}」相符的參考圖片。"
             "請如實告知目前沒有收錄此主題的圖片（切勿自行捏造圖片網址或 Markdown 圖片連結）。"
         )
 
-    queued = game_wiki_engine.queue_wiki_images(imgs, max_per_turn=2)
+    turn_cap = max(2, limit)
+    queued = game_wiki_engine.queue_wiki_images(imgs, max_per_turn=turn_cap)
     if not queued:
         return (
-            "本回合已排程附圖達上限（最多 2 張），無法再額外附加圖片。"
+            f"本回合已排程附圖達上限（最多 {turn_cap} 張），無法再額外附加圖片。"
             "請直接依文字資料回覆，切勿捏造其他圖片網址。"
         )
 

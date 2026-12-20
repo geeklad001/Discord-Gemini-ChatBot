@@ -8,6 +8,7 @@ from typing import Optional
 
 from google.genai import types
 
+from core import zh_converter
 from core.config import BotSettings
 from core.llm_client import generate_with_fallback, get_safety_settings, has_visible_text
 from engines import assistant_db
@@ -204,6 +205,8 @@ async def refresh_channel_summary_now(
     )
 
     cleaned_summary = _sanitize_summary_text(getattr(resp, "text", None) or "")
+    if getattr(settings, "enforce_traditional_chinese", True):
+        cleaned_summary = zh_converter.to_traditional_tw(cleaned_summary)
     if not has_visible_text(cleaned_summary):
         return None
 

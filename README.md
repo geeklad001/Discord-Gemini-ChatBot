@@ -2,7 +2,7 @@
 
 專為 Discord 好友群、社群跑團與日語共學打造的免費自架 AI 機器人！連接 Google AI Studio 的 **Gemini Flash-Lite（免費額度友善＋多代 Flash-Lite 自動輪替保底）**，免信用卡、不用寫程式，就能一次擁有**多模態聊天、語音頻道朗讀、互動桌遊與 80 億分之 1 人生模擬、TRPG 跑團、日語雙頻道與單字卡、遊戲黑話圖鑑，以及長期記憶與定時提醒**！
 
-> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.7.3)](CHANGELOG.md)
+> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.7.4)](CHANGELOG.md)
 
 ---
 
@@ -87,6 +87,7 @@
 | `ENABLE_VOICE_TTS` | 開啟 `/tts join` / `/voice` 語音頻道朗讀功能 | 關閉語音朗讀（完全免裝 FFmpeg） | `true` |
 | `ENABLE_GENERAL_VOICE_INPUT` | 允許一般群聊頻道理解語音訊息（亦可單頻道設定） | 一般頻道不讀取語音附件 | `false` |
 | `ENABLE_SAFETY_GUARDRAIL` | 開啟本地防 Prompt 注入與防白嫖護欄 | 關閉本地護欄，讓群友自由暢聊 | `false` |
+| `ENFORCE_TRADITIONAL_CHINESE` | 強制回覆使用台灣繁體中文（提示詞＋後置簡轉繁防護，自動略過日文／程式碼／連結） | 停用繁體中文後置轉換防護 | `true` |
 | `AUTO_SYNC_SLASH_COMMANDS` | 啟動時自動將 19 組 `/` 斜線指令同步至已加入伺服器 | 停用開機自動同步（改用手動 `/admin sync`） | `true` |
 | `DISABLE_PREFIX_COMMANDS` | 全面停用舊 `!` 指令，所有 `!` 輸入（含 `!sync`、`!setup`）皆只回覆 `/` 改版引導而不執行；管理員直接使用 `/admin sync` 與 `/admin setup` | 同時允許傳統 `!` 文字前綴與 `/` 斜線指令 | `true` |
 

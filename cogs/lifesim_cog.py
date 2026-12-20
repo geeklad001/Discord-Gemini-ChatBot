@@ -12,6 +12,7 @@ from discord.ext import commands
 from google import genai
 from google.genai import types
 
+from core import zh_converter
 from core.access_control import GuardedView
 from core.chat_pipeline import build_reply_send_kwargs, is_target_channel
 from core.config import BotSettings, resolve_bot_display_name, truncate_embed_text
@@ -838,6 +839,14 @@ class LifeSimCog(commands.Cog):
             )
             ev = ls.parse_lifesim_event_json(getattr(resp, "text", "") or "", run["age"])
             if ev:
+                if getattr(self.settings, "enforce_traditional_chinese", True):
+                    ev["title"] = zh_converter.to_traditional_tw(ev["title"])
+                    ev["story"] = zh_converter.to_traditional_tw(ev["story"])
+                    for choice in ev.get("choices") or []:
+                        if choice.get("label"):
+                            choice["label"] = zh_converter.to_traditional_tw(choice["label"])
+                        if choice.get("new_occ"):
+                            choice["new_occ"] = zh_converter.to_traditional_tw(choice["new_occ"])
                 return await asyncio.to_thread(ls.set_pending_event, run["id"], ev)
         except Exception as e:
             self.logger.warning(f"⚠️ [1in8B LLM] 事件生成失敗，改用本地統計事件: {e}")
@@ -863,6 +872,8 @@ class LifeSimCog(commands.Cog):
                 final_fallback_model=self.settings.final_fallback_model,
             )
             text = (getattr(resp, "text", "") or "").strip()
+            if getattr(self.settings, "enforce_traditional_chinese", True):
+                text = zh_converter.to_traditional_tw(text)
             return text[:240]
         except Exception as e:
             self.logger.warning(f"⚠️ [1in8B LLM] 墓誌銘生成失敗，改用本地總結: {e}")
@@ -885,7 +896,11 @@ class LifeSimCog(commands.Cog):
                 logger=self.logger,
                 final_fallback_model=self.settings.final_fallback_model,
             )
-            return ls.parse_lifesim_custom_payload(getattr(resp, "text", "") or "")
+            outcome, deltas, new_occ = ls.parse_lifesim_custom_payload(getattr(resp, "text", "") or "")
+            if getattr(self.settings, "enforce_traditional_chinese", True):
+                outcome = zh_converter.to_traditional_tw(outcome)
+                new_occ = zh_converter.to_traditional_tw(new_occ)
+            return outcome, deltas, new_occ
         except Exception as e:
             self.logger.warning(f"⚠️ [1in8B LLM] 自訂決定判定失敗，改用中性結果: {e}")
             return f"你選擇了「{user_decision[:40]}」，並為這段人生留下特別的足跡。", {"happiness": 3}, ""

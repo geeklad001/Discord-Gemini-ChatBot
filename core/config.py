@@ -13,7 +13,7 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.7.3"
+APP_VERSION = "2.7.4"
 
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 圖片上限 10 MB
 MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024    # 文字設定檔上限 2 MB
@@ -61,6 +61,7 @@ _RUNTIME_OVERRIDE_BOOL_KEYS: frozenset[str] = frozenset({
     "enable_voice_tts",
     "enable_general_voice_input",
     "enable_safety_guardrail",
+    "enforce_traditional_chinese",
     "tts_ai_auto_read_jp",
     "tts_ai_auto_read_general",
     "auto_sync_slash_commands",
@@ -265,6 +266,7 @@ class BotSettings:
     enable_voice_tts: bool = True
     enable_general_voice_input: bool = False
     enable_safety_guardrail: bool = True
+    enforce_traditional_chinese: bool = True
     disable_safety_settings: bool = True
     enable_user_voice_clone: bool = False
     auto_sync_slash_commands: bool = True
@@ -381,6 +383,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         enable_voice_tts=_parse_bool(os.getenv("ENABLE_VOICE_TTS"), default=True),
         enable_general_voice_input=_parse_bool(os.getenv("ENABLE_GENERAL_VOICE_INPUT"), default=False),
         enable_safety_guardrail=_parse_bool(os.getenv("ENABLE_SAFETY_GUARDRAIL"), default=True),
+        enforce_traditional_chinese=_parse_bool(os.getenv("ENFORCE_TRADITIONAL_CHINESE"), default=True),
         disable_safety_settings=_parse_bool(os.getenv("DISABLE_SAFETY_SETTINGS"), default=True),
         enable_user_voice_clone=_parse_bool(
             os.getenv("ENABLE_USER_VOICE_CLONE")

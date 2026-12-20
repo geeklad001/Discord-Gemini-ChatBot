@@ -11,6 +11,7 @@ from discord.ext import commands
 from google import genai
 from google.genai import types
 
+from core import zh_converter
 from core.access_control import GuardedView, reject_if_blacklisted_interaction
 from core.config import BotSettings, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
@@ -365,6 +366,8 @@ class FlashcardStudyView(GuardedView):
                 final_fallback_model=self.settings.final_fallback_model,
             )
             ai_text = resp.text.strip() if resp and resp.text else "抱歉，家教暫時無法提供解說～"
+            if getattr(self.settings, "enforce_traditional_chinese", True) and resp and resp.text:
+                ai_text = zh_converter.to_traditional_tw(ai_text)
             ai_embed = discord.Embed(
                 title=f"✨ AI 家教解說：{front} {('【' + reading + '】') if reading else ''}"[:256],
                 description=truncate_embed_text(ai_text),

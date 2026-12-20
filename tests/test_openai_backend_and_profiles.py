@@ -771,6 +771,80 @@ class TestCommandsSetupAndSlashIntegration(unittest.IsolatedAsyncioTestCase, _Is
         finally:
             await bot.close()
 
+    async def test_setup_model_select_local_sets_flash_lite_first_fallback_and_excludes_local_fallbacks(self):
+        from cogs.setup_cog import SetupPanelView
+        from core.config import DEFAULT_FINAL_FALLBACK_MODEL, DEFAULT_PRIMARY_MODEL
+
+        settings = _make_settings(
+            gemini_api_key="AIzaFakeKey",
+            primary_model="gemini-flash-lite-latest",
+            fallback_models=["qwen4-35b-a3b", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+            final_fallback_model="gemini-flash-lite-latest",
+        )
+        llm_profiles.set_active_settings(settings)
+        llm_profiles.upsert_db_profile(
+            {
+                "profile_id": "qwen4-35b-a3b",
+                "backend": "openai_compat",
+                "model": "qwen4-35b-a3b-q8_0",
+                "base_url": "http://127.0.0.1:18080/v1",
+                "supports_vision": True,
+                "supports_tools": True,
+            }
+        )
+        llm_profiles.upsert_db_profile(
+            {
+                "profile_id": "muse-glimmer-1.5-30b",
+                "backend": "openai_compat",
+                "model": "muse-glimmer-1.5-30b-int4",
+                "base_url": "http://127.0.0.1:18080/v1",
+                "supports_vision": False,
+                "supports_tools": True,
+            }
+        )
+
+        cog = SimpleNamespace(settings=settings, bot=SimpleNamespace(guilds=[]), logger=MagicMock())
+        view = SetupPanelView.__new__(SetupPanelView)
+        view.cog = cog
+        view.health_results = "stale"
+        view.status_note = ""
+        view._rebuild_items = MagicMock()
+        view.build_embed = MagicMock(return_value=discord.Embed(title="test"))
+
+        interaction = MagicMock()
+        interaction.response = MagicMock()
+        interaction.response.edit_message = AsyncMock()
+
+        # 1. Selecting a local openai_compat profile puts gemini-flash-lite-latest FIRST and excludes all local fallbacks
+        select_local = SimpleNamespace(values=["qwen4-35b-a3b"])
+        cb_local = view._make_model_select_callback(select_local)
+        await cb_local(interaction)
+
+        self.assertEqual(settings.primary_model, "qwen4-35b-a3b")
+        self.assertEqual(settings.fallback_models[0], DEFAULT_PRIMARY_MODEL)
+        self.assertEqual(settings.final_fallback_model, DEFAULT_FINAL_FALLBACK_MODEL)
+        for fb in settings.fallback_models:
+            self.assertNotEqual(
+                llm_profiles.resolve_model_profile(fb, settings=settings).backend,
+                "openai_compat",
+                f"Local model {fb} must not appear in fallback_models",
+            )
+        self.assertIn(DEFAULT_PRIMARY_MODEL, view.status_note)
+
+        # 2. Selecting a Gemini model keeps zero openai_compat models in fallback_models
+        settings.fallback_models = ["muse-glimmer-1.5-30b", "gemini-3.5-flash-lite"]
+        select_gemini = SimpleNamespace(values=[DEFAULT_PRIMARY_MODEL])
+        cb_gemini = view._make_model_select_callback(select_gemini)
+        await cb_gemini(interaction)
+
+        self.assertEqual(settings.primary_model, DEFAULT_PRIMARY_MODEL)
+        self.assertEqual(settings.fallback_models, ["gemini-3.5-flash-lite"])
+        for fb in settings.fallback_models:
+            self.assertNotEqual(
+                llm_profiles.resolve_model_profile(fb, settings=settings).backend,
+                "openai_compat",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

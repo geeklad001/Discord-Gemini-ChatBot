@@ -842,11 +842,33 @@ class SetupPanelView(discord.ui.View):
             if not select.values:
                 return
             chosen = select.values[0]
-            await asyncio.to_thread(assistant_db.set_runtime_config_override, "primary_model", chosen)
-            apply_runtime_overrides(self.cog.settings, {"primary_model": chosen})
+            chosen_prof = resolve_model_profile(chosen, settings=self.cog.settings)
+            clean_gemini_fallbacks = [
+                m
+                for m in self.cog.settings.fallback_models
+                if m != chosen and resolve_model_profile(m, settings=self.cog.settings).backend != "openai_compat"
+            ]
+            overrides: dict[str, str] = {"primary_model": chosen}
+            if chosen_prof.backend == "openai_compat" and self.cog.settings.gemini_api_key:
+                next_fallbacks = [DEFAULT_PRIMARY_MODEL] + [
+                    m for m in clean_gemini_fallbacks if m != DEFAULT_PRIMARY_MODEL
+                ]
+                overrides["fallback_models"] = ",".join(next_fallbacks)
+                overrides["final_fallback_model"] = DEFAULT_FINAL_FALLBACK_MODEL
+                self.status_note = (
+                    f"🤖 已將首選模型更新為 `{chosen}`"
+                    f"（備援首選已自動設為 `{DEFAULT_PRIMARY_MODEL}`，且不以本地模型作為備援）"
+                )
+            else:
+                if len(clean_gemini_fallbacks) != len(self.cog.settings.fallback_models):
+                    overrides["fallback_models"] = ",".join(clean_gemini_fallbacks)
+                self.status_note = f"🤖 已將首選模型更新為 `{chosen}`"
+
+            for key, val in overrides.items():
+                await asyncio.to_thread(assistant_db.set_runtime_config_override, key, val)
+            apply_runtime_overrides(self.cog.settings, overrides)
             set_active_settings(self.cog.settings)
             self.health_results = None
-            self.status_note = f"🤖 已將首選模型更新為 `{chosen}`"
             self._rebuild_items()
             await interaction.response.edit_message(embed=self.build_embed(), view=self)
 

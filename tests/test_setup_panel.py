@@ -57,6 +57,7 @@ def _make_settings(**overrides) -> BotSettings:
         enable_safety_guardrail=True,
         tts_api_url="http://127.0.0.1:9880",
         tts_api_token="secret_tts_tok",
+        llm_profiles_file="data/_nonexistent_test_llm_profiles.json",
         bot_owner_ids=(9000,),
     )
     defaults.update(overrides)

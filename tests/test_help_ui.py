@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 from cogs.assistant_cog import AssistantCog
 from cogs.help_views import HelpView
+from cogs.slash_cog import SlashCog
 from core.config import BotSettings
 from core.help_embeds import (
     build_admin_help_embed,
@@ -164,8 +165,13 @@ class TestHelpEmbedsAndTopics(unittest.TestCase):
         tourney_emb, tourney_notice = build_help_topic_embed(couple, "tourney")
         self.assertIsNone(tourney_notice)
         tourney_text = " ".join(f.value for f in tourney_emb.fields)
-        for phrase in ("/rank", "/tourney start", "4 人"):
+        for phrase in ("/rank", "4 人"):
             self.assertIn(phrase, tourney_text)
+        self.assertNotIn("/tourney start", tourney_text)
+
+        tourney_detail_emb, _ = build_help_topic_embed(couple, "tourney", detailed=True)
+        tourney_detail_text = " ".join(f.value for f in tourney_detail_emb.fields)
+        self.assertIn("/tourney start", tourney_detail_text)
 
         admin_emb, admin_notice = build_help_topic_embed(couple, "admin")
         self.assertIsNone(admin_notice)
@@ -202,21 +208,29 @@ class TestHelpEmbedsAndTopics(unittest.TestCase):
         for mode in ("couple", "community", "starter"):
             settings = _make_settings(mode)
             for topic in get_available_help_topics(settings):
-                emb, notice = build_help_topic_embed(settings, topic["key"])
-                self.assertIsNone(notice, f"Unexpected notice for {mode}/{topic['key']}")
-                self.assertIsNotNone(emb)
-                self.assertLessEqual(len(emb.title or ""), 256)
-                self.assertLessEqual(len(emb.description or ""), 4096)
-                self.assertLessEqual(len(emb.description or ""), 100, f"Description >100 in {mode}/{topic['key']}")
-                self.assertLessEqual(len(emb.fields), 25)
-                self.assertLessEqual(_embed_total_len(emb), 6000)
-                self.assertTrue(all(not f.inline for f in emb.fields), f"Inline field in {mode}/{topic['key']}")
-                for f in emb.fields:
-                    self.assertLessEqual(len(f.name or ""), 256)
-                    self.assertLessEqual(len(f.value or ""), 1024)
-                footer_text = emb.footer.text if emb.footer else ""
-                self.assertTrue(bool(footer_text), f"Missing footer in {mode}/{topic['key']}")
-                self.assertNotIn("`", footer_text, f"Backtick in footer of {mode}/{topic['key']}")
+                for detailed in (False, True):
+                    emb, notice = build_help_topic_embed(
+                        settings, topic["key"], detailed=detailed
+                    )
+                    tag = f"{mode}/{topic['key']}/detailed={detailed}"
+                    self.assertIsNone(notice, f"Unexpected notice for {tag}")
+                    self.assertIsNotNone(emb)
+                    self.assertLessEqual(len(emb.title or ""), 256)
+                    self.assertLessEqual(len(emb.description or ""), 4096)
+                    self.assertLessEqual(
+                        len(emb.description or ""), 100, f"Description >100 in {tag}"
+                    )
+                    self.assertLessEqual(len(emb.fields), 25)
+                    self.assertLessEqual(_embed_total_len(emb), 6000)
+                    self.assertTrue(
+                        all(not f.inline for f in emb.fields), f"Inline field in {tag}"
+                    )
+                    for f in emb.fields:
+                        self.assertLessEqual(len(f.name or ""), 256)
+                        self.assertLessEqual(len(f.value or ""), 1024)
+                    footer_text = emb.footer.text if emb.footer else ""
+                    self.assertTrue(bool(footer_text), f"Missing footer in {tag}")
+                    self.assertNotIn("`", footer_text, f"Backtick in footer of {tag}")
 
             admin_emb = build_admin_help_embed(settings)
             self.assertTrue(any("擁有者" in (f.name or "") for f in admin_emb.fields))
@@ -267,8 +281,10 @@ class TestHelpViewAndCommand(unittest.IsolatedAsyncioTestCase):
         selects = [c for c in view.children if isinstance(c, discord.ui.Select)]
         buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
         self.assertEqual(len(selects), 1)
-        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons), 2)
         self.assertTrue(buttons[0].disabled)
+        self.assertTrue(buttons[1].disabled)
+        self.assertEqual(buttons[1].label, "📖 展開詳細指令")
         self.assertEqual(
             [o.value for o in selects[0].options],
             [t["key"] for t in get_available_help_topics(settings)],
@@ -283,11 +299,13 @@ class TestHelpViewAndCommand(unittest.IsolatedAsyncioTestCase):
         await selects[0].callback(select_interaction)
 
         self.assertEqual(view.current_topic, "game")
+        self.assertFalse(view.detailed)
         edit_kwargs = select_interaction.response.edit_message.call_args.kwargs
         self.assertIn("桌遊", edit_kwargs["embed"].title)
         self.assertIs(edit_kwargs["view"], view)
         updated_buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
         self.assertFalse(updated_buttons[0].disabled)
+        self.assertFalse(updated_buttons[1].disabled)
 
         # Return to overview via Home button callback
         home_interaction = MagicMock()
@@ -296,10 +314,12 @@ class TestHelpViewAndCommand(unittest.IsolatedAsyncioTestCase):
         await updated_buttons[0].callback(home_interaction)
 
         self.assertEqual(view.current_topic, "overview")
+        self.assertFalse(view.detailed)
         home_kwargs = home_interaction.response.edit_message.call_args.kwargs
         self.assertIn("指令速查表", home_kwargs["embed"].title)
         rebuilt_buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
         self.assertTrue(rebuilt_buttons[0].disabled)
+        self.assertTrue(rebuilt_buttons[1].disabled)
 
         # Timeout disables all controls and edits bound message
         msg = MagicMock()
@@ -308,6 +328,85 @@ class TestHelpViewAndCommand(unittest.IsolatedAsyncioTestCase):
         await view.on_timeout()
         self.assertTrue(all(c.disabled for c in view.children))
         msg.edit.assert_awaited_once_with(view=view)
+
+    async def test_help_view_concise_and_detailed_toggle_tts(self):
+        settings = _make_settings("community")
+        view = HelpView(settings, bot_name="測試助手", current_topic="tts", detailed=False)
+
+        concise_embed = view.build_embed()
+        concise_text = " ".join(f"{f.name} {f.value}" for f in concise_embed.fields)
+        self.assertEqual(len(concise_embed.fields), 2)
+        self.assertIn("/voice panel", concise_text)
+        self.assertNotIn("/tts channel", concise_text)
+        self.assertNotIn("/tts owner", concise_text)
+
+        buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
+        self.assertEqual(len(buttons), 2)
+        self.assertEqual(buttons[1].label, "📖 展開詳細指令")
+        self.assertFalse(buttons[1].disabled)
+
+        # Expand to detailed
+        expand_interaction = MagicMock()
+        expand_interaction.response = MagicMock()
+        expand_interaction.response.edit_message = AsyncMock()
+        await buttons[1].callback(expand_interaction)
+
+        self.assertTrue(view.detailed)
+        detailed_embed = expand_interaction.response.edit_message.call_args.kwargs["embed"]
+        detailed_text = " ".join(f"{f.name} {f.value}" for f in detailed_embed.fields)
+        self.assertIn("/tts channel", detailed_text)
+        self.assertIn("/tts owner", detailed_text)
+
+        expanded_buttons = [c for c in view.children if isinstance(c, discord.ui.Button)]
+        self.assertEqual(expanded_buttons[1].label, "⚡ 切回精簡常用")
+
+        # Toggle back to concise
+        collapse_interaction = MagicMock()
+        collapse_interaction.response = MagicMock()
+        collapse_interaction.response.edit_message = AsyncMock()
+        await expanded_buttons[1].callback(collapse_interaction)
+
+        self.assertFalse(view.detailed)
+        collapsed_embed = collapse_interaction.response.edit_message.call_args.kwargs["embed"]
+        collapsed_text = " ".join(f"{f.name} {f.value}" for f in collapsed_embed.fields)
+        self.assertIn("/voice panel", collapsed_text)
+        self.assertNotIn("/tts channel", collapsed_text)
+        self.assertNotIn("/tts owner", collapsed_text)
+
+    async def test_help_slash_supports_detailed_flag(self):
+        intents = discord.Intents.none()
+        bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
+        settings = _make_settings("community")
+        logger = logging.getLogger("test_help_slash")
+        assistant_cog = AssistantCog(bot, settings, logger)
+        slash_cog = SlashCog(bot, settings, logger)
+        await bot.add_cog(assistant_cog)
+        await bot.add_cog(slash_cog)
+
+        try:
+            inter = MagicMock()
+            inter.guild = None
+            inter.channel = SimpleNamespace(id=1001)
+            inter.user = SimpleNamespace(
+                id=12345,
+                display_name="Tester",
+                name="Tester",
+                guild_permissions=discord.Permissions.none(),
+            )
+            inter.response = MagicMock()
+            inter.response.defer = AsyncMock()
+            inter.response.is_done = MagicMock(return_value=False)
+            inter.followup = MagicMock()
+            inter.followup.send = AsyncMock(return_value=MagicMock())
+
+            await slash_cog.help_slash.callback(slash_cog, inter, topic="tts", detailed=True)
+            send_kwargs = inter.followup.send.call_args.kwargs
+            self.assertTrue(send_kwargs["view"].detailed)
+            emb_text = " ".join(f"{f.name} {f.value}" for f in send_kwargs["embed"].fields)
+            self.assertIn("/tts channel", emb_text)
+            self.assertIn("/tts owner", emb_text)
+        finally:
+            await bot.close()
 
     async def test_assistant_help_command_sends_embed_and_view(self):
         intents = discord.Intents.none()

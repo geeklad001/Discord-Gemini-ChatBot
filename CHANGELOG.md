@@ -4,6 +4,15 @@
 
 ---
 
+## [v2.7.2] - 2026-12-20
+
+- **`/help` 精簡常用 vs. 完整詳細雙模式體驗升級**（[core/help_embeds.py](core/help_embeds.py)、[cogs/help_views.py](cogs/help_views.py)、[cogs/assistant_cog.py](cogs/assistant_cog.py)、[cogs/slash/general_and_wiki.py](cogs/slash/general_and_wiki.py)、[tests/test_help_ui.py](tests/test_help_ui.py)）：
+  - 全 8 個非管理分類預設以精簡常用版（`detailed=False`）呈現，將 `/help tts` 精簡約 66%（1,088 → 371 字元），置頂常用入口（如 `/voice panel`）並隱藏管理員／擁有者指令牆。
+  - `HelpView` 新增 `📖 展開詳細指令` ↔ `⚡ 切回精簡常用` 切換按鈕，`/help` 斜線指令新增選填中英雙語布林參數 `detailed`，保留直接呼叫建構函式之向後相容性。
+- **文件與版本號對齊**：`pyproject.toml`、`core/config.py`、`README.md`、`docs/COMMANDS.md` 同步升級至 `v2.7.2`；全套件於預設與獨立模式皆通過 247 項單元測試。
+
+---
+
 ## [v2.7.1] - 2026-12-15
 
 - 改善知識庫自動檢索的短問句排序，優先提供與專名、機制或劇情相關的條目。

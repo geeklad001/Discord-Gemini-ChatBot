@@ -171,9 +171,14 @@ class AssistantCog(
             return
         self.logger.error(f"❌ AssistantCog 指令執行錯誤 ({ctx.command}): {error}", exc_info=error)
 
-    @commands.command(name="help", aliases=["指令", "說明"])
-    async def help_command(self, ctx: commands.Context, *, topic: Optional[str] = None):
-        """查看指令手冊（依啟用模組動態顯示，並支援互動選單與 !help <分類>）。"""
+    async def send_help_menu(
+        self,
+        ctx: commands.Context,
+        *,
+        topic: Optional[str] = None,
+        detailed: bool = False,
+    ) -> None:
+        """Send the interactive /help menu for a given topic and verbosity mode."""
         if not chat_pipeline.is_target_channel(ctx.channel, self.settings) and not await is_bot_owner(
             self.bot, self.settings, ctx.author
         ):
@@ -187,13 +192,23 @@ class AssistantCog(
             await ctx.send(notice, allowed_mentions=discord.AllowedMentions.none())
             return
 
-        view = HelpView(self.settings, bot_name=bot_name, current_topic=topic_key)
+        view = HelpView(
+            self.settings,
+            bot_name=bot_name,
+            current_topic=topic_key,
+            detailed=detailed,
+        )
         sent_msg = await ctx.send(
             embed=view.build_embed(),
             view=view,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         view.message = sent_msg
+
+    @commands.command(name="help", aliases=["指令", "說明"])
+    async def help_command(self, ctx: commands.Context, *, topic: Optional[str] = None):
+        """查看指令手冊（依啟用模組動態顯示，並支援互動選單與 !help <分類>）。"""
+        await self.send_help_menu(ctx, topic=topic, detailed=False)
 
     @commands.command(name="blacklist", aliases=["bl", "黑名單", "封鎖"])
     async def blacklist_command(

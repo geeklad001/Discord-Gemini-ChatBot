@@ -29,7 +29,7 @@
 • `/play`：黑白/西洋/四子/五子棋（`/move <座標>`）｜`/life [start|top|atlas]`：80億分之1
 
 📚 **知識庫、賽事、頻道與系統 (`/wiki` / `/rank` / `/tourney` / `/channel` / `/admin`)**
-• `/wiki search|browse|add|replace|import|list|del|pending`｜`/help [topic]`
+• `/wiki search|browse|add|replace|import|list|del|pending`｜`/help [topic] [detailed]`
 • `/rank [me] [page]`：查排行｜**管** `/tourney start|status|pending|scan|manual|rename|revoke|dq|awards|close`
 • `/channel list|bind|unbind|flag|style`｜`/blacklist list|add|remove`
 • `/admin setup|reload|reset|context|models|model_use|model_profile|stats|wiki_pending|sync`

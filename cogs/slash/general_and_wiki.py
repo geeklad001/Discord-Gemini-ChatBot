@@ -1,6 +1,7 @@
 """General utility, Wiki knowledge base, and Board Game / LifeSim Slash Commands."""
 
 import asyncio
+import inspect
 from typing import Optional
 
 import discord
@@ -342,6 +343,10 @@ class SlashGeneralWikiMixin:
             "Feature category to inspect (blank for index)",
             "想查看的功能分類（留空顯示總覽）",
         ),
+        detailed=_T(
+            "Show full commands & admin options",
+            "顯示完整子指令與管理員設定（預設為精簡常用版）",
+        ),
         private=_T(
             "Show only to you (public by default)",
             "是否僅自己可見（預設公開方便大家認識指令）",
@@ -395,13 +400,20 @@ class SlashGeneralWikiMixin:
         self,
         interaction: discord.Interaction,
         topic: Optional[str] = None,
+        detailed: bool = False,
         private: bool = False,
     ) -> None:
+        def _invoke_help(cog, ctx):
+            sender = getattr(cog, "send_help_menu", None)
+            if inspect.iscoroutinefunction(sender):
+                return sender(ctx, topic=topic, detailed=detailed)
+            return cog.help_command.callback(cog, ctx, topic=topic)
+
         await self._run_cog_command(
             interaction,
             "AssistantCog",
             ephemeral=private,
-            runner=lambda cog, ctx: cog.help_command.callback(cog, ctx, topic=topic),
+            runner=_invoke_help,
         )
 
     # ------------------------------------------------------------------

@@ -7,6 +7,8 @@ import discord
 from core.config import BotSettings
 
 _TOPIC_FOOTER = "💡 🔒 僅自己可見 · 👁️ 可加 private:True 切換私密 · 下方選單可切換分類"
+_CONCISE_TOPIC_FOOTER = "💡 精簡常用版 · 點下方「📖 展開詳細指令」看完整參數與管理員指令"
+_DETAILED_TOPIC_FOOTER = "💡 完整詳細版 · 🔒 僅自己可見 · 👁️ 可加 private:True · 點下方可切回精簡版"
 
 
 def build_help_overview_embed(
@@ -45,7 +47,7 @@ def build_help_overview_embed(
         embed.add_field(
             name="🔊 語音朗讀與聲線",
             value=(
-                "• `/tts join` 進房朗讀 · `/voice panel` 換聲線 🔒\n"
+                "• `/tts join` 進房朗讀 · `/voice panel` 換個人聲線 🔒\n"
                 "• `/voice clone_guide` 語音克隆"
             ),
             inline=False,
@@ -94,8 +96,34 @@ def build_help_overview_embed(
     return embed
 
 
-def build_wiki_help_embed() -> discord.Embed:
-    """Build the detailed /help wiki Embed."""
+def build_wiki_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help wiki Embed."""
+    if not detailed:
+        embed = discord.Embed(
+            title="📚 遊戲與社群知識庫 (`/wiki`) 常用指南",
+            description="快速查詢已掛載知識庫的攻略與術語，也能直接投稿新詞條或勘誤。",
+            color=0x2ECC71,
+        )
+        embed.add_field(
+            name="🔍 查攻略與看目錄",
+            value=(
+                "• `/wiki search` — 看收錄統計、分類選單與 **`➕ 投稿新詞條`** 按鈕 🔒\n"
+                "• `/wiki search query:<關鍵字>` — 查詢詞條與攻略（支援自動補全） 👁️\n"
+                "• `/wiki browse [category]` — 瀏覽全部分類與條目清單 👁️"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="📝 投稿與勘誤入口",
+            value=(
+                "• 在 `/wiki search` 點 **`➕ 投稿新詞條`**，或於條目卡點 **`📝 建議修改 / 勘誤`** 🔒\n"
+                "• `/wiki add` / `/wiki replace` — 直接新增詞條或提出勘誤 🔒"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="📚 遊戲與社群知識庫 (`/wiki`) 詳細指南",
         description="查詢已掛載知識庫的術語與攻略設定，支援自動補全、表單投稿與待審審核。",
@@ -128,12 +156,30 @@ def build_wiki_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_games_help_embed() -> discord.Embed:
-    """Build the detailed /help game Embed for board games and 1in8B."""
+def build_games_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help game Embed for board games and 1in8B."""
+    if not detailed:
+        embed = discord.Embed(
+            title="🎮 桌遊大廳與 80 億分之 1 (`/play` / `/move` / `/life`) 常用指南",
+            description="隨時在頻道開局棋盤對戰，或遊玩 80 億分之 1 人生模擬。",
+            color=0xE67E22,
+        )
+        embed.add_field(
+            name="♟️ 常用指令",
+            value=(
+                "• `/play` — 開啟桌遊互動大廳（黑白棋、西洋棋、四子棋、五子棋等）\n"
+                "• `/move coord:<座標>` — 輔助落子捷徑（如 `d3`、`e2e4`、`4`）\n"
+                "• `/life` — 開啟或繼續 80 億分之 1 人生模擬"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="🎮 桌遊大廳與 80 億分之 1 (`/play` / `/move` / `/life`) 指南",
         description="支援按鈕互動、`/` 斜線指令與自然語言對戰，隨時在頻道開局或模擬人生。",
@@ -157,12 +203,32 @@ def build_games_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_jp_help_embed() -> discord.Embed:
-    """Build the detailed /help jp Embed for flashcards, shadowing, and quiz."""
+def build_jp_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help jp Embed for flashcards, shadowing, and quiz."""
+    if not detailed:
+        embed = discord.Embed(
+            title="🌸 日語單字、跟讀與搶答 (`/card`) 常用指南",
+            description="快速複習單字卡、練習口說跟讀或開一場多人搶答。",
+            color=0xEC4899,
+        )
+        embed.add_field(
+            name="🗂️ 常用練習",
+            value=(
+                "• `/card study [deck]` — 互動單字卡學習與複習 🔒\n"
+                "• `/card decks` — 查看牌組進度與切換牌組 🔒\n"
+                "• `/card shadow [sentence]` — 口說跟讀與發音評測\n"
+                "• `/card quiz [deck] [count]` — 開啟多人日語單字搶答\n"
+                "• `/card daily` — 管理每日單字／SRS 推播 🔒"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="🌸 日語單字、跟讀與搶答 (`/card`) 指南",
         description="結合記憶曲線單字卡、口說發音評測與多人搶答測驗（支援牌組自動補全）。",
@@ -188,12 +254,32 @@ def build_jp_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_rpg_help_embed() -> discord.Embed:
-    """Build the detailed /help rpg Embed."""
+def build_rpg_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help rpg Embed."""
+    if not detailed:
+        embed = discord.Embed(
+            title="🗡️ TRPG 跑團與角色卡 (`/rpg`) 常用指南",
+            description="開局冒險、查看角色卡、擲骰檢定與隊伍存讀檔常用指令。",
+            color=0xF15BB5,
+        )
+        embed.add_field(
+            name="🎲 常用冒險指令",
+            value=(
+                "• `/rpg start [topic]` — 建立專屬討論串開局\n"
+                "• `/rpg sheet` — 查看視覺化角色卡（也可貼文字／傳檔匯入） 👁️\n"
+                "• `/rpg roll [dice_expr]` — 手動擲骰檢定（如 `1d20`、`2d6+3`）\n"
+                "• `/rpg party` — 查看小隊視覺儀表板與成員狀態\n"
+                "• `/rpg save` / `/rpg load` — 保存或載入全隊進度"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="🗡️ TRPG 跑團與角色卡 (`/rpg`) 詳細指南",
         description="整合開團、互動擲骰檢定、視覺化角色卡、小隊管理與存讀檔（支援自動補全）。",
@@ -230,12 +316,37 @@ def build_rpg_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_lore_help_embed() -> discord.Embed:
-    """Build the detailed /help lore / memory Embed."""
+def build_lore_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help lore / memory Embed."""
+    if not detailed:
+        embed = discord.Embed(
+            title="📖 設定集 (`/lore`) 與長期記憶 (`/memory`) 常用指南",
+            description="快速查閱或新增世界觀設定與個人／共用記憶。",
+            color=0x00BBF9,
+        )
+        embed.add_field(
+            name="🌍 世界觀設定集",
+            value=(
+                "• `/lore list` — 查看所有世界觀設定 🔒\n"
+                "• `/lore add keywords:<關鍵字> content:<內容>` — 新增單筆設定"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🧠 個人與共用記憶",
+            value=(
+                "• `/memory list [scope:all|me|shared]` — 查看個人與共用記憶\n"
+                "• `/memory add content:<內容> [scope:shared|me]` — 新增記憶（預設寫入共用記憶）"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="📖 通用設定集 (`/lore`) 與常駐記憶 (`/memory`) 指南",
         description="管理觸發式世界觀設定集與個人／共用長期記憶庫，支援批次匯入與原地更新。",
@@ -262,12 +373,44 @@ def build_lore_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_tts_help_embed(settings: BotSettings) -> discord.Embed:
-    """Build the detailed /help tts Embed."""
+def build_tts_help_embed(settings: BotSettings, *, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help tts Embed."""
+    if not detailed:
+        embed = discord.Embed(
+            title="🔊 語音朗讀與換聲線 (`/tts` / `/voice`) 常用指南",
+            description="快速進出語音頻道並切換個人或機器人朗讀聲線（內建 16 種標準聲線）。",
+            color=0x38BDF8,
+        )
+        clone_concise_line = (
+            "• `/voice clone_submit` — 上傳 3～15 秒音檔申請私人語音克隆 🔒"
+            if settings.enable_user_voice_clone
+            else "• `/voice clone_guide` — 查看專屬語音克隆申請說明"
+        )
+        embed.add_field(
+            name="🎧 語音進出",
+            value=(
+                "• `/tts join` / `/tts leave` — 加入或離開你所在的語音頻道\n"
+                "• `/tts say text:<文字>` / `/tts skip` — 立即朗讀文字 ／ 跳過目前語音 🔒"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🗣️ 切換個人聲線與靜音",
+            value=(
+                "• **`/voice panel` — 一鍵下拉切換個人聲線 🔒**\n"
+                "• `/voice mute` — 開關「不要自動朗讀我打的字」 🔒\n"
+                "• `/voice bot` — 切換機器人 AI 說話聲線（一般／日語） 🔒\n"
+                + clone_concise_line
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="🔊 語音朗讀與多聲線 (`/tts` / `/voice`) 指南",
         description="內建多國標準聲線，支援語音頻道代說朗讀、聲線調整與專屬語音克隆。",
@@ -324,12 +467,32 @@ def build_tts_help_embed(settings: BotSettings) -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_tools_help_embed() -> discord.Embed:
-    """Build the detailed /help tools Embed for everyday user utilities."""
+def build_tools_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help tools Embed for everyday user utilities."""
+    if not detailed:
+        embed = discord.Embed(
+            title="📋 待辦、提醒與回饋 (`/todo` / `/remind` / `/feedback`) 常用指南",
+            description="日常個人待辦、定時提醒、意見回饋與查榜常用指令。",
+            color=0x57F287,
+        )
+        embed.add_field(
+            name="🧰 常用個人工具",
+            value=(
+                "• `/todo list` / `/todo add item:<事項>` — 查看或新增待辦 🔒\n"
+                "• `/remind add time_spec:<時間> content:<事項>` — 設定單次提醒\n"
+                "• `/remind every schedule:<週期> content:<事項>` — 設定週期提醒\n"
+                "• `/feedback submit category:<分類> content:<內容>` — 匿名提交建議／回報 🔒\n"
+                "• `/rank` — 查看社群比賽成績排行榜 👁️"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=_CONCISE_TOPIC_FOOTER)
+        return embed
+
     embed = discord.Embed(
         title="📋 待辦、提醒與回饋信箱 (`/todo` / `/remind` / `/feedback`) 指南",
         description="整合個人待辦清單、一次性／週期定時提醒與匿名意見回饋信箱。",
@@ -370,12 +533,33 @@ def build_tools_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=_TOPIC_FOOTER)
+    embed.set_footer(text=_DETAILED_TOPIC_FOOTER)
     return embed
 
 
-def build_tournament_help_embed() -> discord.Embed:
-    """Build the detailed /help tourney Embed for tournament rules, submissions, and admin commands."""
+def build_tournament_help_embed(*, detailed: bool = True) -> discord.Embed:
+    """Build the concise or detailed /help tourney Embed for tournament rules, submissions, and admin commands."""
+    if not detailed:
+        embed = discord.Embed(
+            title="🏆 社群比賽活動 (`/rank` / `/tourney`) 常用指南",
+            description="4 人一組投稿通關影片與結算截圖即可入榜，免預先登記隊伍。",
+            color=0xFFD166,
+        )
+        embed.add_field(
+            name="🏁 選手投稿 3 要素與查榜",
+            value=(
+                "• 在投稿頻道**同則訊息**附上（固定 **4 人**隊伍，禁跨隊）：\n"
+                "  1️⃣ **`@3位隊友`** · 2️⃣ **通關影片**（附件或連結） · 3️⃣ **結算分數截圖**\n"
+                "• `/rank [page]` — 輸出比賽排行榜 👁️\n"
+                "• `/rank me:True` — 查看自己隊伍目前名次與差距 🔒"
+            ),
+            inline=False,
+        )
+        embed.set_footer(
+            text="💡 精簡常用版 · 固定 4 人隊伍 · 點下方「📖 展開詳細指令」看管理員指令"
+        )
+        return embed
+
     embed = discord.Embed(
         title="🏆 社群比賽活動 (`/rank` / `/tourney`) 指南",
         description="免預先組隊登記！4 人一組投稿通關影片與結算截圖即可自動入榜查排名。",
@@ -409,7 +593,7 @@ def build_tournament_help_embed() -> discord.Embed:
         inline=False,
     )
     embed.set_footer(
-        text="💡 固定 4 人隊伍 · 同隊取最高分 · 嚴禁跨隊參賽 · 下方選單可切換分類"
+        text="💡 完整詳細版 · 固定 4 人隊伍 · 同隊取最高分 · 點下方可切回精簡版"
     )
     return embed
 
@@ -637,6 +821,7 @@ def build_help_topic_embed(
     topic: Optional[str] = None,
     *,
     bot_name: Optional[str] = None,
+    detailed: bool = False,
 ) -> tuple[Optional[discord.Embed], Optional[str]]:
     """Return `(embed, disabled_notice)` for `/help [topic]`."""
     topic_key, notice = resolve_help_topic_key(settings, topic)
@@ -644,21 +829,21 @@ def build_help_topic_embed(
         return None, notice
 
     if topic_key == "wiki":
-        return build_wiki_help_embed(), None
+        return build_wiki_help_embed(detailed=detailed), None
     if topic_key == "game":
-        return build_games_help_embed(), None
+        return build_games_help_embed(detailed=detailed), None
     if topic_key == "tts":
-        return build_tts_help_embed(settings), None
+        return build_tts_help_embed(settings, detailed=detailed), None
     if topic_key == "jp":
-        return build_jp_help_embed(), None
+        return build_jp_help_embed(detailed=detailed), None
     if topic_key == "rpg":
-        return build_rpg_help_embed(), None
+        return build_rpg_help_embed(detailed=detailed), None
     if topic_key == "lore":
-        return build_lore_help_embed(), None
+        return build_lore_help_embed(detailed=detailed), None
     if topic_key == "tools":
-        return build_tools_help_embed(), None
+        return build_tools_help_embed(detailed=detailed), None
     if topic_key == "tourney":
-        return build_tournament_help_embed(), None
+        return build_tournament_help_embed(detailed=detailed), None
     if topic_key == "admin":
         return build_admin_help_embed(settings), None
     return build_help_overview_embed(settings, bot_name=bot_name), None

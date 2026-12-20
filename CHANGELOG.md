@@ -4,6 +4,15 @@
 
 ---
 
+## [v2.7.3] - 2026-12-20
+
+- **本地 OpenAI 相容模型備援順序強化與測試隔離**（[cogs/setup_cog.py](cogs/setup_cog.py)、[tests/test_openai_backend_and_profiles.py](tests/test_openai_backend_and_profiles.py)、[tests/test_setup_panel.py](tests/test_setup_panel.py)）：
+  - 於 `/setup` 模型選擇選單切換至本地 `openai_compat` 模型為主力時，自動將 `gemini-flash-lite-latest` 置於 `FALLBACK_MODELS` 首位，並於所有模式下確保本地模型不會被自動塞入備援清單。
+  - 補齊本地模型切換備援優先順序單元測試，並為 `tests/test_setup_panel.py` 隔離 `llm_profiles_file`，避免單元測試誤讀本機實際設定檔。
+- **文件與版本號對齊**：`pyproject.toml`、`core/config.py`、`README.md` 同步升級至 `v2.7.3`；全套件於預設與獨立模式皆通過 248 項單元測試。
+
+---
+
 ## [v2.7.2] - 2026-12-20
 
 - **`/help` 精簡常用 vs. 完整詳細雙模式體驗升級**（[core/help_embeds.py](core/help_embeds.py)、[cogs/help_views.py](cogs/help_views.py)、[cogs/assistant_cog.py](cogs/assistant_cog.py)、[cogs/slash/general_and_wiki.py](cogs/slash/general_and_wiki.py)、[tests/test_help_ui.py](tests/test_help_ui.py)）：

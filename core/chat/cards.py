@@ -360,7 +360,9 @@ def build_wiki_image_attribution_embed(
     forward_failed: bool = False,
 ) -> discord.Embed:
     """Build the source-attribution Embed required for all Route A/C wiki image citations."""
-    raw_title = f"🖼️ {str(item.get('title') or '攻略參考圖').strip()}"
+    is_spoiler = bool(item.get("spoiler"))
+    base_title = str(item.get("title") or "攻略參考圖").strip()
+    raw_title = f"⚠️【劇透防雷】{base_title}" if is_spoiler else f"🖼️ {base_title}"
     title = raw_title if len(raw_title) <= 250 else raw_title[:247] + "..."
 
     source_channel_name = str(item.get("source_channel_name") or "").strip()
@@ -377,6 +379,8 @@ def build_wiki_image_attribution_embed(
     note = str(item.get("note") or "").strip()
 
     lines: list[str] = []
+    if is_spoiler:
+        lines.append("🙈 **防雷提醒**：本圖含劇情劇透，請點擊下方模糊遮罩圖片展開檢視。")
     if note:
         lines.append(note)
     lines.append(f"📌 **來源出處**：{source_display}")
@@ -415,7 +419,7 @@ async def dispatch_wiki_images(
             continue
         seen_ids.add(iid)
         dedup_items.append(raw)
-        if len(dedup_items) >= 2:
+        if len(dedup_items) >= 3:
             break
 
     dispatched = 0
@@ -424,12 +428,14 @@ async def dispatch_wiki_images(
     for item in dedup_items:
         kind = str(item.get("kind") or "").strip().lower()
         source_type = str(item.get("source_type") or "").strip().lower()
+        is_spoiler = bool(item.get("spoiler"))
 
         if kind == "png_bytes":
             fname = Path(str(item.get("filename") or "chart.png")).name or "chart.png"
-            file = discord.File(io.BytesIO(bytes(item["png_bytes"])), filename=fname)
+            file = discord.File(io.BytesIO(bytes(item["png_bytes"])), filename=fname, spoiler=is_spoiler)
             embed = build_wiki_image_attribution_embed(item)
-            embed.set_image(url=f"attachment://{fname}")
+            if not is_spoiler:
+                embed.set_image(url=f"attachment://{fname}")
             await channel.send(embed=embed, file=file)
             dispatched += 1
             continue
@@ -473,9 +479,10 @@ async def dispatch_wiki_images(
                 game_wiki_engine.prepare_local_image_bytes,
                 safe_path,
             )
-            file = discord.File(io.BytesIO(img_bytes), filename=fname)
+            file = discord.File(io.BytesIO(img_bytes), filename=fname, spoiler=is_spoiler)
             embed = build_wiki_image_attribution_embed(item)
-            embed.set_image(url=f"attachment://{fname}")
+            if not is_spoiler:
+                embed.set_image(url=f"attachment://{fname}")
             await channel.send(embed=embed, file=file)
             dispatched += 1
 

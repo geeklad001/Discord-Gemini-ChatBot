@@ -31,6 +31,26 @@ _IMAGE_CATALOG_CACHE: dict[str, Any] = {
 
 _QUERY_PUNCT_RE = re.compile(r"[?？!！。，,、/\\|｜()（）\[\]【】]+")
 
+STORY_CG_MEDIA_KIND = "story_cg"
+
+_STORY_CG_INTENT_RE = re.compile(
+    r"(?<![a-z0-9])cg(?![a-z0-9])"
+    r"|劇情\s*cg|故事\s*cg|過場|劇情圖|故事圖|名場面|結局圖|結局畫面|劇情畫面|過場圖"
+    r"|컷신|cutscene|ending\s*cg|story\s*cg",
+    re.IGNORECASE,
+)
+
+_STORY_CG_GENERIC_TOKENS = frozenset({
+    "cg", "story", "ending", "cutscene", "scene", "劇情", "故事", "過場", "過場圖",
+    "劇情圖", "故事圖", "名場面", "結局", "結局圖", "結局畫面", "劇情畫面", "畫面",
+    "圖片", "圖", "插圖", "截圖", "防雷", "劇透", "spoiler", "컷신", "劇情cg", "故事cg",
+})
+
+
+def _query_explicitly_requests_story_cg(query: str) -> bool:
+    """Return True only when the query explicitly asks for story CG / cutscene imagery."""
+    return bool(_STORY_CG_INTENT_RE.search(str(query or "")))
+
 
 def _parse_positive_int(val: Any) -> Optional[int]:
     if isinstance(val, bool) or val is None:
@@ -333,22 +353,41 @@ def _tokenize_image_query(query: str) -> tuple[str, str, list[str], set[str]]:
     return (q_norm, q_compact, tokens, syn_tokens)
 
 
-def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
-    """Search curated wiki images by title, keywords, entry_ids, source channel, batch, and note."""
+def search_wiki_images(
+    query: str,
+    max_results: int = 2,
+    *,
+    include_story_cg: bool = False,
+) -> list[dict]:
+    """Search curated wiki images by title, keywords, entry_ids, source channel, batch, and note.
+
+    Items tagged with `media_kind == "story_cg"` are excluded by default to prevent
+    accidental spoiler or wrong-chapter attachments. They are only eligible when
+    `include_story_cg=True` or when `query` explicitly requests CG / cutscene imagery,
+    and even then must match at least one non-generic subject/chapter/scene token with
+    sufficient score (`>= 12.0`).
+    """
     if max_results <= 0:
         return []
     q_norm, q_compact, tokens, syn_tokens = _tokenize_image_query(query)
     if not q_norm and not tokens:
         return []
 
+    allow_story_cg = bool(include_story_cg) or _query_explicitly_requests_story_cg(query)
     catalog = load_image_catalog()
     scored: list[tuple[float, int, int, dict]] = []
 
     for idx, item in enumerate(catalog):
+        is_story_cg = str(item.get("media_kind") or "").strip().lower() == STORY_CG_MEDIA_KIND
+        if is_story_cg and not allow_story_cg:
+            continue
+
         title_l = str(item.get("title") or "").strip().lower()
         title_c = _WHITESPACE_RE.sub("", title_l)
         keywords_l = [str(k).strip().lower() for k in (item.get("keywords") or []) if str(k).strip()]
         entry_ids_l = [str(e).strip().lower() for e in (item.get("entry_ids") or []) if str(e).strip()]
+        series_l = str(item.get("series") or "").strip().lower()
+        chapter_l = str(item.get("chapter") or "").strip().lower()
         channel_l = " ".join(
             x for x in (
                 str(item.get("source_channel_name") or "").strip().lower(),
@@ -359,6 +398,7 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
         note_l = str(item.get("note") or "").strip().lower()
 
         score = 0.0
+        matched_specific_cg_token = False
         # Exact whole-query / compact-phrase boosts
         if q_norm and q_norm == title_l:
             score += 18.0
@@ -372,6 +412,7 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
 
         if q_norm and any(q_norm == eid or q_compact == eid for eid in entry_ids_l):
             score += 12.0
+            matched_specific_cg_token = True
 
         # Token overlap scoring
         matched_tokens = 0
@@ -390,6 +431,15 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
             if any(tok == eid or tok in eid for eid in entry_ids_l):
                 score += 4.5
                 hit = True
+                if any(tok == eid for eid in entry_ids_l):
+                    matched_specific_cg_token = True
+            if is_story_cg:
+                if series_l and (tok == series_l or tok in series_l):
+                    score += 4.0
+                    hit = True
+                if chapter_l and (tok == chapter_l or tok in chapter_l):
+                    score += 4.0
+                    hit = True
             if tok in channel_l:
                 score += 2.0
                 hit = True
@@ -401,6 +451,8 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
                 hit = True
             if hit:
                 matched_tokens += 1
+                if tok not in _STORY_CG_GENERIC_TOKENS and tok_c not in _STORY_CG_GENERIC_TOKENS:
+                    matched_specific_cg_token = True
 
         if len(tokens) > 1 and matched_tokens >= 2:
             score += matched_tokens * 2.5
@@ -416,18 +468,33 @@ def search_wiki_images(query: str, max_results: int = 2) -> list[dict]:
             elif syn in batch_l or syn in note_l or syn in channel_l:
                 score += 1.0
 
+        if is_story_cg and (not matched_specific_cg_token or score < 12.0):
+            continue
+
         if score > 0:
             scored.append((score, matched_tokens, idx, item))
 
     scored.sort(key=lambda row: (-row[0], row[2]))
     if scored and len(tokens) >= 2:
-        top_score, top_matched = scored[0][0], scored[0][1]
+        top_score, top_matched, _, top_item = scored[0]
+        top_is_cg = str(top_item.get("media_kind") or "").strip().lower() == STORY_CG_MEDIA_KIND
         if top_matched == len(tokens) and top_score >= 16.0:
-            cutoff = top_score * 0.45
-            scored = [
-                row for row in scored
-                if row[1] >= top_matched or row[0] >= cutoff
-            ]
+            ratio = 0.72 if top_is_cg else 0.45
+            cutoff = top_score * ratio
+            top_series = str(top_item.get("series") or "").strip().lower()
+            top_chapter = str(top_item.get("chapter") or "").strip().lower()
+            filtered = []
+            for row in scored:
+                item = row[3]
+                is_cg = str(item.get("media_kind") or "").strip().lower() == STORY_CG_MEDIA_KIND
+                if top_is_cg and is_cg:
+                    it_series = str(item.get("series") or "").strip().lower()
+                    it_chapter = str(item.get("chapter") or "").strip().lower()
+                    if (top_series and it_series != top_series) or (top_chapter and it_chapter != top_chapter):
+                        continue
+                if row[1] >= top_matched or row[0] >= cutoff:
+                    filtered.append(row)
+            scored = filtered
     return [row[3] for row in scored[:max_results]]
 
 

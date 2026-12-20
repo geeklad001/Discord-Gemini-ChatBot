@@ -356,19 +356,24 @@ def lookup_game_wiki(query: str) -> str:
     return game_wiki_engine.lookup_game_wiki_tool_impl(query)
 
 
-def send_game_wiki_image(query: str, max_results: int = 2) -> str:
+def send_game_wiki_image(query: str, max_results: int = 2, include_story_cg: bool = False) -> str:
     """
-    查詢並排程發送已收錄之遊戲／社群攻略參考圖（地圖、數值表、機制圖解）或角色立繪／人物參考圖至目前頻道，並自動附上完整原作者與出處連結。
+    查詢並排程發送已收錄之遊戲／社群攻略參考圖（地圖、數值表、機制圖解）、角色立繪／人物參考圖或指定章節之劇情 CG 至目前頻道，並自動附上完整原作者與出處連結。
     當使用者明確詢問需要看圖、路線圖、地圖、圖解、數值表、參考攻略圖，或詢問特定核心角色的外貌／立繪／人物參考圖時呼叫；若查無精選圖片，嚴禁自行捏造圖片網址或假裝圖表存在。
     參數:
-      query: 欲尋找攻略圖片或角色立繪的關鍵字（例如模式名稱、關卡名稱、圖表主題、詞條名稱或「角色名 重啟立繪」「角色名 S1 立繪」「角色名 S2 立繪」「角色名 立繪」）。
+      query: 欲尋找攻略圖片、角色立繪或劇情 CG 的關鍵字（例如模式名稱、關卡名稱、圖表主題、詞條名稱或「角色名 重啟立繪」「角色名 S1 立繪」「角色名 S2 立繪」「角色名 立繪」）。查詢劇情 CG 時必須明確填寫「系列／章節＋具體事件／場景」（嚴禁只填單一角色名）。
       max_results: 欲附上的最大圖片數（1～3，預設 2）：1=僅附最符合的單張（適合指定單一時期立繪或單張圖表）；2～3=同時附多張對照（適合比較不同時期造型或一次檢視多版本）。
+      include_story_cg: 是否允許檢索故事過場／結局劇情 CG（預設 False，避免一般介紹角色時誤附劇透圖）。僅在確實講解特定劇情章節或結局且需要配圖說明時設為 True（且 query 須包含明確章節與場景）。
     """
     try:
         limit = max(1, min(3, int(max_results)))
     except (TypeError, ValueError):
         limit = 2
-    imgs = game_wiki_engine.search_wiki_images(query, max_results=limit)
+    imgs = game_wiki_engine.search_wiki_images(
+        query,
+        max_results=limit,
+        include_story_cg=bool(include_story_cg),
+    )
     if not imgs:
         return (
             f"目前手邊精選攻略圖庫中找不到與「{query}」相符的參考圖片。"
@@ -396,6 +401,8 @@ def send_game_wiki_image(query: str, max_results: int = 2) -> str:
         src_url = str(item.get("source_url") or "").strip()
 
         detail_parts = [f"來源：{src_place}", f"作者：{src_author}"]
+        if item.get("spoiler"):
+            detail_parts.append("⚠️ 含劇透防雷遮罩")
         if note:
             detail_parts.append(f"附註提醒：{note}")
         if src_url:

@@ -4,6 +4,18 @@
 
 ---
 
+## [v2.7.5] - 2026-12-21
+
+- **故事劇情 CG 三層防誤引護欄**（[engines/game_wiki/media.py](engines/game_wiki/media.py)、[engines/assistant_tools.py](engines/assistant_tools.py)、[core/chat/cards.py](core/chat/cards.py)、[tests/test_wiki_images_and_packs.py](tests/test_wiki_images_and_packs.py)）：
+  - `search_wiki_images()` 支援 `media_kind: "story_cg"` 預設隔離，僅於明確 CG／過場意圖或 `include_story_cg=True` 時開放檢索；強制要求命中至少一個非通用章節／事件詞（總分 `>= 12.0`），模糊詞（如「劇情 CG」、「結局 CG」）一律零回傳 `story_cg`，且首筆為 `story_cg` 時強制鎖定相同 `(series, chapter)` 並收緊尾端門檻至 `0.72`，杜絕跨系列／跨章節誤附。
+  - `send_game_wiki_image(query, max_results=2, include_story_cg=False)` 新增顯式開關與防雷標註，同步更新 4 份 `prompts/*.txt` 之工具使用規範。
+- **Discord 原生模糊防雷遮罩與 3 圖派送上限對齊**（[core/chat/cards.py](core/chat/cards.py)）：
+  - 遇 `spoiler: true` 圖片時自動加掛 `⚠️【劇透防雷】` 標題與防雷提醒，以 `discord.File(..., spoiler=True)` 發送原生點擊展開遮罩並跳過 `embed.set_image`。
+  - 將 `dispatch_wiki_images()` 單次派送上限由 `2` 調升為 `3`，與三時期角色立繪對照（`max_results=3`）一致。
+- **版本與測試**：`APP_VERSION`、`pyproject.toml`、`README.md` 同步升級至 `v2.7.5`；全套件通過 **259 項**單元測試（`py_compile` 157 檔全數通過、`docs/COMMANDS.md` 1,780 字）。
+
+---
+
 ## [v2.7.4] - 2026-12-21
 
 - **雙層台灣繁體中文強制規範**（[core/zh_converter.py](core/zh_converter.py)、[core/config.py](core/config.py)、[core/chat/prompts.py](core/chat/prompts.py)、[core/context_summary.py](core/context_summary.py)、[cogs/lifesim_cog.py](cogs/lifesim_cog.py)、[cogs/flashcard_views.py](cogs/flashcard_views.py)、[tests/test_zh_converter.py](tests/test_zh_converter.py)）：

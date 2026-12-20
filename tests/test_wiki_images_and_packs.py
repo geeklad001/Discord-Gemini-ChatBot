@@ -301,6 +301,121 @@ class TestWikiImagesAndPacks(unittest.IsolatedAsyncioTestCase):
                 finally:
                     game_wiki_engine.pending_wiki_images.reset(token_b)
 
+    async def test_story_cg_guardrails_and_spoiler_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack_dir = Path(tmp) / "pack"
+            (pack_dir / "wiki").mkdir(parents=True)
+            (pack_dir / "images").mkdir(parents=True)
+            (pack_dir / "wiki_pack.json").write_text(
+                json.dumps({"pack_name": "CG測試", "image_catalog_file": "image_catalog.json"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            png_data = _make_png_bytes(40, 24, (120, 40, 60))
+            for fn in ("ep3_cg.png", "ep4_cg.png", "portrait.png", "p2.png", "p3.png"):
+                (pack_dir / "images" / fn).write_bytes(png_data)
+
+            catalog = [
+                {
+                    "id": "img_char_x_reboot",
+                    "title": "角色X — 重啟立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/portrait.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_x"],
+                    "keywords": ["角色X", "角色X 立繪", "重啟立繪"],
+                },
+                {
+                    "id": "img_char_x_s1",
+                    "title": "角色X — S1 立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/p2.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_x"],
+                    "keywords": ["角色X", "角色X 立繪", "S1 立繪"],
+                },
+                {
+                    "id": "img_char_x_s2",
+                    "title": "角色X — S2 立繪",
+                    "source_type": "local_file",
+                    "local_path": "images/p3.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["char_x"],
+                    "keywords": ["角色X", "角色X 立繪", "S2 立繪"],
+                },
+                {
+                    "id": "cg_s2_ep3_ending",
+                    "title": "S2 Division EP3 — 壞結局火海 CG",
+                    "media_kind": "story_cg",
+                    "spoiler": True,
+                    "series": "division",
+                    "chapter": "ep3",
+                    "source_type": "local_file",
+                    "local_path": "images/ep3_cg.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["story_div_ep3"],
+                    "keywords": ["Division EP3 壞結局 CG", "D3 壞結局過場", "Division EP3 宿舍大火"],
+                },
+                {
+                    "id": "cg_act1_ep4_betrayal",
+                    "title": "重啟 Act 1 EP4 — 背叛事件 CG",
+                    "media_kind": "story_cg",
+                    "spoiler": True,
+                    "series": "jinjom",
+                    "chapter": "ep4",
+                    "source_type": "local_file",
+                    "local_path": "images/ep4_cg.png",
+                    "source_author": "Official",
+                    "source_label": "Namuwiki",
+                    "entry_ids": ["story_act1_ep4"],
+                    "keywords": ["重啟 Act1 EP4 背叛 CG", "悲劇序幕 過場圖"],
+                },
+            ]
+            (pack_dir / "image_catalog.json").write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+            with patch.dict(os.environ, {"GAME_WIKI_DIR": str(pack_dir)}):
+                # 1. Default search excludes story_cg even when matching chapter tokens
+                self.assertEqual(game_wiki_engine.search_wiki_images("Division EP3", max_results=3), [])
+                self.assertEqual(game_wiki_engine.search_wiki_images("Division EP3 壞結局", max_results=3), [])
+                # 2. Vague CG queries must return empty list (no random guess)
+                self.assertEqual(game_wiki_engine.search_wiki_images("劇情 CG", max_results=3), [])
+                self.assertEqual(game_wiki_engine.search_wiki_images("結局 CG", max_results=3, include_story_cg=True), [])
+                # 3. Specific chapter + scene with explicit CG intent returns exact CG only
+                hit_cg = game_wiki_engine.search_wiki_images("Division EP3 壞結局 CG", max_results=3)
+                self.assertEqual([x["id"] for x in hit_cg], ["cg_s2_ep3_ending"])
+                # 4. include_story_cg=True works without "CG" word when chapter+scene is specific
+                hit_flag = game_wiki_engine.search_wiki_images("Division EP3 宿舍大火", max_results=3, include_story_cg=True)
+                self.assertEqual([x["id"] for x in hit_flag], ["cg_s2_ep3_ending"])
+                # 5. Tool string marks spoiler warning
+                pending: list[dict] = []
+                tok = game_wiki_engine.pending_wiki_images.set(pending)
+                try:
+                    msg = assistant_tools.send_game_wiki_image("Division EP3 宿舍大火", max_results=1, include_story_cg=True)
+                    self.assertIn("含劇透防雷遮罩", msg)
+                    self.assertEqual([x["id"] for x in pending], ["cg_s2_ep3_ending"])
+                finally:
+                    game_wiki_engine.pending_wiki_images.reset(tok)
+                # 6. dispatch_wiki_images sends native spoiler attachment WITHOUT embed.set_image
+                channel = MagicMock()
+                channel.guild = SimpleNamespace(id=111111)
+                channel.send = AsyncMock()
+                sent_cg = await dispatch_wiki_images(channel, [hit_cg[0]])
+                self.assertEqual(sent_cg, 1)
+                kw = channel.send.await_args.kwargs
+                self.assertTrue(kw["file"].spoiler)
+                self.assertIsNone(kw["embed"].image.url)
+                self.assertIn("劇透防雷", kw["embed"].title)
+                self.assertIn("防雷提醒", kw["embed"].description)
+                # 7. dispatch_wiki_images dispatches up to 3 non-spoiler images
+                channel.send.reset_mock()
+                three = game_wiki_engine.search_wiki_images("角色X 立繪", max_results=3)
+                self.assertEqual(len(three), 3)
+                sent_3 = await dispatch_wiki_images(channel, three)
+                self.assertEqual(sent_3, 3)
+
     async def test_dispatch_same_server_native_forward_and_fallback(self):
         item = _make_discord_image_item()
         channel = MagicMock()

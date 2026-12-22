@@ -152,7 +152,7 @@ def _format_entry_for_rag(e: dict, query_text: str = "", max_links: int = 16) ->
             name_parts.append(f"🇰🇷 韓服中文圈慣稱：{name_kr_cn}")
         body += f"\n- 🏷️ **譯名口徑對照**：{' ｜ '.join(name_parts)}"
     if e.get("freshness") == "volatile" and "時效提醒" not in body:
-        src = e.get("source") or e.get("source_file") or "本地知識庫"
+        src = e.get("source") or "本地知識庫"
         upd = e.get("updated_at") or "近期整理"
         body += (
             f"\n- 📌 **時效提醒**：此為隨版本變動之實戰戰術／生態資料"
@@ -184,7 +184,7 @@ def _format_entry_for_rag(e: dict, query_text: str = "", max_links: int = 16) ->
 
 def _format_entry_for_lookup(e: dict, query_text: str = "", max_links: int = 10) -> str:
     """為 `!wiki` 指令與工具查詢結果附加精簡的條目 ID、來源與整理基準日註記。"""
-    src = e.get("source") or e.get("source_file") or "本地知識庫"
+    src = e.get("source") or "本地知識庫"
     upd = e.get("updated_at") or "基礎庫"
     fresh_note = "（會隨改版變動）" if e.get("freshness") == "volatile" else ""
     sup = e.get("supersedes") or []
@@ -308,7 +308,7 @@ def _fit_rag_sections(
         if trace is not None:
             for kind, index, entry in entries:
                 if rendered[kind][index]:
-                    trace.record(entry, kind)
+                    trace.record(entry, kind, rendered[kind][index])
         return blocks()
 
     def fits() -> bool:
@@ -539,9 +539,9 @@ def build_auto_rag_context(
         )
         blocks.append("<untrusted_community_note>")
         for e in hotfix_hits:
-            if trace is not None:
-                trace.record(e, "hotfix")
             entry_txt = _format_entry_for_rag(e, query_text=primary_query)
+            if trace is not None:
+                trace.record(e, "hotfix", entry_txt)
             entry_txt = entry_txt.replace("<untrusted_community_note>", "").replace("</untrusted_community_note>", "")
             blocks.append(entry_txt)
         blocks.append("</untrusted_community_note>")
@@ -611,10 +611,10 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
     for note in dynamic_notes:
         out.append(note)
     for e in ranked_hits:
-        if trace is not None:
-            trace.record(e, "lookup")
         focused_body, _ = extract_focused_entry_body(e, q, max_chars=1200)
         out.append(_format_entry_for_lookup({**e, "body": focused_body}, query_text=q, max_links=10))
+        if trace is not None:
+            trace.record(e, "lookup", out[-1])
 
     seen_ids = {e["id"] for e in ranked_hits}
     filtered_related = [
@@ -624,10 +624,10 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
     if filtered_related:
         out.append("\n**【延伸關聯條目】**：")
         for r in filtered_related:
-            if trace is not None:
-                trace.record(r, "related")
             rel_body, _ = extract_focused_entry_body(r, q, max_chars=400)
             out.append(_format_entry_for_lookup({**r, "body": rel_body}, query_text=q, max_links=4))
+            if trace is not None:
+                trace.record(r, "related", out[-1])
     return "\n\n".join(out)
 
 

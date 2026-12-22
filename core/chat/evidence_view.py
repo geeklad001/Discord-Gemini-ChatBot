@@ -1,5 +1,4 @@
 """Ephemeral Wiki provenance, independent of the model and subsequent pack reloads."""
-import re
 
 import discord
 
@@ -7,30 +6,20 @@ from core.access_control import GuardedView
 from engines.game_wiki.evidence import Evidence
 
 
-def _label(raw, limit):
-    # Do not turn untrusted metadata into a link or mention.
-    text = re.sub(r"https?://\S+", "（外部資料）", " ".join(raw.split()), flags=re.I)
-    return discord.utils.escape_markdown(text.replace("@", "＠").replace("<", "＜"))[:limit]
-
-
 def evidence_embed(trace: Evidence):
-    markers = {"hotfix": "社群更新", "related": "延伸", "lookup": "工具查詢"}
-    rows = [trace.status, "以下是本回合提供給模型的參考資料。收錄狀態無法保證回答逐句正確。"]
-    if trace.missed:
-        rows.append("部分查詢未找到對應條目。")
-    if trace.dynamic:
-        rows.append("包含知識包的動態補充。")
-    refs = list(trace.entries.values())
-    for ref in refs[:15]:
-        kind = markers.get(ref.kind, "檢索")
-        name = _label(ref.title, 60)
-        src = _label(ref.source, 66)
-        date = _label(ref.updated, 24) or "未標日期"
-        warning = " · ⚠️ 隨版本變動" if ref.volatile else ""
-        rows.append(f"**{name}** · {kind} · {_label(ref.entry_id, 42)}\n{src} · {date}{warning}")
-    if len(refs) > 15:
-        rows.append(f"另有 {len(refs)-15} 筆參考條目。")
-    return discord.Embed(title="📚 回答參考依據", description="\n\n".join(rows)[:4096], color=0x488669)
+    rows = []
+    sources = trace.sources
+    for source in sources:
+        row = f"<{source}>" if source.lower().startswith(("https://", "http://")) else source
+        if len(rows) >= 15 or len("\n".join([*rows, row]).encode("utf-16-le")) > 8000:
+            rows.append(f"另有 {len(sources) - len(rows)} 筆線上來源。")
+            break
+        rows.append(row)
+    return discord.Embed(
+        title=f"📚 本回合參考來源 · {trace.status}",
+        description="\n".join(rows) or "本回合沒有可列出的線上連結或文章編號。",
+        color=0x488669,
+    )
 
 
 class EvidenceView(GuardedView):

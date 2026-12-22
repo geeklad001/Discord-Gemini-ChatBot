@@ -13,7 +13,7 @@ from core.access_control import GuardedView
 from core.chat.cards import send_split_messages
 from core.chat.coordinator import ChannelTurnCoordinator
 from core.chat.dispatch import send_synchronized_response
-from core.chat.evidence_view import attach_evidence
+from core.chat.evidence_view import attach_evidence, evidence_embed
 from core.chat.route import ChannelRoute, allows_voice
 from engines.game_wiki import rag
 from engines.game_wiki.evidence import Evidence, current_evidence
@@ -108,31 +108,55 @@ class References(unittest.IsolatedAsyncioTestCase):
         self.assertIn("直接", self.trace.status)
 
     async def test_tool_snapshot_is_ephemeral_and_preserves_existing_view(self):
+        self.entry.update(source="notes.md / Naver Cafe (14429433, 14506427) / Discord 123456789012345678",
+                          resource_links=["附件.txt｜https://cafe.naver.com/onimobile/14429433"])
         result = dict(ranked_hits=[self.entry], related_hits=[], dynamic_notes=[])
         with patch.object(rag, "search_wiki_entries", return_value=result) as search:
             await asyncio.to_thread(rag.lookup_game_wiki_tool_impl, "測試")
             view = GuardedView()
             view.add_item(discord.ui.Button(label="existing"))
             self.assertIs(attach_evidence(self.trace, view), view)
-            self.entry["name_zh"] = "later change"
+            self.entry["resource_links"].clear()
             response = NS(send_message=AsyncMock())
             await view.children[1].callback(NS(response=response))
             self.assertEqual(search.call_count, 1)
             kw = response.send_message.await_args.kwargs
             self.assertTrue(kw["ephemeral"])
-            self.assertIn("第一項", kw["embed"].description)
-            self.assertNotIn("later change", kw["embed"].description)
+            self.assertEqual(kw["embed"].description,
+                             "<https://cafe.naver.com/onimobile/14429433>\nNaver Cafe #14506427")
             ch = fake_channel(5)
             self.assertEqual(await send_split_messages(ch, "x"*2001, view=view), 2)
             self.assertIs(ch.send.await_args_list[0].kwargs["view"], view)
             self.assertNotIn("view", ch.send.await_args_list[1].kwargs)
+
+    async def test_rag_only_lists_links_that_fit_and_removes_duplicates(self):
+        links = [f"https://example.com/post/{i}" for i in range(5)]
+        entry = dict(self.entry, resource_links=links, guide_url=links[0])
+        rendered = rag._fit_rag_sections({"slang": [], "lore": [entry], "related": []}, {}, "", 4000, False)
+        self.assertNotIn(links[4], "\n".join(rendered))
+        self.assertEqual(self.trace.sources, links[:4])
+        self.trace.record(entry, "lookup", " ".join(links))
+        self.assertEqual(self.trace.sources, links)
+
+    async def test_no_raw_source_or_untrusted_links(self):
+        entry = dict(self.entry, source="raw.md / secret.txt / Discord 123456789012345678")
+        self.trace.record(entry, "lookup", entry["source"] + " https://user@site.org https://localhost http://127.0.0.1")
+        self.trace.record(dict(entry, id="hot"), "hotfix", "https://example.com/untrusted")
+        self.assertEqual(evidence_embed(self.trace).description, "本回合沒有可列出的線上連結或文章編號。")
+
+    async def test_long_links_never_split(self):
+        links = ["https://example.org/" + str(i) + "x"*1080 for i in range(6)]
+        self.trace.record(self.entry, "lookup", " ".join(links))
+        text = evidence_embed(self.trace).description
+        self.assertLessEqual(len(text), 4096)
+        self.assertEqual(text.splitlines()[:-1], [f"<{url}>" for url in links[:3]])
 
     async def test_no_results_weak_and_versioned(self):
         self.assertIsNone(attach_evidence(self.trace))
         self.trace.missed = True
         self.assertIn("未收錄", self.trace.status)
         self.assertIsNotNone(attach_evidence(self.trace))
-        self.trace.record(self.entry, "related")
+        self.trace.record(self.entry, "related", "內容")
         self.assertIn("間接", self.trace.status)
-        self.trace.record(dict(self.entry, id="two", supersedes=["one"]), "lookup")
+        self.trace.record(dict(self.entry, id="two", supersedes=["one"]), "lookup", "內容")
         self.assertIn("差異", self.trace.status)

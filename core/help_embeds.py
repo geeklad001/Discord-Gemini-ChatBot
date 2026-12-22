@@ -32,7 +32,7 @@ def build_help_overview_embed(
     if settings.enable_game_wiki:
         embed.add_field(
             name="📚 遊戲與社群知識庫",
-            value="• `/wiki search` 查攻略 · `/wiki browse` 看目錄 · 回答可點「查看依據」🔒",
+            value="• `/wiki search` 查攻略 · `/wiki browse` 看目錄 · 點「查看依據」私密翻頁查來源 🔒",
             inline=False,
         )
 
@@ -109,7 +109,7 @@ def build_wiki_help_embed(*, detailed: bool = True) -> discord.Embed:
             name="🔍 查攻略與看目錄",
             value=(
                 "• `/wiki search` — 看收錄統計、分類選單與 **`➕ 投稿新詞條`** 按鈕 🔒\n"
-                "• `/wiki search query:<關鍵字>` — 查詢詞條與攻略（支援自動補全），聊天回答按「查看依據」查來源 👁️\n"
+                "• `/wiki search query:<關鍵字>` — 查詢詞條與攻略（支援自動補全），聊天回答按「查看依據」翻頁看原文連結 👁️\n"
                 "• `/wiki browse [category]` — 瀏覽全部分類與條目清單 👁️"
             ),
             inline=False,
@@ -134,7 +134,7 @@ def build_wiki_help_embed(*, detailed: bool = True) -> discord.Embed:
         name="🔍 查詢指令（支援關鍵字自動補全）",
         value=(
             "• `/wiki search` — 看收錄統計、分類選單與 **`➕ 投稿新詞條`** 按鈕 🔒\n"
-            "• `/wiki search query:<關鍵字>` — 互動分頁查攻略，附勘誤與原出處圖卡，聊天可點「查看依據」 👁️\n"
+            "• `/wiki search query:<關鍵字>` — 互動分頁查攻略，附勘誤與原出處圖卡，聊天可點「查看依據」私密翻頁看原文 👁️\n"
             "• `/wiki browse [category]` — 瀏覽全部分類與條目清單 👁️"
         ),
         inline=False,

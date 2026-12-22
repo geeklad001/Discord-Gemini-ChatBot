@@ -13,7 +13,7 @@ from core.access_control import GuardedView
 from core.chat.cards import send_split_messages
 from core.chat.coordinator import ChannelTurnCoordinator
 from core.chat.dispatch import send_synchronized_response
-from core.chat.evidence_view import attach_evidence, evidence_embed
+from core.chat.evidence_view import attach_evidence, evidence_embed, evidence_pages
 from core.chat.route import ChannelRoute, allows_voice
 from engines.game_wiki import rag
 from engines.game_wiki.evidence import Evidence, current_evidence
@@ -122,8 +122,12 @@ class References(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(search.call_count, 1)
             kw = response.send_message.await_args.kwargs
             self.assertTrue(kw["ephemeral"])
-            self.assertEqual(kw["embed"].description,
-                             "<https://cafe.naver.com/onimobile/14429433>\nNaver Cafe #14506427")
+            text = kw["embed"].description
+            self.assertIn("https://cafe.naver.com/onimobile/14429433", text)
+            self.assertIn("14506427", text)
+            self.assertNotIn("附件.txt", text)
+            self.assertNotIn("notes.md", text)
+            self.assertNotIn("123456789012345678", text)
             ch = fake_channel(5)
             self.assertEqual(await send_split_messages(ch, "x"*2001, view=view), 2)
             self.assertIs(ch.send.await_args_list[0].kwargs["view"], view)
@@ -147,9 +151,12 @@ class References(unittest.IsolatedAsyncioTestCase):
     async def test_long_links_never_split(self):
         links = ["https://example.org/" + str(i) + "x"*1080 for i in range(6)]
         self.trace.record(self.entry, "lookup", " ".join(links))
-        text = evidence_embed(self.trace).description
-        self.assertLessEqual(len(text), 4096)
-        self.assertEqual(text.splitlines()[:-1], [f"<{url}>" for url in links[:3]])
+        pages = evidence_pages(self.trace)
+        self.assertGreater(len(pages), 1)
+        for page in pages:
+            self.assertLessEqual(len(page.description.encode("utf-16-le")), 8192)
+        for url in links:
+            self.assertEqual(sum(page.description.count(url) for page in pages), 1)
 
     async def test_no_results_weak_and_versioned(self):
         self.assertIsNone(attach_evidence(self.trace))

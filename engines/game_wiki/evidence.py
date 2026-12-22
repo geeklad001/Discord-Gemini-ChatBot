@@ -4,6 +4,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from engines.game_wiki.sources import OnlineSource, load_catalog, resolve_sources
+
 _URL = re.compile(r"""https?://[^\s<>「」【】｜，、。；（）"'`]+""", re.I)
 _NAVER = re.compile(r"Naver\s+Cafe\s*[(（]?\s*([0-9]{6,10}(?:\s*[,，、/／]\s*[0-9]{6,10})*)(?![0-9])", re.I)
 
@@ -40,7 +42,7 @@ def _online_sources(entry: dict, rendered: str) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Reference:
-    sources: tuple[str, ...]
+    resources: tuple[OnlineSource, ...]
     updated: str
     volatile: bool
     replaces: tuple[str, ...]
@@ -52,6 +54,7 @@ class Evidence:
     entries: dict[str, Reference] = field(default_factory=dict)
     missed: bool = False
     dynamic: bool = False
+    _catalog: dict | None = field(default=None, init=False, repr=False)
 
     def record(self, entry: dict, kind: str, rendered: str):
         uid = str(entry.get("id") or "").strip()
@@ -59,24 +62,31 @@ class Evidence:
             return
         prior = self.entries.get(uid)
         sources = () if kind == "hotfix" else _online_sources(entry, rendered)
+        if sources and self._catalog is None:
+            self._catalog = load_catalog()
+        resources = resolve_sources(entry, sources, self._catalog or {}) if sources else ()
         if prior:
-            sources = tuple(dict.fromkeys(prior.sources + sources))
+            resources = tuple(dict.fromkeys(prior.resources + resources))
             if prior.kind != "related":
                 kind = prior.kind
         self.entries[uid] = Reference(
-            sources, str(entry.get("updated_at") or ""), entry.get("freshness") == "volatile",
+            resources, str(entry.get("updated_at") or ""), entry.get("freshness") == "volatile",
             tuple(entry.get("supersedes") or ()), kind,
         )
 
     @property
+    def resources(self) -> list[OnlineSource]:
+        unique = {}
+        for ref in self.entries.values():
+            for item in ref.resources:
+                key = item.article_id or item.url
+                if key not in unique or (not unique[key].url and item.url):
+                    unique[key] = item
+        return list(unique.values())
+
+    @property
     def sources(self) -> list[str]:
-        unique = dict.fromkeys(src for ref in self.entries.values() for src in ref.sources)
-        # Prefer an actual Naver link over repeating the same article as a number.
-        for src in list(unique):
-            if src.startswith(("https://cafe.naver.com/", "http://cafe.naver.com/")):
-                article = urlsplit(src).path.rstrip("/").split("/")[-1]
-                unique.pop(f"Naver Cafe #{article}", None)
-        return list(unique)
+        return [item.url or f"Naver Cafe #{item.article_id}" for item in self.resources]
 
     @property
     def status(self):

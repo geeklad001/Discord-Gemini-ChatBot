@@ -1,7 +1,6 @@
 """Telemetry CRUD for LLM usage/fallbacks/tokens and Wiki query misses."""
 
 from datetime import datetime, timedelta
-from typing import Optional
 
 
 def record_llm_telemetry(

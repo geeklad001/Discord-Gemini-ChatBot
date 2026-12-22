@@ -4,13 +4,14 @@ import os
 import re
 import sqlite3
 import threading
-import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Optional
+
 import discord
 
-from core.config import RUNTIME_CONFIG_ALLOWED_KEYS, get_effective_bool_setting
+from core.config import RUNTIME_CONFIG_ALLOWED_KEYS as RUNTIME_CONFIG_ALLOWED_KEYS
+from core.config import get_effective_bool_setting as get_effective_bool_setting
 
 # 台灣時區 (UTC+8)
 TZ_TAIPEI = timezone(timedelta(hours=8))

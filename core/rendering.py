@@ -2,6 +2,7 @@
 
 import threading
 from functools import lru_cache
+
 from PIL import ImageDraw, ImageFont
 
 _FONT_LOCK = threading.Lock()

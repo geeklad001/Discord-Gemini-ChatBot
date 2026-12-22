@@ -28,7 +28,7 @@ from cogs.flashcard_views import FlashcardStudyView
 from cogs.lifesim_cog import LifeSimCog
 from cogs.rpg_cog import RpgCog
 from cogs.setup_cog import SetupCog
-from cogs.slash import BotCommandTranslator, _T
+from cogs.slash import _T, BotCommandTranslator
 from cogs.slash_cog import SlashCog, _InteractionContextAdapter
 from cogs.tournament_cog import TournamentCog
 from cogs.tts_cog import TtsCog
@@ -553,7 +553,7 @@ class TestSlashCommandsAndTree(unittest.IsolatedAsyncioTestCase):
             # 4. Simulated code/command change changes signature -> re-syncs only stale/changed guilds
             assistant_db.set_slash_sync_hash(501, "outdated_hash_value")
             bot.tree.sync.reset_mock()
-            synced_3, skipped_3 = await slash_cog.auto_sync_guild(g1), 0
+            synced_3 = await slash_cog.auto_sync_guild(g1)
             self.assertTrue(synced_3)
             self.assertEqual(bot.tree.sync.await_count, 1)
             self.assertEqual(assistant_db.get_slash_sync_hash(501), sig)

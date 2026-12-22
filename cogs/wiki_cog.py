@@ -5,7 +5,6 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
-import discord
 from discord.ext import commands
 from google import genai
 
@@ -14,9 +13,6 @@ from cogs.wiki_views import (
     WikiOverviewView,
     WikiPendingReviewView,
     WikiSearchView,
-    _build_wiki_entry_embed,
-    _resolve_browse_categories,
-    _split_long_text_pages,
     build_wiki_disambiguation_embed,
     build_wiki_empty_search_embed,
     build_wiki_import_result_embed,
@@ -25,9 +21,13 @@ from cogs.wiki_views import (
     build_wiki_pending_submitted_embed,
     build_wiki_replace_embed,
 )
+from cogs.wiki_views import _build_wiki_entry_embed as _build_wiki_entry_embed
+from cogs.wiki_views import _resolve_browse_categories as _resolve_browse_categories
+from cogs.wiki_views import _split_long_text_pages as _split_long_text_pages
 from core.chat_pipeline import is_target_channel
 from core.config import MAX_TEXT_ATTACHMENT_BYTES, BotSettings, is_bot_owner
 from engines import game_wiki_engine, safety_guardrail
+
 
 def _active_wiki_title() -> str:
     pack = game_wiki_engine.get_active_wiki_pack()

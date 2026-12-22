@@ -212,6 +212,7 @@ class TestBoardGames(unittest.TestCase):
     def test_llm_opponent_prompt_and_anti_cheat_retry_and_fallback(self):
         import asyncio
         from unittest.mock import AsyncMock, MagicMock
+
         from cogs.boardgame_cog import BoardGameCog
         from core.config import BotSettings
 
@@ -321,6 +322,7 @@ class TestBoardGames(unittest.TestCase):
 
     def test_bot_display_name_in_boardgames_and_lobby(self):
         import asyncio
+
         from cogs.boardgame_views import GameLobbyView, _build_board_embed
 
         g_llm = bg.create_game(299, "othello", "pve", 1, "Alice", "llm", bot_name="革命群專屬機器人")
@@ -342,6 +344,7 @@ class TestBoardGames(unittest.TestCase):
     def test_play_command_1in8b_hybrid_mode(self):
         import asyncio
         from unittest.mock import AsyncMock, MagicMock
+
         from cogs.boardgame_cog import BoardGameCog
         from core.config import BotSettings
 

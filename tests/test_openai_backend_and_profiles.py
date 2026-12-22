@@ -13,7 +13,6 @@ from typing import Literal, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
-import httpx
 from discord import app_commands
 from discord.ext import commands
 from google.genai import types

@@ -23,6 +23,7 @@ from core.chat.cards import (
     dispatch_wiki_images,
     send_split_messages,
 )
+from core.chat.evidence_view import attach_evidence
 from core.chat.history import build_chat_history_contents, get_effective_reset_timestamp
 from core.chat.prompts import (
     get_current_general_prompt,
@@ -30,6 +31,8 @@ from core.chat.prompts import (
     prepare_and_generate_chat_response,
     resolve_channel_policy,
 )
+from core.chat.route import ChannelRoute, allows_voice
+from core.chat.video import handle_local_video
 from core.config import BotSettings, truncate_embed_text
 from core.llm_client import has_visible_text
 from core.media import is_audio_attachment
@@ -40,6 +43,7 @@ from engines import (
     rpg_engine,
     video_engine,
 )
+from engines.game_wiki.evidence import Evidence, current_evidence
 
 
 def _resolve_facade(name: str, fallback):
@@ -69,7 +73,7 @@ async def send_synchronized_response(
     logger: Optional[logging.Logger] = None,
     view: Optional[discord.ui.View] = None,
     reply_to: Any = None,
-) -> None:
+) -> Optional[discord.Message]:
     """雙頻道智能回覆：主頻道發送日語 + 中文解說小卡（可選附掛互動視圖）；TTS 頻道僅發送純日語正文。"""
     if "[ZH]" in text:
         parts = text.split("[ZH]", 1)
@@ -96,46 +100,12 @@ async def send_synchronized_response(
     if not has_visible_text(jp_part) and not embed:
         raise ValueError("日語共學回覆內容為空白，無法發送至 Discord。")
 
-    main_channel = bot.get_channel(settings.target_channel_id)
-    tts_channel = bot.get_channel(settings.tts_channel_id) if settings.tts_channel_id else None
+    route = ChannelRoute.resolve(bot, settings, origin_channel)
+    main_channel, tts_channel = route.main, route.tts
     split_fn = _resolve_facade("send_split_messages", send_split_messages)
     tts_cog_fn = _resolve_facade("_get_tts_cog", _get_tts_cog)
 
-    if isinstance(origin_channel, discord.Thread):
-        if len(jp_part) <= 1900:
-            send_kw: dict = {"content": jp_part or None, "embed": embed}
-            if view is not None:
-                send_kw["view"] = view
-            send_kw.update(build_reply_send_kwargs(reply_to, origin_channel))
-            sent_msg = await origin_channel.send(**send_kw)
-        else:
-            if reply_to is not None:
-                await split_fn(origin_channel, jp_part, reply_to=reply_to)
-            else:
-                await split_fn(origin_channel, jp_part)
-            sent_msg = None
-            if embed or view is not None:
-                tail_kw: dict = {}
-                if embed:
-                    tail_kw["embed"] = embed
-                if view is not None:
-                    tail_kw["view"] = view
-                sent_msg = await origin_channel.send(**tail_kw)
-        if view is not None and sent_msg is not None:
-            view.message = sent_msg
-        if has_visible_text(jp_part) and tts_channel and tts_channel.id != origin_channel.id:
-            if len(jp_part) <= 1900:
-                await tts_channel.send(content=jp_part)
-            else:
-                await split_fn(tts_channel, jp_part)
-        if has_visible_text(jp_part):
-            tts_cog = tts_cog_fn(bot, settings)
-            guild = getattr(origin_channel, "guild", None)
-            if tts_cog and guild:
-                await tts_cog.enqueue_ai_speech(guild, jp_part, is_japanese=True, channel=origin_channel)
-        return
-
-    target_main = main_channel or origin_channel
+    target_main = main_channel
     if len(jp_part) <= 1900:
         send_kw = {"content": jp_part or None, "embed": embed}
         if view is not None:
@@ -168,8 +138,9 @@ async def send_synchronized_response(
     if has_visible_text(jp_part):
         tts_cog = tts_cog_fn(bot, settings)
         guild = getattr(target_main, "guild", None) or getattr(origin_channel, "guild", None)
-        if tts_cog and guild:
+        if tts_cog and guild and allows_voice(target_main):
             await tts_cog.enqueue_ai_speech(guild, jp_part, is_japanese=True, channel=target_main)
+    return sent_msg
 
 
 async def handle_general_chat(
@@ -202,7 +173,15 @@ async def handle_general_chat(
         ls_token = lifesim_engine.pending_lifesim_card_updates.set(pending_life)
         rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
         img_token = game_wiki_engine.pending_wiki_images.set(pending_images)
+        trace = Evidence()
+        evidence_token = current_evidence.set(trace)
         try:
+            async def send_video(text: str, *, view=None):
+                await split_fn(message.channel, text, reply_to=message, **({"view": view} if view else {}))
+                return getattr(view, "message", None)
+
+            if await handle_local_video(message, settings, send_video):
+                return
             source_cid = getattr(message.channel, "id", 0)
             reset_after = await asyncio.to_thread(get_reset_fn, source_cid)
             active_summary = None
@@ -250,20 +229,26 @@ async def handle_general_chat(
                     existing_summary=active_summary,
                     logger=logger,
                 )
-            sent_with_any = await flush_fn(
-                bot,
-                message.channel,
-                pending_cards,
-                pending_life,
-                reply_text=reply_text,
-                logger=logger,
-                pending_rpg_checks=pending_rpg_checks,
-                reply_to=message,
-            )
+            evidence_view = attach_evidence(trace)
+            if evidence_view is None:
+                sent_with_any = await flush_fn(
+                    bot, message.channel, pending_cards, pending_life,
+                    reply_text=reply_text, logger=logger,
+                    pending_rpg_checks=pending_rpg_checks, reply_to=message,
+                )
+            else:
+                # Game cards own their component rows. Keep citations on the text reply.
+                sent_with_any = False
             if not sent_with_any:
                 stripped_reply = _strip_hallucinated_board_card_echo(reply_text).strip()
                 final_reply = stripped_reply if has_visible_text(stripped_reply) else reply_text.strip()
-                await split_fn(message.channel, final_reply, reply_to=message)
+                await split_fn(message.channel, final_reply, reply_to=message,
+                               **({"view": evidence_view} if evidence_view else {}))
+                if evidence_view and (pending_cards or pending_life or pending_rpg_checks):
+                    await flush_fn(
+                        bot, message.channel, pending_cards, pending_life,
+                        reply_text="", logger=logger, pending_rpg_checks=pending_rpg_checks,
+                    )
                 if logger:
                     logger.info(f"✅ (日常群聊) 已送出回覆 ({len(final_reply)} 字)")
             elif logger:
@@ -273,7 +258,7 @@ async def handle_general_chat(
                 await dispatch_img_fn(message.channel, pending_images, logger=logger)
 
             tts_cog = tts_cog_fn(bot, settings)
-            if tts_cog and message.guild:
+            if tts_cog and message.guild and allows_voice(message.channel):
                 spoken_text = _strip_hallucinated_board_card_echo(reply_text).strip() or reply_text.strip()
                 if has_visible_text(spoken_text):
                     await tts_cog.enqueue_ai_speech(
@@ -298,6 +283,7 @@ async def handle_general_chat(
             boardgame_engine.pending_board_card_updates.reset(bg_token)
             lifesim_engine.pending_lifesim_card_updates.reset(ls_token)
             rpg_engine.pending_rpg_check_requests.reset(rpg_token)
+            current_evidence.reset(evidence_token)
             game_wiki_engine.pending_wiki_images.reset(img_token)
 
 
@@ -313,8 +299,8 @@ async def handle_japanese_learning_chat(
     if logger:
         logger.info(f"🌸 收到來自 [{author_name}] 的日語學習訊息: {message.clean_content}")
 
-    main_channel = bot.get_channel(settings.target_channel_id)
-    tts_channel = bot.get_channel(settings.tts_channel_id) if settings.tts_channel_id else None
+    route = ChannelRoute.resolve(bot, settings, message.channel)
+    main_channel, tts_channel = route.main, route.tts
 
     get_reset_fn = _resolve_facade("get_effective_reset_timestamp", get_effective_reset_timestamp)
     build_hist_fn = _resolve_facade("build_chat_history_contents", build_chat_history_contents)
@@ -327,7 +313,7 @@ async def handle_japanese_learning_chat(
     tts_cog_fn = _resolve_facade("_get_tts_cog", _get_tts_cog)
 
     mirror_msg = None
-    if tts_channel and main_channel:
+    if route.paired:
         author_avatar = message.author.display_avatar.url if message.author.display_avatar else None
         if not message.clean_content.strip() and message.attachments:
             has_vid = any(video_engine.is_video_attachment(a) for a in message.attachments)
@@ -342,7 +328,7 @@ async def handle_japanese_learning_chat(
             embed_desc = message.clean_content.strip() or "🖼️ [分享了一張圖片]"
 
         if message.channel.id == settings.target_channel_id:
-            mirror_embed = discord.Embed(description=embed_desc, color=0xA0C4FF)
+            mirror_embed = discord.Embed(description=truncate_embed_text(embed_desc), color=0xA0C4FF)
             mirror_embed.set_author(name=f"{author_name} (來自綜合頻道)", icon_url=author_avatar)
             if message.attachments and message.attachments[0].content_type and message.attachments[0].content_type.startswith("image/"):
                 mirror_embed.set_image(url=message.attachments[0].url)
@@ -353,7 +339,7 @@ async def handle_japanese_learning_chat(
                     logger.error(f"❌ 鏡像小卡發送至日文頻道失敗: {e}")
 
         elif message.channel.id == settings.tts_channel_id:
-            mirror_embed = discord.Embed(description=embed_desc, color=0xBDB2FF)
+            mirror_embed = discord.Embed(description=truncate_embed_text(embed_desc), color=0xBDB2FF)
             mirror_embed.set_author(name=f"{author_name} (來自日文頻道)", icon_url=author_avatar)
             if message.attachments and message.attachments[0].content_type and message.attachments[0].content_type.startswith("image/"):
                 mirror_embed.set_image(url=message.attachments[0].url)
@@ -372,12 +358,23 @@ async def handle_japanese_learning_chat(
         ls_token = lifesim_engine.pending_lifesim_card_updates.set(pending_life)
         rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
         img_token = game_wiki_engine.pending_wiki_images.set(pending_images)
+        trace = Evidence()
+        evidence_token = current_evidence.set(trace)
         try:
-            source_cid = (
-                settings.target_channel_id
-                if not isinstance(message.channel, discord.Thread)
-                else getattr(message.channel, "id", 0)
-            )
+            async def send_video(text: str, *, view=None):
+                # Only well-formed bilingual replies can reach the Japanese TTS path.
+                if not (text.startswith("[JP]") and "[ZH]" in text and
+                        re.search(r"[ぁ-ヿ]", text.split("[ZH]", 1)[0])):
+                    text = "[ZH]" + text
+                origin_tts = route.paired and message.channel.id == settings.tts_channel_id
+                if origin_tts and not main_channel:
+                    return
+                return await sync_send_fn(bot, settings, message.channel, text, logger=logger, view=view,
+                                   reply_to=mirror_msg if origin_tts else message)
+
+            if await handle_local_video(message, settings, send_video, japanese=True):
+                return
+            source_cid = route.history_id
             reset_after = await asyncio.to_thread(get_reset_fn, source_cid)
             active_summary = None
             summary_block = ""
@@ -437,13 +434,19 @@ async def handle_japanese_learning_chat(
                     except Exception:
                         save_view = None
 
+            save_view = attach_evidence(trace, save_view)
             is_tts_origin = bool(
-                settings.tts_channel_id and getattr(message.channel, "id", None) == settings.tts_channel_id
+                route.paired and message.channel.id == settings.tts_channel_id
             )
             main_reply_target = mirror_msg if is_tts_origin else message
             flush_reply_target = None if is_tts_origin else message
 
-            if pending_cards or pending_life or pending_rpg_checks:
+            if (pending_cards or pending_life or pending_rpg_checks) and (trace.entries or trace.missed or trace.dynamic):
+                await sync_send_fn(bot, settings, message.channel, reply_text, logger=logger,
+                                   view=save_view, reply_to=main_reply_target)
+                await flush_fn(bot, message.channel, pending_cards, pending_life,
+                               reply_text="", logger=logger, pending_rpg_checks=pending_rpg_checks)
+            elif pending_cards or pending_life or pending_rpg_checks:
                 if "[ZH]" in reply_text:
                     jp_raw, zh_raw = reply_text.split("[ZH]", 1)
                     jp_clean = _strip_hallucinated_board_card_echo(jp_raw.replace("[JP]", "").strip())
@@ -458,7 +461,7 @@ async def handle_japanese_learning_chat(
                             pass
                     if jp_clean:
                         tts_cog = tts_cog_fn(bot, settings)
-                        if tts_cog and message.guild:
+                        if tts_cog and message.guild and allows_voice(message.channel):
                             await tts_cog.enqueue_ai_speech(
                                 message.guild,
                                 jp_clean,
@@ -513,7 +516,7 @@ async def handle_japanese_learning_chat(
                 logger.error(f"❌ 日語共學呼叫或送出回覆失敗: {e}", exc_info=True)
             try:
                 is_tts_origin = bool(
-                    settings.tts_channel_id and getattr(message.channel, "id", None) == settings.tts_channel_id
+                    route.paired and message.channel.id == settings.tts_channel_id
                 )
                 err_kw = {} if is_tts_origin else build_reply_send_kwargs(message, message.channel)
                 await message.channel.send("すみません、剛才稍微斷線了一下，請再傳一次試試看。", **err_kw)
@@ -524,6 +527,7 @@ async def handle_japanese_learning_chat(
             boardgame_engine.pending_board_card_updates.reset(bg_token)
             lifesim_engine.pending_lifesim_card_updates.reset(ls_token)
             rpg_engine.pending_rpg_check_requests.reset(rpg_token)
+            current_evidence.reset(evidence_token)
             game_wiki_engine.pending_wiki_images.reset(img_token)
 
 
@@ -550,14 +554,8 @@ async def continue_rpg_after_dice_roll(
     tts_cog_fn = _resolve_facade("_get_tts_cog", _get_tts_cog)
 
     channel_id = getattr(channel, "id", 0)
-    is_general_ch = bool(
-        settings.general_channel_id
-        and (
-            channel_id == settings.general_channel_id
-            or getattr(channel, "parent_id", None) == settings.general_channel_id
-        )
-    )
-    is_jp_channel = bool(settings.enable_japanese_mode and not is_general_ch)
+    route = ChannelRoute.resolve(bot, settings, channel)
+    is_jp_channel = resolve_channel_policy(channel, settings)["mode"] == "japanese"
     prompt_fn = jp_prompt_fn if is_jp_channel else gen_prompt_fn
 
     user_name = getattr(user, "display_name", None) or result_dict.get("user_name") or "冒險者"
@@ -614,6 +612,8 @@ async def continue_rpg_after_dice_roll(
 
     pending_rpg_checks: list = []
     rpg_token = rpg_engine.pending_rpg_check_requests.set(pending_rpg_checks)
+    trace = Evidence()
+    evidence_token = current_evidence.set(trace)
     try:
         typing_fn = getattr(channel, "typing", None)
         typing_cm = typing_fn() if callable(typing_fn) else None
@@ -643,12 +643,13 @@ async def continue_rpg_after_dice_roll(
                 bot=bot,
             )
 
-        if pending_rpg_checks:
+        evidence_view = attach_evidence(trace)
+        if pending_rpg_checks and evidence_view is None:
             if is_jp_channel and "[ZH]" in reply_text:
                 jp_raw, zh_raw = reply_text.split("[ZH]", 1)
                 jp_clean = _strip_hallucinated_board_card_echo(jp_raw.replace("[JP]", "").strip())
                 zh_clean = _strip_hallucinated_board_card_echo(zh_raw.strip())
-                tts_channel = bot.get_channel(settings.tts_channel_id) if settings.tts_channel_id else None
+                tts_channel = route.tts
                 if jp_clean and tts_channel and tts_channel.id != channel_id:
                     try:
                         if len(jp_clean) <= 1900:
@@ -660,7 +661,7 @@ async def continue_rpg_after_dice_roll(
                 if jp_clean:
                     tts_cog = tts_cog_fn(bot, settings)
                     guild = getattr(channel, "guild", None)
-                    if tts_cog and guild:
+                    if tts_cog and guild and allows_voice(channel):
                         await tts_cog.enqueue_ai_speech(guild, jp_clean, is_japanese=True, channel=channel)
                 merged_reply = "\n".join(p for p in (jp_clean, zh_clean) if p)
             else:
@@ -671,15 +672,19 @@ async def continue_rpg_after_dice_roll(
             if sent_check:
                 return
 
+        extra = {"view": evidence_view} if evidence_view else {}
         if is_jp_channel:
-            await sync_send_fn(bot, settings, channel, reply_text, logger=logger)
+            await sync_send_fn(bot, settings, channel, reply_text, logger=logger, **extra)
         else:
             stripped_reply = _strip_hallucinated_board_card_echo(reply_text).strip()
             final_reply = stripped_reply if has_visible_text(stripped_reply) else reply_text.strip()
-            await split_fn(channel, final_reply)
+            await split_fn(channel, final_reply, **extra)
             tts_cog = tts_cog_fn(bot, settings)
             guild = getattr(channel, "guild", None)
-            if tts_cog and guild and has_visible_text(final_reply):
+            if tts_cog and guild and allows_voice(channel) and has_visible_text(final_reply):
                 await tts_cog.enqueue_ai_speech(guild, final_reply, is_japanese=False, channel=channel)
+        if pending_rpg_checks and evidence_view is not None:
+            await flush_rpg_fn(bot, channel, pending_rpg_checks, reply_text="", logger=logger)
     finally:
+        current_evidence.reset(evidence_token)
         rpg_engine.pending_rpg_check_requests.reset(rpg_token)

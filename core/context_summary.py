@@ -1,9 +1,9 @@
 """Rolling channel conversation summary management for overflow sliding-window context."""
 
 import asyncio
-from datetime import datetime
 import logging
 import time
+from datetime import datetime
 from typing import Optional
 
 from google.genai import types

@@ -21,7 +21,6 @@ if str(ROOT) not in sys.path:
 
 from cogs.wiki_views import WikiImagePickerView, WikiSearchView
 from core.chat_pipeline import (
-    build_wiki_image_attribution_embed,
     dispatch_wiki_images,
     handle_japanese_learning_chat,
 )

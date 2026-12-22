@@ -43,6 +43,10 @@ class OpenAICompatHTTPError(Exception):
         self.retry_after = retry_after
         super().__init__(f"HTTP {self.status_code}: {self.message}")
 
+    @property
+    def model_load_failed(self) -> bool:
+        return self.status_code in (500, 503) and "failed to load" in self.message.lower()
+
 
 @dataclass
 class _OpenAIUsageMetadata:
@@ -515,6 +519,7 @@ async def generate_openai_compat(
     timeout: float = 45.0,
     settings: Optional[BotSettings] = None,
     logger: Optional[logging.Logger] = None,
+    autoload: bool = True,
 ) -> OpenAICompatResponse:
     """Execute an async chat completion (with up to 6 tool-call rounds) against an OpenAI-compatible API."""
     eff_settings = settings or get_active_settings()
@@ -548,6 +553,8 @@ async def generate_openai_compat(
         headers["Authorization"] = f"Bearer {api_key}"
 
     endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    if not autoload:
+        endpoint += "?autoload=false"
     prompt_tok_total = 0
     completion_tok_total = 0
     total_tok_total = 0

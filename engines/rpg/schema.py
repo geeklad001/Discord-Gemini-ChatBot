@@ -10,7 +10,10 @@ from datetime import datetime
 from typing import Optional
 
 from engines import assistant_db
-from engines.assistant_db import TZ_TAIPEI, current_discord_msg, get_conn, get_db_path
+from engines.assistant_db import TZ_TAIPEI as TZ_TAIPEI
+from engines.assistant_db import current_discord_msg as current_discord_msg
+from engines.assistant_db import get_conn as get_conn
+from engines.assistant_db import get_db_path as get_db_path
 
 _initialized_rpg_dbs: set[str] = set()
 _init_rpg_lock = threading.Lock()
@@ -92,9 +95,17 @@ def init_rpg_tables():
                 )
             """)
             # 4. 冒險進度存檔快照 (Saves / Snapshots)
+            # SQLite 需重建資料表才能更改 UNIQUE。舊存檔沒有伺服器資訊，
+            # 保留原 ID，歸至 guild_id=0，僅原建立者可用。
+            cursor.execute("BEGIN IMMEDIATE")
+            old_cols = {r[1] for r in cursor.execute("PRAGMA table_info(rpg_saves)")}
+            migrate = bool(old_cols) and "guild_id" not in old_cols
+            if migrate:
+                cursor.execute("ALTER TABLE rpg_saves RENAME TO rpg_saves_legacy")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS rpg_saves (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL DEFAULT 0,
                     user_id INTEGER NOT NULL,
                     user_name TEXT DEFAULT '',
                     save_name TEXT NOT NULL,
@@ -106,22 +117,26 @@ def init_rpg_tables():
                     location TEXT NOT NULL,
                     current_quest TEXT NOT NULL,
                     journey_notes_json TEXT DEFAULT '[]',
+                    party_json TEXT DEFAULT '[]',
+                    profile_json TEXT DEFAULT '{}',
                     saved_at TEXT NOT NULL,
-                    UNIQUE(user_id, save_name)
+                    UNIQUE(guild_id, user_id, save_name)
                 )
             """)
-            try:
-                cursor.execute("ALTER TABLE rpg_saves ADD COLUMN user_name TEXT DEFAULT ''")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute("ALTER TABLE rpg_saves ADD COLUMN party_json TEXT DEFAULT '[]'")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute("ALTER TABLE rpg_saves ADD COLUMN profile_json TEXT DEFAULT '{}'")
-            except sqlite3.OperationalError:
-                pass
+            if migrate:
+                columns = [r[1] for r in cursor.execute("PRAGMA table_info(rpg_saves)") if r[1] in old_cols]
+                if set(columns) != old_cols:
+                    raise sqlite3.DatabaseError("舊 RPG 存檔含有未知欄位，已取消遷移以保留原資料")
+                names = ", ".join(columns)
+                cursor.execute(f"INSERT INTO rpg_saves ({names}) SELECT {names} FROM rpg_saves_legacy")
+                cursor.execute("DROP TABLE rpg_saves_legacy")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS rpg_save_members (
+                    save_id INTEGER NOT NULL REFERENCES rpg_saves(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL,
+                    PRIMARY KEY (save_id, user_id)
+                )
+            """)
             try:
                 cursor.execute("ALTER TABLE rpg_characters ADD COLUMN profile_json TEXT DEFAULT '{}'")
             except sqlite3.OperationalError:

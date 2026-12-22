@@ -8,8 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import discord
-
 import engines.assistant_db as assistant_db
 import engines.flashcard_daily as flashcard_daily
 import engines.flashcard_engine as flashcard_engine

@@ -9,6 +9,7 @@ from typing import Awaitable, Callable, Optional
 
 import discord
 
+from core.chat.route import is_pair_member
 from core.config import BotSettings
 
 _CHANNEL_LOCKS: dict[int, asyncio.Lock] = {}
@@ -27,10 +28,8 @@ def get_channel_chat_lock(channel_id: int) -> asyncio.Lock:
 def resolve_lock_channel_id(channel: discord.abc.Messageable, settings: BotSettings) -> int:
     """Normalize dual-channel JP non-thread targets onto target_channel_id for serialization."""
     cid = int(getattr(channel, "id", 0) or 0)
-    if settings.enable_japanese_mode and not isinstance(channel, discord.Thread):
-        tts_cid = getattr(settings, "tts_channel_id", None)
-        if cid in (settings.target_channel_id, tts_cid) and settings.target_channel_id:
-            return int(settings.target_channel_id)
+    if is_pair_member(channel, settings):
+        return int(settings.target_channel_id)
     return cid
 
 
@@ -84,13 +83,13 @@ class _UserDebounceSlot:
 class ChannelTurnCoordinator:
     """
     Coordinates per-channel message processing:
-    1) Debounces ONLY consecutive messages from the SAME (lock_channel_id, author_id).
+    1) Debounces ONLY consecutive messages from the SAME (lock_channel_id, author_id, origin).
     2) Never merges messages across different users (preserving per-user personal memories).
     3) Serializes all dispatches in the same lock_channel_id via get_channel_chat_lock().
     """
 
     def __init__(self) -> None:
-        self._pending_slots: dict[tuple[int, int], _UserDebounceSlot] = {}
+        self._pending_slots: dict[tuple[int, int, int], _UserDebounceSlot] = {}
 
     def clear(self) -> None:
         for slot in list(self._pending_slots.values()):
@@ -123,13 +122,14 @@ class ChannelTurnCoordinator:
             return True
 
         now = time.monotonic()
-        # Seal any pending slot owned by ANOTHER user in the same channel so arrival order is preserved
-        for (slot_cid, slot_uid), other_slot in list(self._pending_slots.items()):
-            if slot_cid == cid and slot_uid != author_id and not other_slot.sealed:
+        origin = getattr(getattr(message, "channel", None), "id", cid)
+        # Share a serialization lock across a pair, never a message batch.
+        for (slot_cid, slot_uid, slot_origin), other_slot in list(self._pending_slots.items()):
+            if slot_cid == cid and (slot_uid, slot_origin) != (author_id, origin) and not other_slot.sealed:
                 other_slot.sealed = True
                 other_slot.wake_event.set()
 
-        key = (cid, author_id)
+        key = (cid, author_id, origin)
         slot = self._pending_slots.get(key)
         if (
             slot is None

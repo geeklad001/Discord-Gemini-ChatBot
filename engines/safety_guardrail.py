@@ -1,10 +1,10 @@
 import os
+import random
 import re
 import time
-import random
 import unicodedata
-from dataclasses import dataclass
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from typing import Optional
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")

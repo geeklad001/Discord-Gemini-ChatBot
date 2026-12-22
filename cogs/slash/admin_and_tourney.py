@@ -348,6 +348,16 @@ class SlashAdminTourneyMixin:
     # ------------------------------------------------------------------
     # 📺 /channel
     # ------------------------------------------------------------------
+    @channel.command(name="inspect", description=_T("Inspect effective channel settings", "查看頻道實際功能與回覆位置"))
+    @app_commands.describe(target=_T("Target channel", "目標文字頻道"))
+    async def channel_inspect(self, interaction: discord.Interaction, target: Optional[discord.TextChannel] = None):
+        await self._run_cog_command(
+            interaction, "AssistantCog", ephemeral=True,
+            runner=lambda cog, ctx: cog._handle_channel_command(
+                ctx, action="inspect", arg=f"<#{target.id}>" if target else None
+            ),
+        )
+
     @channel.command(
         name="list",
         description=_T("List all channel bindings and feature toggles", "查看所有頻道綁定與單頻道功能開關"),
@@ -596,6 +606,22 @@ class SlashAdminTourneyMixin:
     # ------------------------------------------------------------------
     # ⚙️ /admin
     # ------------------------------------------------------------------
+    @admin.command(name="background", description=_T("Pause or resume background inference", "暫停或恢復本實例背景推論"))
+    @app_commands.describe(paused=_T("True to pause, false to resume, omit for status", "開啟暫停、關閉恢復、留空查詢"))
+    async def admin_background(self, interaction: discord.Interaction, paused: Optional[bool] = None):
+        from core.video_qos import video_queue
+        if not await is_bot_owner(self.bot, self.settings, interaction.user):
+            await interaction.response.send_message("🔒 僅限機器人擁有者。", ephemeral=True)
+            return
+        queue = video_queue()
+        if paused is not None:
+            queue.set_paused(paused)
+        state = "已暫停" if queue.paused else "已開啟"
+        await interaction.response.send_message(
+            f"本實例影片與教材背景推論{state}。已送出的請求可能仍會完成。重啟後恢復預設。",
+            ephemeral=True,
+        )
+
     @admin.command(
         name="setup",
         description=_T(

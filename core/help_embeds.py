@@ -32,7 +32,7 @@ def build_help_overview_embed(
     if settings.enable_game_wiki:
         embed.add_field(
             name="📚 遊戲與社群知識庫",
-            value="• `/wiki search` 查攻略 · `/wiki browse` 看目錄",
+            value="• `/wiki search` 查攻略 · `/wiki browse` 看目錄 · 回答可點「查看依據」🔒",
             inline=False,
         )
 
@@ -58,7 +58,7 @@ def build_help_overview_embed(
             name="🌸 日語單字與跟讀",
             value=(
                 "• `/card study` 複習 🔒 · `/card shadow` 跟讀\n"
-                "• `/card quiz` 多人搶答"
+                "• `/card quiz` 多人搶答 · `/card daily` 設定與週報 🔒"
             ),
             inline=False,
         )
@@ -67,7 +67,7 @@ def build_help_overview_embed(
         name="🗡️ TRPG 跑團",
         value=(
             "• `/rpg start` 開團 · `/rpg sheet` 角色卡\n"
-            "• `/rpg party` 小隊名冊"
+            "• `/rpg party` 小隊名冊 · 存檔限同服原隊伍"
         ),
         inline=False,
     )
@@ -90,6 +90,7 @@ def build_help_overview_embed(
         inline=False,
     )
 
+    embed.add_field(name="管理與背景任務", value="本服管理員 `/channel inspect` · 擁有者 `/admin background` · 影片可點「查看進度」🔒", inline=False)
     embed.set_footer(
         text="💡 🔒 僅自己可見 · 點下方選單切換各分類完整教學"
     )
@@ -108,7 +109,7 @@ def build_wiki_help_embed(*, detailed: bool = True) -> discord.Embed:
             name="🔍 查攻略與看目錄",
             value=(
                 "• `/wiki search` — 看收錄統計、分類選單與 **`➕ 投稿新詞條`** 按鈕 🔒\n"
-                "• `/wiki search query:<關鍵字>` — 查詢詞條與攻略（支援自動補全） 👁️\n"
+                "• `/wiki search query:<關鍵字>` — 查詢詞條與攻略（支援自動補全），聊天回答按「查看依據」查來源 👁️\n"
                 "• `/wiki browse [category]` — 瀏覽全部分類與條目清單 👁️"
             ),
             inline=False,
@@ -133,7 +134,7 @@ def build_wiki_help_embed(*, detailed: bool = True) -> discord.Embed:
         name="🔍 查詢指令（支援關鍵字自動補全）",
         value=(
             "• `/wiki search` — 看收錄統計、分類選單與 **`➕ 投稿新詞條`** 按鈕 🔒\n"
-            "• `/wiki search query:<關鍵字>` — 互動分頁查攻略，附勘誤與原出處圖卡按鈕 👁️\n"
+            "• `/wiki search query:<關鍵字>` — 互動分頁查攻略，附勘誤與原出處圖卡，聊天可點「查看依據」 👁️\n"
             "• `/wiki browse [category]` — 瀏覽全部分類與條目清單 👁️"
         ),
         inline=False,
@@ -222,7 +223,7 @@ def build_jp_help_embed(*, detailed: bool = True) -> discord.Embed:
                 "• `/card decks` — 查看牌組進度與切換牌組 🔒\n"
                 "• `/card shadow [sentence]` — 口說跟讀與發音評測\n"
                 "• `/card quiz [deck] [count]` — 開啟多人日語單字搶答\n"
-                "• `/card daily` — 管理每日單字／SRS 推播 🔒"
+                "• `/card daily` — 管理主動學習、週報與 SRS 推播 🔒"
             ),
             inline=False,
         )
@@ -238,7 +239,7 @@ def build_jp_help_embed(*, detailed: bool = True) -> discord.Embed:
         name="🗂️ 互動單字卡（支援牌組自動補全）",
         value=(
             "• `/card study [deck]` / `/card due [deck]` — 互動單字卡學習與到期 SRS 複習 🔒\n"
-            "• `/card daily [action:status|on|off|now] [time_hhmm]` — 每日 SRS 或精選推播（`now` 公開，其餘 🔒）\n"
+            "• `/card daily [action:status|on|off|now] [time_hhmm]` — 設定新詞、回顧、文法與個人週報（`now` 公開，其餘 🔒）\n"
             "• `/card add content:<單字>` — 新增自訂單字卡 🔒\n"
             "• `/card decks` / `set_deck` / `new_deck` / `del_deck` — 查看進度、切換或管理牌組 🔒\n"
             "• `/card import` — 上傳 `.apkg` / `.txt` / `.tsv` / `.csv` 或貼上單字匯入 🔒\n"
@@ -273,7 +274,7 @@ def build_rpg_help_embed(*, detailed: bool = True) -> discord.Embed:
                 "• `/rpg sheet` — 查看視覺化角色卡（也可貼文字／傳檔匯入） 👁️\n"
                 "• `/rpg roll [dice_expr]` — 手動擲骰檢定（如 `1d20`、`2d6+3`）\n"
                 "• `/rpg party` — 查看小隊視覺儀表板與成員狀態\n"
-                "• `/rpg save` / `/rpg load` — 保存或載入全隊進度"
+                "• `/rpg save` / `/rpg load` — 保存或載入同服原隊伍進度"
             ),
             inline=False,
         )
@@ -309,7 +310,7 @@ def build_rpg_help_embed(*, detailed: bool = True) -> discord.Embed:
     embed.add_field(
         name="💾 存讀檔與手記",
         value=(
-            "• `/rpg save` / `/rpg load` — 保存或載入全隊進度（支援存檔自動補全）\n"
+            "• `/rpg save` / `/rpg load` — 保存或載入同服原隊伍進度（支援存檔自動補全）\n"
             "• `/rpg saves` / `/rpg del_save` — 查看或刪除存檔 🔒\n"
             "• `/rpg note` / `/rpg journal` — 新增或查看冒險手記\n"
             "• `/rpg del_note` — 刪除指定冒險手記 🔒"
@@ -483,8 +484,8 @@ def build_tools_help_embed(*, detailed: bool = True) -> discord.Embed:
             name="🧰 常用個人工具",
             value=(
                 "• `/todo list` / `/todo add item:<事項>` — 查看或新增待辦 🔒\n"
-                "• `/remind add time_spec:<時間> content:<事項>` — 設定單次提醒\n"
-                "• `/remind every schedule:<週期> content:<事項>` — 設定週期提醒\n"
+                "• `/remind add time_spec:<時間> content:<事項>` — 設定原頻道單次提醒\n"
+                "• `/remind every schedule:<週期> content:<事項>` — 設定原頻道週期提醒\n"
                 "• `/feedback submit category:<分類> content:<內容>` — 匿名提交建議／回報 🔒\n"
                 "• `/rank` — 查看社群比賽成績排行榜 👁️"
             ),
@@ -511,7 +512,7 @@ def build_tools_help_embed(*, detailed: bool = True) -> discord.Embed:
         name="⏰ 定時提醒（全體可用）",
         value=(
             "• `/remind add time_spec:<時間> content:<事項>` — 設定提醒（支援 `10m`、`2h`、`18:30`、`2026-10-31 15:00`）\n"
-            "• `/remind every schedule:<daily|weekdays|weekly|monthly|2h> content:<事項>` — 設定週期提醒（附完成／延後／停止按鈕）\n"
+            "• `/remind every schedule:<daily|weekdays|weekly|monthly|2h> content:<事項>` — 設定原頻道週期提醒（附完成／延後／停止按鈕）\n"
             "• `/remind list` / `/remind del remind_id:<編號>` — 查看或取消預約中的提醒"
         ),
         inline=False,
@@ -610,9 +611,9 @@ def build_admin_help_embed(settings: BotSettings) -> discord.Embed:
         value=(
             "• `/admin reset [undo:True]` — 清除當前頻道或討論串對話上下文，或 `undo` 復原\n"
             "• `/admin context [clear:True]` — 查看對話視窗與滾動摘要，或清除較早摘要\n"
-            "• `/admin reload` — 重新載入設定與知識庫\n"
+            "• 擁有者 `/admin reload` 重載可變設定與知識庫 · `/admin background` 控制背景推論\n"
             "• `/blacklist list|add|remove` — 設定黑名單封鎖（擁有者可設 `global_scope:True`） 🔒\n"
-            "• `/channel list|bind|unbind|flag|style` — 多頻道綁定與單頻道功能開關／風格設定 🔒\n"
+            "• `/channel list|inspect|bind|unbind|flag|style` — 多頻道綁定與單頻道功能開關／風格設定 🔒\n"
             "• `/admin feedback_manage` — 管理與匯出使用者回饋（`done`/`triage`/`close`/`reopen`/`del`/`export`） 🔒\n"
             "• `/tourney start|pending|scan|manual|rename|revoke|dq|awards|close` — 社群比賽建賽、補掃描與開獎匯出 🔒\n"
             "• `/admin sync [scope:guild|global|clear]` — 同步 `/` 斜線指令至本服（全域限擁有者） 🔒"
@@ -675,9 +676,9 @@ def build_system_help_embed(settings: Optional[BotSettings] = None) -> discord.E
             value=(
                 "• `/admin reset [undo:True]` — 清除當前頻道或討論串對話上下文，或 `undo` 復原\n"
                 "• `/admin context [clear:True]` — 查看對話視窗或清除較早摘要\n"
-                "• `/admin reload` — 重新載入設定與知識庫\n"
+                "• 擁有者 `/admin reload` 重載可變設定與知識庫 · `/admin background` 控制背景推論\n"
                 "• `/blacklist list|add|remove` — 設定黑名單使該成員無法使用機器人 🔒\n"
-                "• `/channel list|bind|unbind|flag|style` — 多頻道綁定與單頻道功能開關設定 🔒\n"
+                "• `/channel list|inspect|bind|unbind|flag|style` — 多頻道綁定與單頻道功能開關設定 🔒\n"
                 "• `/admin feedback_manage` — 管理與匯出使用者回饋 🔒\n"
                 "• `/tourney start|pending|scan|manual|rename|revoke|dq|awards|close` — 管理比賽與結算 🔒\n"
                 "• `/admin sync [scope]` — 同步 `/` 斜線指令至本服或全域（全域限擁有者） 🔒"

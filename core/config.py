@@ -10,10 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.7.5"
+APP_VERSION = "2.8.0"
 
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 圖片上限 10 MB
 MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024    # 文字設定檔上限 2 MB
@@ -268,6 +268,8 @@ class BotSettings:
     enable_safety_guardrail: bool = True
     enforce_traditional_chinese: bool = True
     disable_safety_settings: bool = True
+    enable_local_video: bool = True
+    local_video_context_tokens: int = 8192
     enable_user_voice_clone: bool = False
     auto_sync_slash_commands: bool = True
     disable_prefix_commands: bool = True
@@ -308,15 +310,23 @@ class BotSettings:
         return [self.primary_model] + [m for m in self.fallback_models if m != self.primary_model]
 
 
-def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = None) -> BotSettings:
+def reload_settings_snapshot(env_file: str, logger: Optional[logging.Logger] = None) -> BotSettings:
+    """Parse and validate without mutating the running process or its SQLite identity."""
+    values = dict(os.environ)
+    values.update({k: v for k, v in dotenv_values(BASE_DIR / env_file).items() if v is not None})
+    return load_settings(env_file, logger, environ=values)
+
+
+def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = None, *, environ=None) -> BotSettings:
     """Build BotSettings from environment variables and validate required keys."""
-    discord_token = (os.getenv("DISCORD_BOT_TOKEN") or "").strip()
-    gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    openai_base_url = (os.getenv("OPENAI_BASE_URL") or "").strip().rstrip("/")
-    openai_api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    openai_default_model = (os.getenv("OPENAI_MODEL") or os.getenv("OPENAI_DEFAULT_MODEL") or "").strip()
-    llm_profiles_file = (os.getenv("LLM_PROFILES_FILE") or "data/llm_profiles.json").strip() or "data/llm_profiles.json"
-    target_raw = (os.getenv("TARGET_CHANNEL_ID") or "").strip()
+    getenv = (os.environ if environ is None else environ).get
+    discord_token = (getenv("DISCORD_BOT_TOKEN") or "").strip()
+    gemini_key = (getenv("GEMINI_API_KEY") or "").strip()
+    openai_base_url = (getenv("OPENAI_BASE_URL") or "").strip().rstrip("/")
+    openai_api_key = (getenv("OPENAI_API_KEY") or "").strip()
+    openai_default_model = (getenv("OPENAI_MODEL") or getenv("OPENAI_DEFAULT_MODEL") or "").strip()
+    llm_profiles_file = (getenv("LLM_PROFILES_FILE") or "data/llm_profiles.json").strip() or "data/llm_profiles.json"
+    target_raw = (getenv("TARGET_CHANNEL_ID") or "").strip()
 
     has_gemini = bool(gemini_key)
     has_openai = bool(openai_base_url and openai_default_model)
@@ -336,7 +346,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
     except ValueError as exc:
         raise ValueError("TARGET_CHANNEL_ID 必須為純數字！請檢查 .env 設定。") from exc
 
-    fb_raw = os.getenv("FALLBACK_MODELS", "").strip()
+    fb_raw = getenv("FALLBACK_MODELS", "").strip()
     if fb_raw:
         fallback_models = [m.strip() for m in fb_raw.split(",") if m.strip()]
     elif not has_gemini and has_openai:
@@ -344,7 +354,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
     else:
         fallback_models = list(DEFAULT_FALLBACK_MODELS)
 
-    primary_raw = (os.getenv("PRIMARY_MODEL") or "").strip()
+    primary_raw = (getenv("PRIMARY_MODEL") or "").strip()
     if primary_raw:
         primary_model = primary_raw
     elif not has_gemini and has_openai:
@@ -352,7 +362,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
     else:
         primary_model = DEFAULT_PRIMARY_MODEL
 
-    final_fb_raw = _strip_inline_comment(os.getenv("FINAL_FALLBACK_MODEL"))
+    final_fb_raw = _strip_inline_comment(getenv("FINAL_FALLBACK_MODEL"))
     if final_fb_raw.lower() in ("none", "off", "false", "disable"):
         final_fallback_model = ""
     elif final_fb_raw:
@@ -361,39 +371,41 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         final_fallback_model = ""
     else:
         final_fallback_model = primary_model if "flash-lite" in primary_model.lower() else DEFAULT_FINAL_FALLBACK_MODEL
-    tts_api_raw = os.getenv("TTS_API_URL")
+    tts_api_raw = getenv("TTS_API_URL")
     tts_api_url = "http://127.0.0.1:9880" if tts_api_raw is None else tts_api_raw.strip()
-    raw_clone_mode = (os.getenv("TTS_CLONE_APPROVAL_MODE", "auto") or "auto").strip().lower()
+    raw_clone_mode = (getenv("TTS_CLONE_APPROVAL_MODE", "auto") or "auto").strip().lower()
     clone_approval_mode = raw_clone_mode if raw_clone_mode in ("auto", "manual") else "auto"
 
     return BotSettings(
         env_file=env_file,
-        bot_instance_name=(os.getenv("BOT_INSTANCE_NAME", "DiscordGeminiBot") or "DiscordGeminiBot").strip(),
+        bot_instance_name=(getenv("BOT_INSTANCE_NAME", "DiscordGeminiBot") or "DiscordGeminiBot").strip(),
         discord_bot_token=discord_token,
         gemini_api_key=gemini_key,
         target_channel_id=target_channel_id,
-        tts_channel_id=_parse_optional_channel_id(os.getenv("TTS_CHANNEL_ID"), "TTS_CHANNEL_ID", logger),
-        general_channel_id=_parse_optional_channel_id(os.getenv("GENERAL_CHANNEL_ID"), "GENERAL_CHANNEL_ID", logger),
-        enable_japanese_mode=_parse_bool(os.getenv("ENABLE_JAPANESE_MODE"), default=True),
-        enable_flashcard_mode=_parse_bool(os.getenv("ENABLE_FLASHCARD_MODE"), default=True),
-        enable_game_wiki=_parse_bool(os.getenv("ENABLE_GAME_WIKI"), default=True),
-        wiki_require_approval=_parse_bool(os.getenv("WIKI_REQUIRE_APPROVAL"), default=True),
-        game_wiki_dir=(os.getenv("GAME_WIKI_DIR") or "").strip(),
-        enable_board_games=_parse_bool(os.getenv("ENABLE_BOARD_GAMES"), default=True),
-        enable_voice_tts=_parse_bool(os.getenv("ENABLE_VOICE_TTS"), default=True),
-        enable_general_voice_input=_parse_bool(os.getenv("ENABLE_GENERAL_VOICE_INPUT"), default=False),
-        enable_safety_guardrail=_parse_bool(os.getenv("ENABLE_SAFETY_GUARDRAIL"), default=True),
-        enforce_traditional_chinese=_parse_bool(os.getenv("ENFORCE_TRADITIONAL_CHINESE"), default=True),
-        disable_safety_settings=_parse_bool(os.getenv("DISABLE_SAFETY_SETTINGS"), default=True),
+        tts_channel_id=_parse_optional_channel_id(getenv("TTS_CHANNEL_ID"), "TTS_CHANNEL_ID", logger),
+        general_channel_id=_parse_optional_channel_id(getenv("GENERAL_CHANNEL_ID"), "GENERAL_CHANNEL_ID", logger),
+        enable_japanese_mode=_parse_bool(getenv("ENABLE_JAPANESE_MODE"), default=True),
+        enable_flashcard_mode=_parse_bool(getenv("ENABLE_FLASHCARD_MODE"), default=True),
+        enable_game_wiki=_parse_bool(getenv("ENABLE_GAME_WIKI"), default=True),
+        wiki_require_approval=_parse_bool(getenv("WIKI_REQUIRE_APPROVAL"), default=True),
+        game_wiki_dir=(getenv("GAME_WIKI_DIR") or "").strip(),
+        enable_board_games=_parse_bool(getenv("ENABLE_BOARD_GAMES"), default=True),
+        enable_voice_tts=_parse_bool(getenv("ENABLE_VOICE_TTS"), default=True),
+        enable_general_voice_input=_parse_bool(getenv("ENABLE_GENERAL_VOICE_INPUT"), default=False),
+        enable_safety_guardrail=_parse_bool(getenv("ENABLE_SAFETY_GUARDRAIL"), default=True),
+        enforce_traditional_chinese=_parse_bool(getenv("ENFORCE_TRADITIONAL_CHINESE"), default=True),
+        disable_safety_settings=_parse_bool(getenv("DISABLE_SAFETY_SETTINGS"), default=True),
         enable_user_voice_clone=_parse_bool(
-            os.getenv("ENABLE_USER_VOICE_CLONE")
-            or os.getenv("ALLOW_USER_VOICE_CLONE")
-            or os.getenv("ALLOW_VOICE_CLONE")
-            or os.getenv("ENABLE_VOICE_CLONE"),
+            getenv("ENABLE_USER_VOICE_CLONE")
+            or getenv("ALLOW_USER_VOICE_CLONE")
+            or getenv("ALLOW_VOICE_CLONE")
+            or getenv("ENABLE_VOICE_CLONE"),
             default=False,
         ),
-        auto_sync_slash_commands=_parse_bool(os.getenv("AUTO_SYNC_SLASH_COMMANDS"), default=True),
-        disable_prefix_commands=_parse_bool(os.getenv("DISABLE_PREFIX_COMMANDS"), default=True),
+        enable_local_video=_parse_bool(getenv("ENABLE_LOCAL_VIDEO"), default=True),
+        local_video_context_tokens=max(4096, _parse_int(getenv("LOCAL_VIDEO_CONTEXT_TOKENS"), default=8192)),
+        auto_sync_slash_commands=_parse_bool(getenv("AUTO_SYNC_SLASH_COMMANDS"), default=True),
+        disable_prefix_commands=_parse_bool(getenv("DISABLE_PREFIX_COMMANDS"), default=True),
         primary_model=primary_model,
         fallback_models=fallback_models,
         final_fallback_model=final_fallback_model,
@@ -401,30 +413,30 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         openai_api_key=openai_api_key,
         openai_default_model=openai_default_model,
         llm_profiles_file=llm_profiles_file,
-        sliding_window_limit=max(10, min(120, _parse_int(os.getenv("SLIDING_WINDOW_LIMIT"), default=50))),
-        thread_window_limit=max(20, min(200, _parse_int(os.getenv("THREAD_WINDOW_LIMIT"), default=100))),
-        enable_rolling_summary=_parse_bool(os.getenv("ENABLE_ROLLING_SUMMARY"), default=True),
-        rolling_summary_recent_limit=max(15, min(80, _parse_int(os.getenv("ROLLING_SUMMARY_RECENT_LIMIT"), default=35))),
-        rolling_summary_trigger_messages=max(10, min(60, _parse_int(os.getenv("ROLLING_SUMMARY_TRIGGER_MESSAGES"), default=20))),
-        reply_chain_max_depth=max(0, min(5, _parse_int(os.getenv("REPLY_CHAIN_MAX_DEPTH"), default=3))),
-        system_prompt_file=(os.getenv("SYSTEM_PROMPT_FILE", "system_prompt.txt") or "system_prompt.txt").strip(),
-        general_prompt_file=(os.getenv("GENERAL_PROMPT_FILE", "general_prompt.txt") or "general_prompt.txt").strip(),
+        sliding_window_limit=max(10, min(120, _parse_int(getenv("SLIDING_WINDOW_LIMIT"), default=50))),
+        thread_window_limit=max(20, min(200, _parse_int(getenv("THREAD_WINDOW_LIMIT"), default=100))),
+        enable_rolling_summary=_parse_bool(getenv("ENABLE_ROLLING_SUMMARY"), default=True),
+        rolling_summary_recent_limit=max(15, min(80, _parse_int(getenv("ROLLING_SUMMARY_RECENT_LIMIT"), default=35))),
+        rolling_summary_trigger_messages=max(10, min(60, _parse_int(getenv("ROLLING_SUMMARY_TRIGGER_MESSAGES"), default=20))),
+        reply_chain_max_depth=max(0, min(5, _parse_int(getenv("REPLY_CHAIN_MAX_DEPTH"), default=3))),
+        system_prompt_file=(getenv("SYSTEM_PROMPT_FILE", "system_prompt.txt") or "system_prompt.txt").strip(),
+        general_prompt_file=(getenv("GENERAL_PROMPT_FILE", "general_prompt.txt") or "general_prompt.txt").strip(),
         tts_api_url=tts_api_url,
-        tts_api_token=(os.getenv("TTS_API_TOKEN") or "").strip(),
-        tts_default_voice=(os.getenv("TTS_DEFAULT_VOICE", "edge:zh-TW-HsiaoChenNeural") or "edge:zh-TW-HsiaoChenNeural").strip(),
-        tts_jp_voice=(os.getenv("TTS_JP_VOICE", "edge:ja-JP-NanamiNeural") or "edge:ja-JP-NanamiNeural").strip(),
-        tts_volume_boost=max(0.2, min(3.0, _parse_float(os.getenv("TTS_VOLUME_BOOST"), default=1.25))),
-        tts_max_chars=max(30, min(2000, _parse_int(os.getenv("TTS_MAX_CHARS"), default=500))),
-        tts_f5_max_chars=max(20, min(1000, _parse_int(os.getenv("TTS_F5_MAX_CHARS"), default=200))),
-        tts_ai_auto_read_jp=_parse_bool(os.getenv("TTS_AI_AUTO_READ_JP"), default=True),
-        tts_ai_auto_read_general=_parse_bool(os.getenv("TTS_AI_AUTO_READ_GENERAL"), default=False),
-        tts_clone_max_per_user=max(1, min(5, _parse_int(os.getenv("TTS_CLONE_MAX_PER_USER"), default=2))),
-        tts_clone_max_total=max(1, min(200, _parse_int(os.getenv("TTS_CLONE_MAX_TOTAL"), default=40))),
-        tts_clone_cooldown_seconds=max(0, min(86400, _parse_int(os.getenv("TTS_CLONE_COOLDOWN_SECONDS"), default=600))),
+        tts_api_token=(getenv("TTS_API_TOKEN") or "").strip(),
+        tts_default_voice=(getenv("TTS_DEFAULT_VOICE", "edge:zh-TW-HsiaoChenNeural") or "edge:zh-TW-HsiaoChenNeural").strip(),
+        tts_jp_voice=(getenv("TTS_JP_VOICE", "edge:ja-JP-NanamiNeural") or "edge:ja-JP-NanamiNeural").strip(),
+        tts_volume_boost=max(0.2, min(3.0, _parse_float(getenv("TTS_VOLUME_BOOST"), default=1.25))),
+        tts_max_chars=max(30, min(2000, _parse_int(getenv("TTS_MAX_CHARS"), default=500))),
+        tts_f5_max_chars=max(20, min(1000, _parse_int(getenv("TTS_F5_MAX_CHARS"), default=200))),
+        tts_ai_auto_read_jp=_parse_bool(getenv("TTS_AI_AUTO_READ_JP"), default=True),
+        tts_ai_auto_read_general=_parse_bool(getenv("TTS_AI_AUTO_READ_GENERAL"), default=False),
+        tts_clone_max_per_user=max(1, min(5, _parse_int(getenv("TTS_CLONE_MAX_PER_USER"), default=2))),
+        tts_clone_max_total=max(1, min(200, _parse_int(getenv("TTS_CLONE_MAX_TOTAL"), default=40))),
+        tts_clone_cooldown_seconds=max(0, min(86400, _parse_int(getenv("TTS_CLONE_COOLDOWN_SECONDS"), default=600))),
         tts_clone_approval_mode=clone_approval_mode,
-        bot_owner_ids=_parse_int_tuple(os.getenv("BOT_OWNER_IDS")),
-        extra_general_channel_ids=_parse_int_tuple(os.getenv("EXTRA_GENERAL_CHANNEL_IDS")),
-        chat_debounce_seconds=max(0.0, min(5.0, _parse_float(os.getenv("CHAT_DEBOUNCE_SECONDS"), default=1.2))),
+        bot_owner_ids=_parse_int_tuple(getenv("BOT_OWNER_IDS")),
+        extra_general_channel_ids=_parse_int_tuple(getenv("EXTRA_GENERAL_CHANNEL_IDS")),
+        chat_debounce_seconds=max(0.0, min(5.0, _parse_float(getenv("CHAT_DEBOUNCE_SECONDS"), default=1.2))),
     )
 
 

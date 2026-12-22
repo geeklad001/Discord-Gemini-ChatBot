@@ -13,10 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engines import assistant_tools
-from cogs.assistant_cog import build_help_overview_embed
-from core.help_embeds import build_help_topic_embed
 import core.config as config_mod
+from cogs.assistant_cog import build_help_overview_embed
 from core.config import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_FINAL_FALLBACK_MODEL,
@@ -32,7 +30,9 @@ from core.config import (
     resolve_prompt_path,
     truncate_embed_text,
 )
+from core.help_embeds import build_help_topic_embed
 from core.llm_client import get_safety_settings
+from engines import assistant_tools
 
 
 class TestConfigAndFlags(unittest.TestCase):

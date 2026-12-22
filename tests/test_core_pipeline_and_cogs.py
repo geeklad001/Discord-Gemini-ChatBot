@@ -35,7 +35,6 @@ from core.chat_pipeline import (
     send_synchronized_response,
 )
 from core.config import BotSettings
-from core.owner_views import OwnerOnlyDetailView
 from core.llm_client import (
     _adapt_config_for_model,
     generate_with_fallback,
@@ -49,6 +48,7 @@ from core.media import (
     is_gif_or_media_share_url,
     is_safe_public_url,
 )
+from core.owner_views import OwnerOnlyDetailView
 
 
 def _make_settings(**overrides) -> BotSettings:
@@ -906,21 +906,22 @@ class TestMediaAndPipeline(unittest.IsolatedAsyncioTestCase):
                     yield b""
 
         def fake_stream(self_client, method, url, **kwargs):
-            return _FakeRedirectStream(url)
+            self.assertEqual(kwargs["headers"]["Host"], "public.example.com")
+            self.assertEqual(kwargs["extensions"]["sni_hostname"], "public.example.com")
+            return _FakeRedirectStream(str(url))
 
-        async def fake_is_safe(url: str) -> bool:
-            if url.startswith("https://public.example.com/"):
-                return True
-            return is_safe_public_url(url)
+        def fake_lookup(host, port, **kwargs):
+            self.assertEqual(host, "public.example.com")
+            return [(2, 1, 6, "", ("93.184.216.34", 443))]
 
         with (
-            patch("core.media.is_safe_public_url_async", side_effect=fake_is_safe),
+            patch("core.media_web.socket.getaddrinfo", side_effect=fake_lookup),
             patch.object(httpx.AsyncClient, "stream", new=fake_stream),
         ):
             preview = await fetch_url_preview("看看這個網頁 https://public.example.com/go")
 
         self.assertEqual(preview, "")
-        self.assertEqual(requested_urls, ["https://public.example.com/go"])
+        self.assertEqual(requested_urls, ["https://93.184.216.34/go"])
         self.assertFalse(any("127.0.0.1" in u for u in requested_urls))
 
     async def test_youtube_media_parts_fail_closed_when_duration_unknown_and_wrap_metadata(self):

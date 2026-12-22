@@ -11,6 +11,7 @@ from typing import Optional
 import discord
 from google.genai import types
 
+from core.chat.route import ChannelRoute
 from core.config import BotSettings
 from core.media import (
     build_current_message_media_parts,
@@ -263,7 +264,7 @@ async def build_chat_history_contents(
     """統一抓取滑動視窗歷史訊息並格式化為 Gemini SDK 的 Content 清單。"""
     effective_audio = bool(is_japanese_dual_mode if enable_audio is None else enable_audio)
     if is_japanese_dual_mode and not isinstance(channel, discord.Thread):
-        source_channel = bot.get_channel(settings.target_channel_id) or channel
+        source_channel = ChannelRoute.resolve(bot, settings, channel).main
     else:
         source_channel = channel
 

@@ -7,8 +7,6 @@ import discord
 from discord.ext import commands, tasks
 
 import core.chat_pipeline as chat_pipeline
-import engines.assistant_db as assistant_db
-import engines.game_wiki_engine as game_wiki_engine
 from cogs.assistant import (
     AssistantAdminMixin,
     AssistantBlacklistMixin,
@@ -17,31 +15,28 @@ from cogs.assistant import (
     AssistantMemoryMixin,
     AssistantProductivityMixin,
 )
-from cogs.assistant.blacklist_commands import _format_blacklist_lines, _parse_user_id
-from cogs.assistant.memory_commands import _EXPLICIT_MEMORY_SCOPE_TOKENS
-from cogs.feedback_views import (
-    FeedbackListView,
-    build_feedback_detail_embed,
-    build_feedback_list_embed,
-)
+from cogs.assistant.blacklist_commands import _format_blacklist_lines as _format_blacklist_lines
+from cogs.assistant.blacklist_commands import _parse_user_id as _parse_user_id
+from cogs.assistant.memory_commands import _EXPLICIT_MEMORY_SCOPE_TOKENS as _EXPLICIT_MEMORY_SCOPE_TOKENS
+from cogs.feedback_views import FeedbackListView as FeedbackListView
+from cogs.feedback_views import build_feedback_detail_embed as build_feedback_detail_embed
+from cogs.feedback_views import build_feedback_list_embed as build_feedback_list_embed
 from cogs.help_views import HelpView
-from core.chat_pipeline import (
-    clear_channel_reset_timestamp,
-    get_effective_reset_timestamp,
-    is_target_channel,
-    record_channel_reset_timestamp,
-)
+from core.chat_pipeline import clear_channel_reset_timestamp as clear_channel_reset_timestamp
+from core.chat_pipeline import get_effective_reset_timestamp as get_effective_reset_timestamp
+from core.chat_pipeline import is_target_channel as is_target_channel
+from core.chat_pipeline import record_channel_reset_timestamp as record_channel_reset_timestamp
 from core.config import BotSettings, is_bot_owner, resolve_bot_display_name
-from core.help_embeds import (
-    build_help_overview_embed,
-    build_help_topic_embed,
-    build_lore_help_embed,
-    build_rpg_help_embed,
-    build_system_help_embed,
-    build_tts_help_embed,
-    build_wiki_help_embed,
-    resolve_help_topic_key,
-)
+from core.help_embeds import build_help_overview_embed as build_help_overview_embed
+from core.help_embeds import build_help_topic_embed as build_help_topic_embed
+from core.help_embeds import build_lore_help_embed as build_lore_help_embed
+from core.help_embeds import build_rpg_help_embed as build_rpg_help_embed
+from core.help_embeds import build_system_help_embed as build_system_help_embed
+from core.help_embeds import build_tts_help_embed as build_tts_help_embed
+from core.help_embeds import build_wiki_help_embed as build_wiki_help_embed
+from core.help_embeds import resolve_help_topic_key
+from engines import assistant_db as assistant_db
+from engines import game_wiki_engine as game_wiki_engine
 
 
 class AssistantCog(

@@ -174,7 +174,7 @@ def render_birth_certificate_png(run: dict) -> bytes:
     else:
         age_line = f"初始年齡：{run['age']} 歲（當地均壽：{life_exp} 歲）" if life_exp else f"初始年齡：{run['age']} 歲"
     draw.text((54, 390), age_line, font=f_small, fill=(195, 206, 224))
-    draw.text((54, 412), f"全球平均預期壽命參考：73 歲", font=f_small, fill=(142, 156, 180))
+    draw.text((54, 412), "全球平均預期壽命參考：73 歲", font=f_small, fill=(142, 156, 180))
 
     # Right column: 5 Core Stat Bars
     draw.text((382, 98), "先天與初始五維指標", font=_load_cjk_font(20, bold=True), fill=(255, 255, 255))
@@ -191,7 +191,7 @@ def render_birth_certificate_png(run: dict) -> bytes:
         sy += 46
 
     draw.rounded_rectangle([382, 378, 724, 442], radius=10, fill=(22, 27, 38), outline=(66, 78, 104), width=1)
-    draw.text((398, 390), f"聯合國/世銀 197 國真實權重抽樣", font=f_small, fill=(210, 220, 240))
+    draw.text((398, 390), "聯合國/世銀 197 國真實權重抽樣", font=f_small, fill=(210, 220, 240))
     draw.text((398, 412), f"模式：{_pil_safe_text(run.get('story_mode', 'fast').upper())} | 重心：均衡發展", font=f_small, fill=(154, 168, 194))
 
     buf = io.BytesIO()

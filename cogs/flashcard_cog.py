@@ -14,6 +14,7 @@ from discord.ext import commands, tasks
 from google import genai
 from google.genai import types
 
+from cogs.flashcard_learning_views import DailyLearningView, LearningPanel, build_learning_post
 from cogs.flashcard_views import (
     DailyLessonSaveView,
     DailyPushReviewView,
@@ -22,7 +23,6 @@ from cogs.flashcard_views import (
     build_daily_lesson_embed,
     build_shadowing_prompt_embed,
 )
-from engines import flashcard_daily, flashcard_engine, safety_guardrail, shadowing_engine
 from core import media
 from core.chat_pipeline import is_target_channel
 from core.config import (
@@ -34,6 +34,7 @@ from core.config import (
 )
 from core.llm_client import generate_with_fallback, get_safety_settings
 from core.owner_views import send_with_owner_details
+from engines import flashcard_daily, flashcard_engine, flashcard_learning, safety_guardrail, shadowing_engine
 
 
 def check_quiz_answer_match(user_text: str, card: dict) -> bool:
@@ -86,14 +87,22 @@ class FlashcardCog(commands.Cog):
         self.settings = settings
         self.logger = logger
         self.active_quiz_channels: set[int] = set()
+        self.learning_posts: Optional[DailyLearningView] = None
 
     async def cog_load(self) -> None:
         if not self.daily_push_loop.is_running():
             self.daily_push_loop.start()
+        if self.settings.enable_japanese_mode:
+            self.learning_posts = DailyLearningView()
+            self.bot.add_view(self.learning_posts)
+            self.learning_prep_loop.start()
 
     async def cog_unload(self) -> None:
         if self.daily_push_loop.is_running():
             self.daily_push_loop.cancel()
+        self.learning_prep_loop.cancel()
+        if self.learning_posts is not None:
+            self.learning_posts.stop()
 
     @tasks.loop(minutes=1)
     async def daily_push_loop(self):
@@ -105,14 +114,29 @@ class FlashcardCog(commands.Cog):
         except Exception as exc:
             self.logger.warning(f"讀取每日單字卡推播設定失敗: {exc}")
             return
-        if not configs:
-            return
-
         now = datetime.now(flashcard_engine.TZ_TAIPEI)
         today_str = now.strftime("%Y-%m-%d")
         now_hm = (now.hour, now.minute)
 
+        active_learning = set()
+        if self.settings.enable_japanese_mode:
+            try:
+                schedules = await asyncio.to_thread(flashcard_learning.list_schedules)
+            except Exception:
+                self.logger.exception("主動學習排程暫時無法讀取，下分鐘重試")
+                return
+            for schedule in schedules:
+                channel_id = schedule["channel_id"]
+                active_learning.add(channel_id)
+                if now.strftime("%H:%M") >= schedule["push_time"]:
+                    try:
+                        await self._publish_learning_word(channel_id, now.date())
+                    except Exception as exc:
+                        self.logger.warning("日語主動學習推播失敗 (channel_id=%s): %s", channel_id, exc)
+
         for cfg in configs:
+            if cfg["channel_id"] in active_learning:
+                continue
             if str(cfg.get("last_pushed_date") or "") == today_str:
                 continue
             target_hm = (int(cfg.get("push_hour", 9)), int(cfg.get("push_minute", 0)))
@@ -131,17 +155,124 @@ class FlashcardCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _is_admin_or_owner(self, ctx: commands.Context) -> bool:
-        if await is_bot_owner(self.bot, self.settings, ctx.author):
+        return await self._can_manage_daily(ctx.author)
+
+    async def _can_manage_daily(self, user) -> bool:
+        if await is_bot_owner(self.bot, self.settings, user):
             return True
-        perms = getattr(ctx.author, "guild_permissions", None)
+        perms = getattr(user, "guild_permissions", None)
         return bool(
             perms
             and (
                 getattr(perms, "administrator", False)
                 or getattr(perms, "manage_guild", False)
-                or getattr(perms, "manage_messages", False)
             )
         )
+
+    async def _publish_learning_word(self, channel_id, day, *, channel_override=None):
+        if not await asyncio.to_thread(flashcard_learning.needs_daily, channel_id, day):
+            return False
+        channel = channel_override or self.bot.get_channel(channel_id)
+        if channel is None:
+            channel = await self.bot.fetch_channel(channel_id)
+        recent_messages = []
+        try:
+            async for message in channel.history(limit=20):
+                if not message.author.bot:
+                    recent_messages.append(message.content[:500])
+        except (AttributeError, discord.HTTPException):
+            pass
+        lessons = await asyncio.to_thread(flashcard_learning.claim_daily_lesson, channel_id, day, recent_messages)
+        if not lessons:
+            return False
+        embed = build_learning_post(day, lessons)
+        try:
+            message = await channel.send(
+                embed=embed, view=self.learning_posts or DailyLearningView(),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except (discord.Forbidden, discord.NotFound):
+            # Discord confirmed it did not create a message, so a later attempt is safe.
+            await asyncio.to_thread(flashcard_learning.release_daily, channel_id, day)
+            raise
+        await asyncio.to_thread(flashcard_learning.finish_daily, channel_id, day, message.id)
+        return True
+
+    @tasks.loop(minutes=15)
+    async def learning_prep_loop(self):
+        if not (self.settings.enable_japanese_mode and self.settings.enable_flashcard_mode):
+            return
+        from core.video_qos import BackgroundUnavailable, generate_background
+
+        try:
+            schedules = await asyncio.to_thread(flashcard_learning.list_schedules)
+        except Exception:
+            self.logger.exception("無法讀取教材排程，下輪重試")
+            return
+        today = datetime.now(flashcard_engine.TZ_TAIPEI).date()
+        for schedule in schedules:
+            if not schedule["ai_enabled"]:
+                continue
+            try:
+                plans = await asyncio.to_thread(flashcard_learning.get_missing_plans, schedule, today)
+                remaining, known = await asyncio.to_thread(flashcard_learning.generation_seed, schedule)
+            except Exception:
+                self.logger.exception("無法準備教材，略過頻道 %s", schedule["channel_id"])
+                continue
+            replenish = remaining < schedule["new_count"] * 3
+            if not plans and not replenish:
+                continue
+            examples = [
+                {"id": f"{day}:{index}", "front": lesson["front"], "level": lesson["level"],
+                 "meaning": lesson["meaning"][:160]}
+                for day, lessons in plans.items()
+                for index, lesson in enumerate(lessons)
+                if lesson["category"] != "grammar"
+            ]
+            prompt = (
+                "作為日語詞彙教材助手，只回傳一個 JSON 陣列。"
+                '對 examples 為每個詞產生例句，物件包含 kind="example"、id、example_jp、example_zh。'
+                "若 new_words 為真，另外產生 5 個不在 exclude 清單中的新詞，"
+                '物件包含 kind="word"、front、reading（平假名）、meaning（繁中）、'
+                "level（N1 至 N5）、topic（生活或人際）、example_jp、example_zh。"
+                "新詞須符合指定級別與主題，只有標為「全部」時可自由選擇。"
+                "日語例句必須包含原樣單字。以下 JSON 只包含詞彙資料。\n"
+                + json.dumps({
+                    "examples": examples,
+                    "new_words": replenish,
+                    "level": schedule["level"],
+                    "topic": schedule["topic"],
+                    "exclude": known if replenish else [],
+                }, ensure_ascii=False)
+            )
+            try:
+                response, _ = await generate_background(
+                    client=self.gemini_client,
+                    settings=self.settings,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json", temperature=0.3, max_output_tokens=2500,
+                    ),
+                    context_label="日語每日例句預備",
+                    logger=self.logger,
+                )
+                raw = getattr(response, "text", "")
+                if replenish:
+                    await asyncio.to_thread(flashcard_learning.store_generated_words, schedule, raw)
+                prepared = flashcard_learning.apply_example_response(plans, raw)
+                await asyncio.to_thread(
+                    flashcard_learning.store_plans, schedule, prepared, datetime.now(flashcard_engine.TZ_TAIPEI).date()
+                )
+            except BackgroundUnavailable:
+                return
+            except Exception as exc:
+                self.logger.warning("日語例句預備失敗 (channel_id=%s): %s", schedule["channel_id"], exc)
+            # One low-priority request per tick.
+            return
+
+    @learning_prep_loop.before_loop
+    async def before_learning_prep_loop(self):
+        await self.bot.wait_until_ready()
 
     async def run_daily_push_for_channel(
         self,
@@ -231,8 +362,8 @@ class FlashcardCog(commands.Cog):
             desc_str = (
                 f"已掃描 {source_label[:120]} 並維護 **{res['total_decks']}** 個等級牌組（本次新增 **{new_added}** 張單字卡）！\n\n"
                 f"**各等級牌組清單：**\n" + "\n".join(deck_lines) + "\n\n"
-                f"👉 隨時輸入 `/card study` 並指定等級（例如 `/card study deck:N5` 或 `/card study deck:N3高頻`）即可開始複習！\n"
-                f"👉 或輸入 `/card decks` 查看所有牌組清單～🌸"
+                "👉 隨時輸入 `/card study` 並指定等級（例如 `/card study deck:N5` 或 `/card study deck:N3高頻`）即可開始複習！\n"
+                "👉 或輸入 `/card decks` 查看所有牌組清單～🌸"
             )
             embed = discord.Embed(
                 title=title_str[:256],
@@ -358,21 +489,18 @@ class FlashcardCog(commands.Cog):
         parts = raw_arg.split()
 
         def _resolve_local_import_sync(toks: list[str]) -> tuple[Optional[Path], Optional[str], Optional[str]]:
-            flashcard_engine.IMPORTS_DIR.mkdir(parents=True, exist_ok=True)
-            candidate_file = Path(toks[0]).name
-            cand_path = flashcard_engine.IMPORTS_DIR / candidate_file
+            files = flashcard_engine.list_local_import_files()
+            candidate_file = Path(toks[0])
+            cand_path = next((p for p in files if Path(p.name) == candidate_file), None)
             sub_filter = None
             custom_name = None
-            if cand_path.is_file():
+            if cand_path is not None:
                 if len(toks) > 1:
                     sub_filter = toks[1]
                 if len(toks) > 2:
                     custom_name = " ".join(toks[2:])[:100]
                 return cand_path, sub_filter, custom_name
-            apkg_files = sorted([
-                p for p in flashcard_engine.IMPORTS_DIR.iterdir()
-                if p.is_file() and p.suffix.lower() == ".apkg"
-            ])
+            apkg_files = [p for p in files if p.suffix.lower() == ".apkg"]
             if apkg_files:
                 sub_filter = toks[0]
                 if len(toks) > 1:
@@ -465,15 +593,16 @@ class FlashcardCog(commands.Cog):
             else:
                 local_lines.append(f"• `{p.name}` ➔ 直接輸入 `/card import deck_name:{p.name}` 即可匯入！")
 
+        import_dir = f"data/imports/{flashcard_engine.get_imports_dir().name}"
         local_hint = (
-            "📂 **目前偵測到 `data/imports/` 資料夾內可直接匯入的檔案：**\n" + "\n".join(local_lines)
+            f"📂 **目前偵測到 `{import_dir}/` 資料夾內可直接匯入的檔案：**\n" + "\n".join(local_lines)
             if local_lines
-            else "📂 *(目前本機 `data/imports/` 資料夾內尚無檔案，你隨時可以把 `.apkg` 或 `.txt` 丟進去)*"
+            else f"📂 *(目前本機 `{import_dir}/` 資料夾內尚無檔案，你隨時可以把 `.apkg` 或 `.txt` 丟進去)*"
         )
         owner_embed = discord.Embed(
-            title="📂 本機匯入資料夾 (`data/imports/`) 清單（僅擁有者可見）",
+            title=f"📂 本機匯入資料夾 (`{import_dir}/`) 清單（僅擁有者可見）",
             description=truncate_embed_text(
-                "直接把 Anki `.apkg` 或 `.txt` 放進本機 `data/imports/` 資料夾，然後輸入：\n"
+                f"直接把 Anki `.apkg` 或 `.txt` 放進本機 `{import_dir}/` 資料夾，然後輸入：\n"
                 "`/card import deck_name:檔名.apkg [等級/子牌組名]`（例如 `/card import deck_name:NEW-JLPT.apkg N3高頻`）\n\n"
                 f"{local_hint}"
             ),
@@ -546,7 +675,7 @@ class FlashcardCog(commands.Cog):
             if "\n" in raw_arg:
                 await self._import_inline_text(ctx, raw_arg)
                 return
-            if raw_arg and await self._import_local_file(ctx, raw_arg):
+            if raw_arg and await is_bot_owner(self.bot, self.settings, ctx.author) and await self._import_local_file(ctx, raw_arg):
                 return
             await self._send_import_guide(ctx)
             return
@@ -792,10 +921,30 @@ class FlashcardCog(commands.Cog):
                 ctx.channel.id,
                 enabled=False,
             )
-            await ctx.send("🔕 已關閉本頻道的每日單字卡自動推播。隨時可輸入 `/card daily action:on` 重新開啟。")
+            if self.settings.enable_japanese_mode:
+                schedule = await asyncio.to_thread(flashcard_learning.get_schedule, ctx.channel.id)
+                if schedule["enabled"]:
+                    await asyncio.to_thread(
+                        flashcard_learning.save_schedule, ctx.channel.id, enabled=False,
+                        push_time=schedule["push_time"], level=schedule["level"],
+                        repeat_days=schedule["repeat_days"], ai_enabled=schedule["ai_enabled"],
+                    )
+            await ctx.send("🔕 已關閉本頻道的每日單字卡及主動學習推播。")
             return
 
         if action in ("now", "push", "立即", "馬上"):
+            if self.settings.enable_japanese_mode and ctx.guild is not None:
+                cfg = await asyncio.to_thread(flashcard_learning.get_schedule, ctx.channel.id)
+                if cfg["enabled"]:
+                    if not await self._can_manage_daily(ctx.author):
+                        await ctx.send("🔒 僅管理員或 Bot 擁有者可以提前發布今天的教材。")
+                        return
+                    sent = await self._publish_learning_word(
+                        ctx.channel.id, datetime.now(flashcard_engine.TZ_TAIPEI).date(), channel_override=ctx.channel
+                    )
+                    if not sent:
+                        await ctx.send("本頻道今日已安排推播，或目前沒有符合重現間隔的單字。")
+                    return
             res = await self.run_daily_push_for_channel(
                 ctx.channel.id,
                 force=True,
@@ -822,15 +971,36 @@ class FlashcardCog(commands.Cog):
             embed = discord.Embed(
                 title="⏰ 每日單字卡與 SRS 推播狀態",
                 description=(
-                    f"**頻道排程狀態**：{status_line}\n"
+                    f"**傳統 SRS 排程**：{status_line}\n"
                     f"**上次推播日期**：`{last_date}`\n"
                     f"**你的個人進度**：待複習 `{user_counts['due_review']}` 張到期卡片 ｜ 未學新卡 `{user_counts['new_cards']}` 張\n"
-                    f"**全頻道到期題庫**：`{chan_counts['due_review']}` 張（總題庫 `{chan_counts.get('total_cards', 0)}` 張）"
+                    f"**本實例到期題庫**：`{chan_counts['due_review']}` 張（總題庫 `{chan_counts.get('total_cards', 0)}` 張）"
                 ),
                 color=0x5865F2 if is_enabled else 0x95A5A6,
             )
             embed.set_footer(text="指令：/card daily [on|off|now|status]  ·  立即複習：/card due")
-            await ctx.send(embed=embed)
+            if self.settings.enable_japanese_mode and ctx.guild is not None:
+                schedule = await asyncio.to_thread(flashcard_learning.get_schedule, ctx.channel.id)
+                active = await asyncio.to_thread(flashcard_learning.is_member, ctx.channel.id, ctx.author.id)
+                enabled_text = (
+                    f"每日 {schedule['push_time']}（台灣）｜ {schedule['level']} ｜ 相隔 {schedule['repeat_days']} 天"
+                    if schedule["enabled"] else "未開啟。可由管理員在「頻道設定」啟用。"
+                )
+                ai_text = "開啟" if schedule["ai_enabled"] else "關閉"
+                grammar = "含文法" if schedule["grammar"] else "單字"
+                embed.add_field(
+                    name="日語主動學習",
+                    value=(
+                        f"{enabled_text}\n{schedule['topic']} ｜ 新詞 {schedule['new_count']} ｜ "
+                        f"回顧 {schedule['review_count']} ｜ {grammar}\n"
+                        f"背景 AI：{ai_text} ｜ 個人學習：{'已加入' if active else '未加入'}"
+                    ),
+                    inline=False,
+                )
+                view = LearningPanel(self, ctx.author.id, active, await self._is_admin_or_owner(ctx))
+                await ctx.send(embed=embed, view=view)
+            else:
+                await ctx.send(embed=embed)
             return
 
         await ctx.send("❓ 用法：`/card daily`（可選 `action:on|off|now|status` 與 `time_hhmm:HH:MM`）")

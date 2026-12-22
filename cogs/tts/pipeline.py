@@ -287,7 +287,7 @@ class GuildVoicePipeline:
 
                     play_finished = asyncio.Event()
 
-                    def after_playing(err: Optional[Exception]) -> None:
+                    def after_playing(err: Optional[Exception], *, label=label, play_finished=play_finished) -> None:
                         if err:
                             self.logger.error(f"❌ 語音播放錯誤 ({label}): {err}")
                         try:

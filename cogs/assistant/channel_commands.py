@@ -10,6 +10,8 @@ import discord
 from discord.ext import commands
 
 from cogs.assistant._deps import get_assistant_db, get_chat_pipeline
+from core.chat.route import ChannelRoute
+from core.config import is_bot_owner
 
 _CHANNEL_REF_RE = re.compile(r"^<#(\d+)>$|^(\d{15,22})$")
 
@@ -73,9 +75,29 @@ class AssistantChannelMixin:
     ) -> None:
         cp = get_chat_pipeline()
         db = get_assistant_db()
-        is_owner = await self._has_admin_or_owner(ctx)
-        if not cp.is_target_channel(ctx.channel, self.settings) and not is_owner:
+        owner = await is_bot_owner(self.bot, self.settings, ctx.author)
+        guild = getattr(ctx, "guild", None)
+        if not owner and (not guild or not await self._has_admin_or_owner(ctx)):
+            await ctx.send("🔒 頻道設定僅限伺服器管理員或機器人擁有者使用。")
             return
+
+        def local_channel(cid):
+            if cid == ctx.channel.id:
+                return ctx.channel
+            ch = self.bot.get_channel(cid)
+            if ch and (owner or getattr(getattr(ch, "guild", None), "id", None) == guild.id):
+                return ch
+            return None
+
+        def target_guild(cid):
+            resolved = getattr(getattr(local_channel(cid), "guild", None), "id", None)
+            return resolved if isinstance(resolved, int) else guild_id
+
+        async def validate_target(cid):
+            if cid and (owner or local_channel(cid)):
+                return True
+            await ctx.send("🔒 無法確認目標屬於此伺服器。")
+            return False
 
         act = (action or "list").strip().lower()
         rest = (arg or "").strip()
@@ -87,17 +109,16 @@ class AssistantChannelMixin:
                 title="📺 頻道綁定與單頻道功能設定",
                 color=0x5865F2,
             )
-            env_lines = [
-                f"• 主頻道 (`TARGET`): <#{self.settings.target_channel_id}>",
+            defaults = [
+                ("主頻道", self.settings.target_channel_id),
+                ("一般群聊", self.settings.general_channel_id),
+                ("日語朗讀", self.settings.tts_channel_id),
+                *(("額外群聊", cid) for cid in self.settings.extra_general_channel_ids),
             ]
-            if self.settings.general_channel_id:
-                env_lines.append(f"• 一般群聊 (`GENERAL`): <#{self.settings.general_channel_id}>")
-            if self.settings.tts_channel_id:
-                env_lines.append(f"• 日語朗讀 (`TTS`): <#{self.settings.tts_channel_id}>")
-            extra_ids = getattr(self.settings, "extra_general_channel_ids", ()) or ()
-            if extra_ids:
-                env_lines.append("• 額外群聊: " + " ".join(f"<#{cid}>" for cid in extra_ids))
-            embed.add_field(name="預設環境頻道", value="\n".join(env_lines)[:1024], inline=False)
+            env_lines = [f"• {name} <#{cid}>" for name, cid in defaults
+                         if cid and (owner or local_channel(cid))]
+            if env_lines:
+                embed.add_field(name="預設頻道", value="\n".join(env_lines)[:1024], inline=False)
 
             if rows:
                 cfg_lines = []
@@ -132,11 +153,23 @@ class AssistantChannelMixin:
             await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             return
 
-        if not is_owner:
-            await ctx.send(
-                "🔒 修改頻道綁定與單頻道功能開關僅限伺服器管理員或機器人擁有者使用。",
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+        if act == "inspect":
+            target = local_channel(_parse_channel_id(rest) or ctx.channel.id)
+            if not target:
+                await ctx.send("🔒 無法確認目標屬於此伺服器。")
+                return
+            policy = cp.resolve_channel_policy(target, self.settings)
+            route = ChannelRoute.resolve(self.bot, self.settings, target)
+            labels = {"enable_wiki": "Wiki", "enable_memory": "記憶", "enable_tools": "工具",
+                      "enable_board_games": "桌遊", "enable_flashcard": "單字卡", "enable_voice_input": "語音輸入"}
+            enabled = "、".join(title for key, title in labels.items() if policy[key]) or "無"
+            tts = f"<#{route.tts.id}>" if route.tts else "不轉發"
+            mode = policy["mode"] if policy["is_target"] else "未啟用"
+            embed = discord.Embed(title="頻道診斷", description=(
+                f"目標 <#{target.id}> · {mode}\n歷史、摘要與回覆 <#{route.history_id}>"
+                f"\n日語文字轉發 {tts}\n功能 {enabled if policy['is_target'] else '無'}"
+            ))
+            await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             return
 
         guild_id = int(getattr(getattr(ctx, "guild", None), "id", 0) or 0)
@@ -158,10 +191,13 @@ class AssistantChannelMixin:
                         if maybe_cid2:
                             target_cid = maybe_cid2
 
+            if not await validate_target(target_cid):
+                return
+            target_guild_id = target_guild(target_cid)
             cfg = await asyncio.to_thread(
                 db.upsert_channel_config,
                 target_cid,
-                guild_id=guild_id,
+                guild_id=target_guild_id,
                 mode=mode,
             )
             await ctx.send(
@@ -172,6 +208,8 @@ class AssistantChannelMixin:
 
         if act in ("unbind", "remove", "del", "rm", "解綁", "移除"):
             target_cid = _parse_channel_id(rest) or getattr(ctx.channel, "id", 0)
+            if not await validate_target(target_cid):
+                return
             ok = await asyncio.to_thread(db.delete_channel_config, target_cid)
             if ok:
                 await ctx.send(
@@ -203,26 +241,29 @@ class AssistantChannelMixin:
                 )
                 return
 
+            if not await validate_target(target_cid):
+                return
+            target_guild_id = target_guild(target_cid)
             if col == "auto_reply":
                 auto_val = False if state == "off" else True
                 await asyncio.to_thread(
                     db.upsert_channel_config,
                     target_cid,
-                    guild_id=guild_id,
+                    guild_id=target_guild_id,
                     auto_reply=auto_val,
                 )
             elif state == "default":
                 await asyncio.to_thread(
                     db.upsert_channel_config,
                     target_cid,
-                    guild_id=guild_id,
+                    guild_id=target_guild_id,
                     clear_flags=(col,),
                 )
             else:
                 await asyncio.to_thread(
                     db.upsert_channel_config,
                     target_cid,
-                    guild_id=guild_id,
+                    guild_id=target_guild_id,
                     **{col: 1 if state == "on" else 0},
                 )
             await ctx.send(
@@ -238,11 +279,14 @@ class AssistantChannelMixin:
             if tokens and _parse_channel_id(tokens[0]):
                 target_cid = _parse_channel_id(tokens[0]) or target_cid
                 note_text = tokens[1] if len(tokens) > 1 else ""
+            if not await validate_target(target_cid):
+                return
+            target_guild_id = target_guild(target_cid)
             if note_text.strip().lower() in ("clear", "reset", "none", "清除", ""):
                 await asyncio.to_thread(
                     db.upsert_channel_config,
                     target_cid,
-                    guild_id=guild_id,
+                    guild_id=target_guild_id,
                     style_note="",
                 )
                 await ctx.send(
@@ -253,7 +297,7 @@ class AssistantChannelMixin:
                 await asyncio.to_thread(
                     db.upsert_channel_config,
                     target_cid,
-                    guild_id=guild_id,
+                    guild_id=target_guild_id,
                     style_note=note_text.strip(),
                 )
                 await ctx.send(

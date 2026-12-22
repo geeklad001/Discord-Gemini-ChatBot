@@ -15,13 +15,6 @@ from engines.game_wiki.community import (
     replace_wiki_entry_with_community_hotfix,
 )
 from engines.game_wiki.constants import (
-    CATEGORY_LABELS,
-    CHAR_CSV_PATH,
-    COMMUNITY_WIKI_PATH,
-    GAME_DOMAIN_TRIGGERS,
-    MAX_COMMUNITY_ENTRIES,
-    MAX_COMMUNITY_IMPORT_BATCH,
-    WIKI_DIR,
     _CATEGORY_QUERY_ALIASES,
     _COMMON_KR_STOPWORDS,
     _GENERIC_GAME_KEYWORDS,
@@ -32,6 +25,13 @@ from engines.game_wiki.constants import (
     _QUERY_SYNONYMS_LOWER,
     _SHORT_QUALIFIER_STOP_CHARS,
     _ZH_STOP_PHRASES_WITHOUT_DE_RE,
+    CATEGORY_LABELS,
+    CHAR_CSV_PATH,
+    COMMUNITY_WIKI_PATH,
+    GAME_DOMAIN_TRIGGERS,
+    MAX_COMMUNITY_ENTRIES,
+    MAX_COMMUNITY_IMPORT_BATCH,
+    WIKI_DIR,
     logger,
 )
 from engines.game_wiki.fts import (
@@ -110,10 +110,10 @@ from engines.game_wiki.search import (
 )
 from engines.game_wiki.staging import (
     MAX_PENDING_SUBMISSIONS,
-    WIKI_PENDING_ACTIONS,
     WIKI_PENDING_ACTION_LABELS,
-    WIKI_PENDING_STATUSES,
+    WIKI_PENDING_ACTIONS,
     WIKI_PENDING_STATUS_LABELS,
+    WIKI_PENDING_STATUSES,
     _initialized_staging_dbs,
     approve_wiki_pending_submission,
     count_wiki_pending_submissions,

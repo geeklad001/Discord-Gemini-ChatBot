@@ -6,11 +6,12 @@ DiscordGeminiBot - 影片與多模態影音處理引擎 (video_engine.py)
 
 import html
 import json
+import logging
 import os
 import re
-import logging
 import urllib.parse
 from typing import Optional
+
 import httpx
 
 logger = logging.getLogger("DiscordGeminiBot.video")
@@ -136,6 +137,8 @@ async def fetch_youtube_video_info(url_or_id: str) -> dict:
         "video_id": str,
         "canonical_url": str,
         "title": str,
+        "description": str,
+        "is_unlisted": bool,
         "duration_sec": Optional[int],
         "is_live": bool,
         "error": Optional[str]
@@ -238,16 +241,23 @@ async def fetch_youtube_video_info(url_or_id: str) -> dict:
                 }
 
         player_resp = _extract_yt_initial_player_response(html_text)
+        microformat = player_resp.get("microformat") if isinstance(player_resp, dict) else None
+        renderer = microformat.get("playerMicroformatRenderer") if isinstance(microformat, dict) else None
+        is_unlisted = isinstance(renderer, dict) and renderer.get("isUnlisted") is True
         video_details = player_resp.get("videoDetails") if isinstance(player_resp, dict) else None
         if not isinstance(video_details, dict):
             video_details = None
 
         # 1. 抓取標題 / 直播 / 時長（優先使用 ytInitialPlayerResponse.videoDetails 避免側邊欄推薦直播污染）
         title = "未知標題"
+        description = ""
         is_live = False
         duration_sec: Optional[int] = None
 
         if video_details is not None:
+            raw_description = video_details.get("shortDescription")
+            if isinstance(raw_description, str):
+                description = raw_description.strip()
             raw_title = video_details.get("title")
             if isinstance(raw_title, str) and raw_title.strip():
                 title = raw_title.strip()
@@ -308,6 +318,8 @@ async def fetch_youtube_video_info(url_or_id: str) -> dict:
             "video_id": vid,
             "canonical_url": canonical_url,
             "title": title,
+            "description": description,
+            "is_unlisted": is_unlisted,
             "duration_sec": duration_sec,
             "is_live": is_live,
             "error": None
@@ -320,6 +332,7 @@ async def fetch_youtube_video_info(url_or_id: str) -> dict:
             "video_id": vid,
             "canonical_url": canonical_url,
             "title": "未知影片",
+            "description": "",
             "duration_sec": None,
             "is_live": False,
             "error": "連線逾時或無法存取 YouTube 頁面"
@@ -328,9 +341,11 @@ async def fetch_youtube_video_info(url_or_id: str) -> dict:
 
 def is_video_attachment(att) -> bool:
     """判斷 Discord 訊息附件是否為支援的影片檔案"""
-    ctype = (getattr(att, "content_type", "") or "").lower()
+    ctype = (getattr(att, "content_type", "") or "").split(";", 1)[0].strip().lower()
+    if ctype.startswith(("audio/", "image/")):
+        return False
     fname = (getattr(att, "filename", "") or "").lower()
-    if any(ctype.startswith(prefix) for prefix in SUPPORTED_VIDEO_MIME_PREFIXES):
+    if ctype in SUPPORTED_VIDEO_MIME_PREFIXES:
         return True
     if any(fname.endswith(ext) for ext in SUPPORTED_VIDEO_EXTENSIONS):
         return True
@@ -339,9 +354,9 @@ def is_video_attachment(att) -> bool:
 
 def get_video_mime_type(att) -> str:
     """取得影片附件合適的 MIME Type"""
-    ctype = (getattr(att, "content_type", "") or "").lower()
+    ctype = (getattr(att, "content_type", "") or "").split(";", 1)[0].strip().lower()
     fname = (getattr(att, "filename", "") or "").lower()
-    if ctype and any(ctype.startswith(prefix) for prefix in SUPPORTED_VIDEO_MIME_PREFIXES):
+    if ctype in SUPPORTED_VIDEO_MIME_PREFIXES:
         return ctype
     if fname.endswith(".webm"):
         return "video/webm"

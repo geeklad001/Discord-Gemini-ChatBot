@@ -226,7 +226,7 @@ def build_dynamic_system_instruction(
         if message:
             matched_lore = rpg_engine.match_lorebook_for_text(message.clean_content)
             if matched_lore:
-                extra_parts.append("\n\n【當前場景世界觀設定 (Lorebook)】\n" + "\n".join(f"- {l}" for l in matched_lore))
+                extra_parts.append("\n\n【當前場景世界觀設定 (Lorebook)】\n" + "\n".join(f"- {item}" for item in matched_lore))
 
             if policy["enable_wiki"]:
                 wiki_rag_block = game_wiki_engine.build_auto_rag_context(

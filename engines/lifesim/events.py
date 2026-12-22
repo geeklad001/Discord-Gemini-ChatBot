@@ -6,7 +6,7 @@ import copy
 import random
 from typing import Optional
 
-from engines.lifesim.constants import HISTORICAL_ERA_EVENTS, INNATE_TRAITS
+from engines.lifesim.constants import HISTORICAL_ERA_EVENTS
 from engines.lifesim.storage import load_world_demographics
 
 _STAT_KEYS = ("health", "happiness", "knowledge", "wealth", "social")

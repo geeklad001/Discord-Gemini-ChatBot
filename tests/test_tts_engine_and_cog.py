@@ -26,7 +26,15 @@ if str(ROOT) not in sys.path:
 from cogs.assistant_cog import AssistantCog
 from cogs.flashcard_cog import FlashcardStudyView
 from cogs.rpg_cog import RpgCog
-from cogs.tts_cog import BotVoiceSelectView, CloneAuditView, CloneReviewView, GuildVoicePipeline, TtsCog, TtsJob, VoiceSelectView
+from cogs.tts_cog import (
+    BotVoiceSelectView,
+    CloneAuditView,
+    CloneReviewView,
+    GuildVoicePipeline,
+    TtsCog,
+    TtsJob,
+    VoiceSelectView,
+)
 
 
 def _make_wav_bytes(duration_sec: float, samplerate: int = 24000) -> bytes:
@@ -497,7 +505,7 @@ class TestTtsEngineAndCog(unittest.IsolatedAsyncioTestCase):
     async def test_flashcard_on_tts_vc_and_ephemeral(self):
         flashcard_engine.init_flashcard_tables()
         deck = flashcard_engine.get_or_create_deck("測試牌組")
-        media_file = assistant_db.MEDIA_DIR / "sakura.mp3"
+        media_file = flashcard_engine.get_media_dir() / "sakura.mp3"
         media_file.parent.mkdir(parents=True, exist_ok=True)
         media_file.write_bytes(b"FAKE_ANKI_MP3")
 

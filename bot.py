@@ -29,17 +29,6 @@ def _disable_windows_quickedit() -> None:
 _disable_windows_quickedit()
 env_file = init_runtime_env()
 
-from engines import (
-    assistant_db,
-    boardgame_engine,
-    flashcard_engine,
-    game_wiki_engine,
-    lifesim_engine,
-    rpg_engine,
-    safety_guardrail,
-    tournament_engine,
-    tts_engine,
-)
 from cogs.assistant_cog import AssistantCog
 from cogs.boardgame_cog import BoardGameCog
 from cogs.flashcard_cog import FlashcardCog
@@ -59,9 +48,19 @@ from core.chat_pipeline import (
     handle_general_chat,
     handle_japanese_learning_chat,
     is_rpg_context,
-    is_target_channel,
     resolve_channel_policy,
     resolve_lock_channel_id,
+)
+from engines import (
+    assistant_db,
+    boardgame_engine,
+    flashcard_engine,
+    game_wiki_engine,
+    lifesim_engine,
+    rpg_engine,
+    safety_guardrail,
+    tournament_engine,
+    tts_engine,
 )
 
 # -------------------------------------------------------------
@@ -147,7 +146,16 @@ SAFE_ALLOWED_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, use
 class GeminiBot(commands.Bot):
     """Modular Discord Bot hosting Assistant, RPG, optional Flashcard, TTS & Wiki Cogs."""
 
+    async def close(self) -> None:
+        from core.video_qos import video_queue
+
+        await video_queue().close()
+        await super().close()
+
     async def setup_hook(self) -> None:
+        from core.chat.evidence_view import ExpiredDetailsView
+
+        self.add_view(ExpiredDetailsView())
         await self.add_cog(AssistantCog(self, settings, logger, gemini_client=gemini_client))
         await self.add_cog(SetupCog(self, settings, logger, gemini_client=gemini_client))
         await self.add_cog(RpgCog(self, settings, logger, gemini_client=gemini_client))

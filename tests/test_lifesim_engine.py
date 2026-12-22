@@ -9,8 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import discord
 from discord.ext import commands
@@ -20,9 +19,6 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.config import BotSettings
-from engines import assistant_db
-from engines import lifesim_engine as ls
 from cogs.lifesim_cog import (
     LifeSimActiveView,
     LifeSimCog,
@@ -32,6 +28,9 @@ from cogs.lifesim_cog import (
     build_lifesim_setup_embed,
     create_lifesim_option_selects,
 )
+from core.config import BotSettings
+from engines import assistant_db
+from engines import lifesim_engine as ls
 
 
 def _make_settings() -> BotSettings:

@@ -10,7 +10,6 @@ from typing import Optional
 
 from engines.assistant_db import TZ_TAIPEI, get_conn
 from engines.lifesim.constants import (
-    DRAW_METHOD_LABELS,
     ERA_CONFIG,
     FOCUS_LABELS,
     INNATE_TRAITS,

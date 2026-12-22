@@ -3,18 +3,7 @@
 Backward-compatible facade re-exporting all symbols from `cogs.wiki`.
 """
 
-import asyncio
-import inspect
-import io
-from pathlib import Path
-from typing import Any, Callable, Optional
 
-import discord
-
-from core.access_control import GuardedView
-from core.chat_pipeline import dispatch_wiki_images
-from core.config import is_bot_owner, truncate_embed_text
-from engines import game_wiki_engine, safety_guardrail
 
 from cogs.wiki import (
     WikiApproveEditModal,
@@ -43,6 +32,10 @@ from cogs.wiki import (
     build_wiki_pending_submitted_embed,
     build_wiki_replace_embed,
 )
+from core.access_control import GuardedView
+from core.chat_pipeline import dispatch_wiki_images
+from core.config import is_bot_owner, truncate_embed_text
+from engines import game_wiki_engine, safety_guardrail
 
 __all__ = [
     "GuardedView",

@@ -227,10 +227,59 @@ class TestDatabaseAndEngines(unittest.TestCase):
         self.assertEqual(len(cards), 1)
         audio_fn = cards[0]["audio_filename"]
         self.assertTrue(audio_fn)
-        self.assertTrue((flashcard_engine.MEDIA_DIR / audio_fn).is_file())
+        self.assertTrue((flashcard_engine.get_media_dir() / audio_fn).is_file())
 
         self.assertTrue(flashcard_engine.delete_deck(res_n5["deck_id"]))
-        self.assertFalse((flashcard_engine.MEDIA_DIR / audio_fn).is_file())
+        self.assertFalse((flashcard_engine.get_media_dir() / audio_fn).is_file())
+
+    def test_apkg_instance_directories_and_legacy_files(self):
+        fc = flashcard_engine
+        legacy_audio = assistant_db.MEDIA_DIR / "old.mp3"
+        legacy_audio.write_bytes(b"unattributed")
+        (assistant_db.IMPORTS_DIR / "old.txt").write_text("legacy", encoding="utf-8")
+        self.assertIsNone(fc.get_card_audio_path({"audio_filename": "old.mp3"}))
+        self.assertEqual(fc.list_local_import_files(), [])
+
+        source = fc.get_imports_dir() / "sample.apkg"
+        self._build_sample_apkg(source)
+        result = fc.import_anki_apkg(file_path=source, target_deck_name="deck", subdeck_filter="N5")
+        card = fc.get_cards_in_deck(result["deck_id"])[0]
+        first = fc.get_card_audio_path(card)
+        with patch.dict(os.environ, {"DB_NAME": "separate.db"}):
+            fc.init_flashcard_tables()
+            self.assertEqual(fc.list_local_import_files(), [])
+            self.assertIsNone(fc.get_card_audio_path(card))
+            result2 = fc.import_anki_apkg_bytes(source.read_bytes(), target_deck_name="deck")
+            self.assertEqual(result["deck_id"], result2["deck_id"])
+            second = fc.get_card_audio_path(card)
+            self.assertNotEqual(first, second)
+            self.assertEqual(second.read_bytes(), first.read_bytes())
+            self.assertTrue(fc.delete_deck(result2["deck_id"]))
+            self.assertFalse(second.exists())
+        self.assertTrue(first.is_file())
+        self.assertTrue(legacy_audio.is_file())
+
+    def test_apkg_same_note_different_archives_and_lazy_audio(self):
+        fc = flashcard_engine
+        source = fc.get_imports_dir() / "correct.apkg"
+        self._build_sample_apkg(source)
+        alternate = fc.get_imports_dir() / "alternate.apkg"
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(alternate, "w") as dst:
+            for name in src.namelist():
+                dst.writestr(name, b"OTHER" if name == "0" else src.read(name))
+        result = fc.import_all_anki_subdecks(file_path=source, extract_media=False)
+        self.assertTrue(result["success"])
+        deck = next(d for d in result["decks_summary"] if "N5" in d["name"])
+        card = fc.get_cards_in_deck(deck["id"])[0]
+        self.assertEqual(fc.get_card_audio_path(card).read_bytes(), b"FAKE_MP3_0")
+        with zipfile.ZipFile(alternate) as zf:
+            other, _, _, _ = fc._extract_anki_media(
+                zf, set(zf.namelist()), {"sakura.mp3": "0"}, deck["id"], 11, "[sound:sakura.mp3]", "",
+                archive_id=fc._archive_id(zf),
+            )
+        self.assertNotEqual(card["audio_filename"], other)
+        self.assertEqual(fc.get_card_audio_path({"audio_filename": other}).read_bytes(), b"OTHER")
+        self.assertEqual(fc.get_card_audio_path(card).read_bytes(), b"FAKE_MP3_0")
 
     def test_rpg_opt_in_party_join_leave_kick_and_guard(self):
         from types import SimpleNamespace
@@ -982,7 +1031,7 @@ related_ids: []
         self.assertIsNone(flashcard_engine._safe_media_path("sub/ok.mp3"))
         ok_path = flashcard_engine._safe_media_path("valid_1.mp3")
         self.assertIsNotNone(ok_path)
-        self.assertTrue(ok_path.is_relative_to(flashcard_engine.MEDIA_DIR.resolve()))
+        self.assertTrue(ok_path.is_relative_to(flashcard_engine.get_media_dir().resolve()))
 
         sentinel = Path(self.tmpdir.name) / "secret.env"
         sentinel.write_text("DO_NOT_TOUCH=1", encoding="utf-8")
@@ -1065,10 +1114,10 @@ related_ids: []
 
     def test_flashcard_delete_card_unreviewed_and_media_cleanup(self):
         deck = flashcard_engine.get_or_create_deck("刪卡測試")
-        flashcard_engine.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
-        sole_audio = flashcard_engine.MEDIA_DIR / "sole_audio.mp3"
-        sole_img = flashcard_engine.MEDIA_DIR / "sole_img.png"
-        shared_audio = flashcard_engine.MEDIA_DIR / "shared_audio.mp3"
+        flashcard_engine.get_media_dir().mkdir(parents=True, exist_ok=True)
+        sole_audio = flashcard_engine.get_media_dir() / "sole_audio.mp3"
+        sole_img = flashcard_engine.get_media_dir() / "sole_img.png"
+        shared_audio = flashcard_engine.get_media_dir() / "shared_audio.mp3"
         sole_audio.write_bytes(b"MP3")
         sole_img.write_bytes(b"PNG")
         shared_audio.write_bytes(b"SHARED")

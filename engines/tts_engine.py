@@ -7,6 +7,9 @@ import asyncio
 from engines import assistant_db
 from engines.assistant_db import TZ_TAIPEI, get_conn, get_db_path
 from engines.tts import (
+    _SPEECH_CJK_CHAR_RE,
+    _SPEECH_LATIN_CHAR_RE,
+    _UNICODE_EMOJI_RE,
     CLONE_ALLOWED_EXTENSIONS,
     CLONE_MAX_DURATION_SEC,
     CLONE_MAX_PROMPT_CHARS,
@@ -36,11 +39,8 @@ from engines.tts import (
     _row_to_clone_request,
     _row_to_user_clone,
     _shift_wav_pitch_sync,
-    _SPEECH_CJK_CHAR_RE,
-    _SPEECH_LATIN_CHAR_RE,
     _split_oversized_piece,
     _tts_db_init_lock,
-    _UNICODE_EMOJI_RE,
     _validate_and_read_sanitized_wav,
     apply_wav_pitch_shift,
     ban_clone_user,

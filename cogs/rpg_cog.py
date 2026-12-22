@@ -11,7 +11,6 @@ import discord
 from discord.ext import commands
 
 from cogs.rpg_views import RpgRollCheckView
-from engines import assistant_db, rpg_engine, rpg_renderer, safety_guardrail
 from core.chat_pipeline import (
     build_reply_send_kwargs,
     get_channel_chat_lock,
@@ -19,6 +18,7 @@ from core.chat_pipeline import (
     resolve_lock_channel_id,
 )
 from core.config import MAX_TEXT_ATTACHMENT_BYTES, BotSettings, is_bot_owner, truncate_embed_text
+from engines import assistant_db, rpg_engine, rpg_renderer, safety_guardrail
 
 
 def _embed_char_count(embed: discord.Embed) -> int:
@@ -172,18 +172,23 @@ class RpgCog(commands.Cog):
         if not save_name or not save_name.strip():
             await ctx.send("❓ 請提供存檔名稱，例如：`/rpg save save_name:森林遺跡` 或 `/rpg save save_name:第一章通關`")
             return
-        if not await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, ctx.channel.id):
-            await ctx.send("🏕️ 目前隊伍中尚無任何已入隊的冒險者，無法存檔！請先輸入 `/rpg join` 或 `/rpg start`。")
+        try:
+            res = await asyncio.to_thread(
+                rpg_engine.save_game, ctx.channel.id, ctx.author.id, ctx.author.display_name,
+                save_name.strip()[:100], guild_id=getattr(ctx.guild, "id", 0),
+            )
+        except PermissionError:
+            await ctx.send("🏕️ 請先輸入 `/rpg join` 或 `/rpg start` 加入隊伍再存檔。")
             return
-        res = await asyncio.to_thread(
-            rpg_engine.save_game, ctx.channel.id, ctx.author.id, ctx.author.display_name, save_name.strip()[:100]
-        )
+        except ValueError:
+            await ctx.send("❌ 角色資料異常，原存檔已保留。")
+            return
         embed = discord.Embed(
             title="💾 冒險進度已保存！",
             description=truncate_embed_text(f"存檔名稱：**【{res['save_name']}】**", max_len=500),
             color=0x06D6A0,
         )
-        embed.set_footer(text=f"💡 隨時在任何頻道或討論串輸入 /rpg load {res['save_name']} 即可接續進度！"[:2000])
+        embed.set_footer(text=f"💡 存檔時的隊員可在同一伺服器輸入 /rpg load {res['save_name']} 即可接續進度！"[:2000])
         _add_bounded_field(embed, "👤 角色", f"{res['char_name']}（{res['char_class']}）", inline=True, max_val_len=300)
         _add_bounded_field(embed, "❤️ 血量", f"{res['hp']}/{res['max_hp']}", inline=True, max_val_len=100)
         _add_bounded_field(embed, "🎒 背包物品", f"{len(res['inventory'])} 件隨身物品", inline=True, max_val_len=100)
@@ -200,20 +205,22 @@ class RpgCog(commands.Cog):
         if not save_name or not save_name.strip():
             await ctx.send("❓ 請提供要載入的存檔名稱，例如：`/rpg load save_name:森林遺跡`（可先輸入 `/rpg saves` 查看所有存檔）")
             return
-        if not self.settings.enable_japanese_mode:
-            active_party = await asyncio.to_thread(rpg_engine.get_all_characters_in_channel, ctx.channel.id, True)
-            other_members = [c for c in active_party if c["user_id"] != ctx.author.id]
-            if other_members and not await self._has_community_mod_or_owner(ctx):
-                await ctx.send("🔒 社群模式下，隊伍尚有其他成員時，僅限管理員（管理訊息權限）或機器人擁有者可執行 `/rpg load` 覆寫當前頻道進度。")
-                return
         clean_save = save_name.strip()
-        res = await asyncio.to_thread(
-            rpg_engine.load_game, ctx.channel.id, ctx.author.id, ctx.author.display_name, clean_save
-        )
+        allow_overwrite = self.settings.enable_japanese_mode or await self._has_community_mod_or_owner(ctx)
+        try:
+            res = await asyncio.to_thread(
+                rpg_engine.load_game, ctx.channel.id, ctx.author.id, ctx.author.display_name, clean_save,
+                guild_id=getattr(ctx.guild, "id", 0), allow_overwrite_others=allow_overwrite,
+            )
+        except PermissionError:
+            await ctx.send("🔒 社群模式下，隊伍尚有其他成員時，僅限管理員或機器人擁有者可覆寫當前頻道進度。")
+            return
+        except ValueError:
+            await ctx.send("❌ 存檔資料異常，已保留目前隊伍與手記。")
+            return
         if not res:
             await ctx.send(f"❌ 找不到存檔「{clean_save[:120]}」。輸入 `/rpg saves` 可查看目前所有保存的存檔清單！")
             return
-        await asyncio.to_thread(rpg_engine.set_rpg_session_active, ctx.channel.id, True)
         inv_str = "、".join(res["inventory"]) if res["inventory"] else "（背包空）"
         embed = discord.Embed(
             title="📂 冒險進度載入成功！",
@@ -240,7 +247,7 @@ class RpgCog(commands.Cog):
         """查看所有冒險存檔清單：!saves"""
         if not is_target_channel(ctx.channel, self.settings):
             return
-        saves = await asyncio.to_thread(rpg_engine.list_saves, ctx.author.id)
+        saves = await asyncio.to_thread(rpg_engine.list_saves, ctx.author.id, guild_id=getattr(ctx.guild, "id", 0))
         if not saves:
             await ctx.send("💾 目前沒有任何冒險存檔。在冒險中輸入 `/rpg save` 即可隨時保存進度！")
             return
@@ -715,6 +722,7 @@ class RpgCog(commands.Cog):
                 rpg_engine.delete_save,
                 clean_save,
                 uid,
+                guild_id=getattr(ctx.guild, "id", 0),
                 enable_japanese_mode=self.settings.enable_japanese_mode,
             ):
                 await ctx.send(f"🗑️ 已刪除存檔 **【{clean_save}】**。")

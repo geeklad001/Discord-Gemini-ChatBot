@@ -8,7 +8,7 @@ import logging
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 import httpx
@@ -19,10 +19,12 @@ from core.config import BotSettings, current_bot_settings
 from core.llm_profiles import (
     ModelProfile,
     get_active_settings,
+    load_all_profiles,
     redact_llm_secrets,
     resolve_model_profile,
 )
 from core.openai_adapter import OpenAICompatHTTPError, generate_openai_compat
+from core.video_qos import video_queue
 
 _INVISIBLE_CHARS_RE = re.compile(r"[\s\u200b\u200c\u200d\u2060\ufeff]+")
 _MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
@@ -389,9 +391,10 @@ def _contents_has_unsupported_media_for_model(
     model_name: str,
     contents,
     settings: Optional[BotSettings] = None,
+    *, profile: Optional[ModelProfile] = None,
 ) -> Optional[str]:
     """Return an unsupported-media reason when a model/profile cannot accept image/audio/video inputs."""
-    profile = resolve_model_profile(model_name, settings=settings)
+    profile = profile or resolve_model_profile(model_name, settings=settings)
     if profile.supports_vision and profile.supports_audio and profile.supports_video:
         return None
 
@@ -523,6 +526,8 @@ async def generate_with_fallback(
     not_found_cooldown_seconds: float = 600.0,
     unavailable_cooldown_seconds: float = 30.0,
     settings: Optional[BotSettings] = None,
+    video_inference: bool = False,
+    background_profile: Optional[ModelProfile] = None,
 ) -> tuple[Any, str]:
     """Call Gemini or OpenAI-compatible backends asynchronously with timeout protection, cooldowns, media filter, and fallback."""
     eff_settings = settings or current_bot_settings.get() or get_active_settings()
@@ -574,6 +579,18 @@ async def generate_with_fallback(
             call_cfg.max_output_tokens = prof.max_tokens
         return call_cfg
 
+    # Use one immutable view of JSON and SQLite overrides across the fallback chain.
+    profiles = await asyncio.to_thread(load_all_profiles, eff_settings)
+
+    def resolve_attempt(name: str) -> ModelProfile:
+        profile = resolve_model_profile(name, settings=eff_settings, profiles=profiles)
+        if background_profile is not None and (
+            profile != background_profile or video_queue().paused or video_queue().foreground
+            or eff_settings is None or eff_settings.primary_model != name
+        ):
+            raise RuntimeError("Background model profile changed")
+        return profile
+
     async def _try_single_model(
         model_name: str,
         *,
@@ -581,11 +598,11 @@ async def generate_with_fallback(
         is_final_pass: bool = False,
     ) -> Optional[Any]:
         nonlocal last_error
-        profile = resolve_model_profile(model_name, settings=eff_settings)
+        profile = resolve_attempt(model_name)
         unsupported_media = _contents_has_unsupported_media_for_model(
             model_name,
             prepared_contents,
-            settings=eff_settings,
+            profile=profile,
         )
         if unsupported_media is not None:
             skipped_media.append(f"{model_name} ({unsupported_media})")
@@ -631,14 +648,41 @@ async def generate_with_fallback(
             eff_timeout = float(profile.timeout if profile.timeout is not None else timeout)
             t0 = time.monotonic()
             if profile.backend == "openai_compat":
-                resp = await generate_openai_compat(
-                    profile,
-                    call_contents,
-                    call_config,
-                    timeout=eff_timeout,
-                    settings=eff_settings,
-                    logger=logger,
-                )
+                if video_inference:
+                    # Isolate small vision batches from the normal chat generation budget.
+                    extra = dict(profile.extra_body)
+                    if profile.model.lower().startswith("muse-glimmer"):
+                        extra["reasoning_effort"] = "low"
+                    elif profile.model.lower().startswith("qwen"):
+                        extra["reasoning_budget_tokens"] = 64
+                        extra["chat_template_kwargs"] = {
+                            **(extra.get("chat_template_kwargs") or {}), "enable_thinking": False,
+                        }
+                    output_limit = call_config.max_output_tokens
+                    if output_limit:
+                        extra.pop("max_tokens", None)
+                        profile = replace(profile, max_tokens=min(output_limit, profile.max_tokens or output_limit))
+                    profile = replace(profile, extra_body=extra)
+                for attempt in range(2):
+                    try:
+                        with video_queue().chatting():
+                            resp = await generate_openai_compat(
+                                profile,
+                                call_contents,
+                                call_config,
+                                timeout=eff_timeout,
+                                settings=eff_settings,
+                                logger=logger,
+                                **({"autoload": False} if background_profile is not None else {}),
+                            )
+                        break
+                    except OpenAICompatHTTPError as exc:
+                        if background_profile is not None or not video_inference or attempt or not exc.model_load_failed:
+                            raise
+                        if logger:
+                            logger.warning("影片模型 %s 載入失敗，稍後重試一次", model_name)
+                        await asyncio.sleep(1.5)
+                        await video_queue().idle.wait()
             else:
                 if client is None:
                     raise OpenAICompatHTTPError(
@@ -658,7 +702,8 @@ async def generate_with_fallback(
             if resp and has_visible_text(resp.text):
                 if use_cooldown:
                     _MODEL_COOLDOWN_UNTIL.pop(model_name, None)
-                _record_telemetry_safe(
+                await asyncio.to_thread(
+                    _record_telemetry_safe,
                     model_name=model_name,
                     context_label=context_label,
                     outcome="success",
@@ -670,7 +715,8 @@ async def generate_with_fallback(
                 )
                 return resp
 
-            _record_telemetry_safe(
+            await asyncio.to_thread(
+                _record_telemetry_safe,
                 model_name=model_name,
                 context_label=context_label,
                 outcome="empty_response",
@@ -698,7 +744,8 @@ async def generate_with_fallback(
             return None
         except Exception as err:
             latency_ms = max(0, int((time.monotonic() - t0) * 1000))
-            _record_telemetry_safe(
+            await asyncio.to_thread(
+                _record_telemetry_safe,
                 model_name=model_name,
                 context_label=context_label,
                 outcome=_classify_llm_error(err),
@@ -719,7 +766,8 @@ async def generate_with_fallback(
                 _MODEL_COOLDOWN_UNTIL[model_name] = time.monotonic() + unavailable_cooldown_seconds
             if logger and not is_final_pass:
                 err_desc = redact_llm_secrets(str(err) or type(err).__name__, eff_settings)
-                logger.warning(f"⚠️ ({context_label}) 模型 {model_name} 無法回應 ({err_desc})，自動嘗試下一個備用模型...")
+                retry_note = "，自動嘗試下一個備用模型..." if attempt_idx + 1 < len(ordered_models) else ""
+                logger.warning(f"⚠️ ({context_label}) 模型 {model_name} 無法回應 ({err_desc}){retry_note}")
             return None
 
     for attempt_idx, model_name in enumerate(ordered_models):
@@ -735,7 +783,7 @@ async def generate_with_fallback(
             and _contents_has_unsupported_media_for_model(
                 final_name,
                 prepared_contents,
-                settings=eff_settings,
+                profile=resolve_attempt(final_name),
             )
             is None
         ):

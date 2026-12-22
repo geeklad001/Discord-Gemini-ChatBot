@@ -1,8 +1,7 @@
-import contextvars
-import os
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
 from typing import Optional
+
 import discord
 
 from core.config import (

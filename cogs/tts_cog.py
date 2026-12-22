@@ -25,7 +25,8 @@ from cogs.tts import (
     resolve_user_voice_channel,
     sweep_orphaned_temp_files,
 )
-from core.config import BotSettings, is_bot_owner as check_bot_owner
+from core.config import BotSettings
+from core.config import is_bot_owner as check_bot_owner
 from engines import tts_engine
 
 __all__ = [

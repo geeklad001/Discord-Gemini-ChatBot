@@ -1,11 +1,11 @@
 # 🌸 GeminiBot 全功能指令手冊
 
-無表格（<2000字）。全面使用 19 組 `/` 斜線指令（開機自動同步；輸入舊 `!` 前綴會提示改用 `/`；部分指令採私密回覆僅自己可見）。可看圖/貼圖/網址/3分短片/YT與語音。
+使用 `/` 指令。影片按「查看進度」，Wiki 回答按「查看依據」，只有你看得到詳情。
 
 ---
 
 📋 **待辦、提醒與回饋 (`/todo` / `/remind` / `/feedback`)**
-• `/todo list|add|done|del`（私密）｜`/remind add|every|list|del`（公開）
+• `/todo list|add|done|del`（私密）｜`/remind add|every|list|del`（原頻道）
 • `/feedback submit|list|view`（私密）｜**管**：`/admin feedback_manage`（`done`/`triage`/`close`/`export`）
 
 🧠 **長期記憶 (`/memory`)**
@@ -15,10 +15,10 @@
 • `/rpg start [topic]`（附🎲按鈕）｜`join`/`leave`/`kick`/`party`｜`sheet`｜`status`｜`roll`｜`rename`/`set_class`/`reset`
 
 💾 **存讀檔與設定集 (`/rpg` / `/lore`)**
-• `/rpg save`/`load`/`saves`/`del_save`｜`/rpg note`/`journal`/`del_note`｜`/lore list|add|import|del|clear`
+• `/rpg save`/`load`/`saves`/`del_save`（同服隊伍）｜`/rpg note`/`journal`/`del_note`｜`/lore list|add|import|del|clear`
 
 🌸 **日語單字、每日推播與跟讀 (`/card`)**
-• `/card study|due [deck]`（含`⭐ 存成單字卡`）｜`/card daily [status|on|off|now]`
+• `/card study|due [deck]`（含`⭐ 存成單字卡`）｜`/card daily [status|on|off|now]`（主動學習、週報）
 • `/card shadow`（口說評測）｜`/card add`/`decks`/`set_deck`/`new_deck`/`del_deck`/`import`/`generate`｜`/card quiz`
 
 🔊 **語音朗讀與聲線 (`/tts` / `/voice`)**
@@ -31,5 +31,5 @@
 📚 **知識庫、賽事、頻道與系統 (`/wiki` / `/rank` / `/tourney` / `/channel` / `/admin`)**
 • `/wiki search|browse|add|replace|import|list|del|pending`｜`/help [topic] [detailed]`
 • `/rank [me] [page]`：查排行｜**管** `/tourney start|status|pending|scan|manual|rename|revoke|dq|awards|close`
-• `/channel list|bind|unbind|flag|style`｜`/blacklist list|add|remove`
-• `/admin setup|reload|reset|context|models|model_use|model_profile|stats|wiki_pending|sync`
+• **管** `/channel list|inspect|bind|unbind|flag|style`｜`/blacklist list|add|remove`
+• `/admin setup|background|reload|reset|context|models|model_use|model_profile|stats|wiki_pending|sync`

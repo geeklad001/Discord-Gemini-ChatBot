@@ -11,6 +11,7 @@ from discord.ext import commands
 from cogs.reminder_views import ReminderActionView, format_recurrence_badge
 from core.config import is_bot_owner, truncate_embed_text
 from engines import assistant_tools
+from engines.assistant_storage.reminders import mark_reminder_failed
 
 from ._deps import get_assistant_db, get_chat_pipeline
 
@@ -166,19 +167,6 @@ def _parse_remind_args(
 class AssistantProductivityMixin:
     """Mixin implementing !todo, !remind, and reminder dispatch loop."""
 
-    @staticmethod
-    async def _finalize_failed_reminder(assistant_db, rem: dict) -> None:
-        rem_id = rem["id"]
-        if (rem.get("recurrence_rule") or "").strip():
-            await asyncio.to_thread(
-                assistant_db.stop_recurring_reminder,
-                rem_id,
-                enable_japanese_mode=True,
-                is_admin=True,
-            )
-        else:
-            await asyncio.to_thread(assistant_db.mark_reminder_sent, rem_id)
-
     async def _run_reminder_check_loop(self):
         """背景定時排程：每 10 秒檢查是否有到期的提醒事項並推播至 Discord。"""
         assistant_db = get_assistant_db()
@@ -187,84 +175,60 @@ class AssistantProductivityMixin:
             rem_id = rem["id"]
             try:
                 channel = self.bot.get_channel(rem["channel_id"])
-                origin_note = ""
-
-                if channel is None and rem.get("channel_id"):
-                    try:
-                        channel = await self.bot.fetch_channel(rem["channel_id"])
-                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                        channel = None
-
-                if not channel:
-                    fallback_id = self.settings.general_channel_id or self.settings.target_channel_id
-                    if fallback_id:
-                        channel = self.bot.get_channel(fallback_id)
-                        if channel is None:
-                            try:
-                                channel = await self.bot.fetch_channel(fallback_id)
-                            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                                channel = None
-                    origin_note = "（原討論串已刪除，自動轉移至此通知）"
-
-                if channel:
-                    user_ping = f"<@{rem['user_id']}>"
-                    rec_rule = (rem.get("recurrence_rule") or "").strip()
-                    desc_text = f"**{rem['content']}**"
-                    if rec_rule:
-                        badge = format_recurrence_badge(rec_rule)
-                        cur_dt = assistant_db.parse_iso_datetime(rem["remind_at"]) or datetime.now(
-                            assistant_db.TZ_TAIPEI
-                        )
-                        next_dt = assistant_db.compute_next_recurrence(cur_dt, rec_rule)
-                        next_note = (
-                            f"下次提醒：`{next_dt.strftime('%Y-%m-%d %H:%M')}`"
-                            if next_dt
-                            else "下次提醒：排程計算中"
-                        )
-                        desc_text += f"\n\n{badge} ｜ {next_note}"
-                    embed = discord.Embed(
-                        title="⏰ 提醒時間到了！",
-                        description=truncate_embed_text(desc_text, max_len=3800),
-                        color=0xFFD166,
+                if channel is None:
+                    channel = await self.bot.fetch_channel(rem["channel_id"])
+                if channel is None or channel.id != rem["channel_id"]:
+                    raise LookupError("無法取得原提醒頻道")
+                user_ping = f"<@{rem['user_id']}>"
+                rec_rule = (rem.get("recurrence_rule") or "").strip()
+                desc_text = f"**{rem['content']}**"
+                if rec_rule:
+                    badge = format_recurrence_badge(rec_rule)
+                    cur_dt = assistant_db.parse_iso_datetime(rem["remind_at"]) or datetime.now(
+                        assistant_db.TZ_TAIPEI
                     )
-                    footer_text = f"提醒 #{rem_id} • 來自 {rem['user_name']} 的定時提醒"
-                    if origin_note:
-                        footer_text += f" • {origin_note}"
-                    embed.set_footer(text=footer_text[:2000])
-                    view = ReminderActionView(
-                        reminder_id=rem_id,
-                        owner_user_id=rem["user_id"],
-                        enable_japanese_mode=self.settings.enable_japanese_mode,
-                        recurrence_rule=rec_rule,
-                        settings=self.settings,
-                        bot=self.bot,
+                    next_dt = assistant_db.compute_next_recurrence(cur_dt, rec_rule)
+                    next_note = (
+                        f"下次提醒：`{next_dt.strftime('%Y-%m-%d %H:%M')}`"
+                        if next_dt
+                        else "下次提醒：排程計算中"
                     )
-                    sent_msg = await channel.send(content=user_ping, embed=embed, view=view)
-                    view.message = sent_msg
-                    self.logger.info(f"⏰ 已成功發送定時提醒給 {rem['user_name']} (ID: {rem_id}): {rem['content']}")
-                await asyncio.to_thread(assistant_db.advance_or_complete_reminder, rem_id)
-                self._reminder_fail_counts.pop(rem_id, None)
-            except discord.HTTPException as e:
-                status = getattr(e, "status", None)
-                self.logger.error(f"❌ 發送定時提醒失敗 (ID: {rem_id}, status={status}): {e}")
-                if status in (400, 403, 404):
-                    await self._finalize_failed_reminder(assistant_db, rem)
+                    desc_text += f"\n\n{badge} ｜ {next_note}"
+                embed = discord.Embed(
+                    title="⏰ 提醒時間到了！",
+                    description=truncate_embed_text(desc_text, max_len=3800),
+                    color=0xFFD166,
+                )
+                footer_text = f"提醒 #{rem_id} • 來自 {rem['user_name']} 的定時提醒"
+                embed.set_footer(text=footer_text[:2000])
+                view = ReminderActionView(
+                    reminder_id=rem_id,
+                    owner_user_id=rem["user_id"],
+                    enable_japanese_mode=self.settings.enable_japanese_mode,
+                    recurrence_rule=rec_rule,
+                    settings=self.settings,
+                    bot=self.bot,
+                )
+                sent_msg = await channel.send(content=user_ping, embed=embed, view=view)
+                view.message = sent_msg
+                self.logger.info(f"⏰ 已成功發送定時提醒給 {rem['user_name']} (ID: {rem_id}): {rem['content']}")
+            except Exception as exc:
+                status = getattr(exc, "status", None)
+                fails = self._reminder_fail_counts.get(rem_id, 0) + 1
+                self.logger.error(f"❌ 發送定時提醒失敗 (ID: {rem_id}, status={status}, 次數={fails}): {exc}")
+                if status in (400, 403, 404) or fails >= 3:
+                    self.logger.warning(f"⚠️ 定時提醒 (ID: {rem_id}) 未送達，停用原排程。")
+                    await asyncio.to_thread(mark_reminder_failed, rem_id, rem["remind_at"])
                     self._reminder_fail_counts.pop(rem_id, None)
                 else:
-                    fails = self._reminder_fail_counts.get(rem_id, 0) + 1
                     self._reminder_fail_counts[rem_id] = fails
-                    if fails >= 3:
-                        self.logger.warning(f"⚠️ 定時提醒 (ID: {rem_id}) 連續失敗 {fails} 次，已放棄重試並標記完成。")
-                        await self._finalize_failed_reminder(assistant_db, rem)
-                        self._reminder_fail_counts.pop(rem_id, None)
-            except Exception as e:
-                self.logger.error(f"❌ 發送定時提醒失敗 (ID: {rem_id}): {e}")
-                fails = self._reminder_fail_counts.get(rem_id, 0) + 1
-                self._reminder_fail_counts[rem_id] = fails
-                if fails >= 3:
-                    self.logger.warning(f"⚠️ 定時提醒 (ID: {rem_id}) 連續失敗 {fails} 次，已放棄重試並標記完成。")
-                    await self._finalize_failed_reminder(assistant_db, rem)
-                    self._reminder_fail_counts.pop(rem_id, None)
+                continue
+
+            self._reminder_fail_counts.pop(rem_id, None)
+            try:
+                await asyncio.to_thread(assistant_db.advance_or_complete_reminder, rem_id)
+            except Exception:
+                self.logger.exception(f"❌ 提醒已送達但更新排程失敗 (ID: {rem_id})")
 
     async def _handle_todo_command(self, ctx: commands.Context, action: Optional[str] = None, *, arg: Optional[str] = None):
         """待辦事項清單指令。"""

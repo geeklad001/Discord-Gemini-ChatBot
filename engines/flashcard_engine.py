@@ -1,22 +1,41 @@
+import hashlib
 import io
 import json
 import os
-import random
 import re
 import sqlite3
 import tempfile
 import threading
 import urllib.parse
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from core.config import get_effective_bool_setting
-from engines.assistant_db import IMPORTS_DIR, MEDIA_DIR, TZ_TAIPEI, get_conn, get_db_path
+from engines.assistant_db import TZ_TAIPEI, get_conn, get_db_path
+from engines.flashcard_learning import init_learning_tables
 
 _initialized_dbs: set[str] = set()
 _init_lock = threading.Lock()
+
+
+def _instance_dir(folder: str) -> Path:
+    """以當前 DB 完整檔名分隔實例，拒絕透過目錄連結存取其他實例。"""
+    db = get_db_path()
+    parent = db.parent.resolve() / folder
+    path = parent / db.name
+    if db.name in ("", ".", "..") or ":" in db.name or path.resolve() != path:
+        raise ValueError("單字卡目錄必須位於當前實例下")
+    return path
+
+
+def get_media_dir() -> Path:
+    return _instance_dir("media")
+
+
+def get_imports_dir() -> Path:
+    return _instance_dir("imports")
 
 
 def get_default_inbox_deck_name() -> str:
@@ -31,8 +50,8 @@ def init_flashcard_tables():
     with _init_lock:
         if db_key in _initialized_dbs:
             return
-        IMPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        get_imports_dir().mkdir(parents=True, exist_ok=True)
+        get_media_dir().mkdir(parents=True, exist_ok=True)
         with get_conn() as conn:
             cursor = conn.cursor()
             # 1. 牌組資料表
@@ -121,6 +140,7 @@ def init_flashcard_tables():
                 )
             """)
             conn.commit()
+            init_learning_tables(conn)
 
         # 自動建立預設收集箱與內建基礎牌組
         _seed_default_and_starter_decks()
@@ -153,7 +173,7 @@ def _seed_default_and_starter_decks():
                 (starter_name, "精選 25 個最實用、高頻率的日語生活核心詞彙", "System", now_str)
             )
             deck_id = cursor.lastrowid
-            
+
             starter_words = [
                 ("桜", "さくら", "櫻花", "桜が満開でとても綺麗です。", "櫻花盛開，非常漂亮。", "春天的代表象徵"),
                 ("猫", "ねこ", "貓咪", "公園で可愛い猫を見かけました。", "在公園看見了可愛的貓咪。", "常用名詞"),
@@ -181,10 +201,10 @@ def _seed_default_and_starter_decks():
                 ("電車", "でんしゃ", "電車", "電車に乗って海へ行きましょう。", "搭電車去海邊吧。", "交通名詞"),
                 ("おやすみ", "おやすみ", "晚安", "今日もお疲れ様、おやすみなさい。", "今天也辛苦了，晚安。", "日常道別用語")
             ]
-            
+
             for w in starter_words:
                 cursor.execute(
-                    """INSERT INTO flashcard_cards 
+                    """INSERT INTO flashcard_cards
                        (deck_id, front, reading, back, example_jp, example_zh, notes, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                     (deck_id, w[0], w[1], w[2], w[3], w[4], w[5], now_str)
@@ -547,7 +567,7 @@ def record_review_result(user_id: int, card_id: int, is_good: bool) -> dict:
         next_str = next_dt.strftime("%Y-%m-%d %H:%M:%S")
 
         cursor.execute("""
-            INSERT INTO flashcard_progress 
+            INSERT INTO flashcard_progress
             (user_id, card_id, box, review_count, correct_count, last_reviewed, next_review_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id, card_id) DO UPDATE SET
@@ -847,16 +867,16 @@ ALLOWED_AUDIO_EXTS = {".mp3", ".ogg", ".wav", ".m4a"}
 
 
 def _safe_media_path(filename: Optional[str]) -> Optional[Path]:
-    """驗證媒體檔名無路徑穿越，確保解析後嚴格位於 MEDIA_DIR 內。"""
+    """驗證媒體檔名無路徑穿越，確保解析後嚴格位於此實例的媒體目錄內。"""
     clean = str(filename or "").strip()
     if not clean or "/" in clean or "\\" in clean or ".." in clean:
         return None
-    if Path(clean).name != clean:
+    if ":" in clean or Path(clean).name != clean:
         return None
     try:
-        media_root = MEDIA_DIR.resolve()
+        media_root = get_media_dir()
         candidate = (media_root / clean).resolve()
-        if not candidate.is_relative_to(media_root) or candidate == media_root:
+        if candidate != media_root / clean or candidate == media_root:
             return None
         return candidate
     except Exception:
@@ -916,9 +936,10 @@ def _extract_zip_member_limited(zf: zipfile.ZipFile, member_name: str, dest_path
 
 def list_local_import_files() -> list[Path]:
     """列出本機 data/imports/ 資料夾下可供匯入的單字檔 (.apkg, .txt, .tsv, .csv)"""
-    IMPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    root = get_imports_dir()
+    root.mkdir(parents=True, exist_ok=True)
     valid_exts = {".apkg", ".txt", ".tsv", ".csv"}
-    return sorted([p for p in IMPORTS_DIR.iterdir() if p.is_file() and p.suffix.lower() in valid_exts])
+    return sorted(p for p in root.iterdir() if p.suffix.lower() in valid_exts and p.resolve() == p and p.is_file())
 
 
 def clean_anki_html(html_text: str) -> str:
@@ -1033,7 +1054,7 @@ def _parse_anki_note_fields(note_row, models: dict) -> dict:
     mid = str(note_row["mid"])
     m = models.get(mid, {})
     fld_names = [f["name"] for f in m.get("flds", [])]
-    card_dict = dict(zip(fld_names, flds)) if fld_names else {}
+    card_dict = dict(zip(fld_names, flds, strict=False)) if fld_names else {}
 
     if "VocabKanji" in card_dict and "VocabFurigana" in card_dict:
         return {
@@ -1072,6 +1093,20 @@ def _parse_anki_note_fields(note_row, models: dict) -> dict:
     }
 
 
+def _archive_id(zf: zipfile.ZipFile) -> str:
+    """以同一個已開啟的來源包辨識音檔與圖片，避免不同牌組沿用相同筆記 ID。"""
+    stream = zf.fp
+    pos = stream.tell()
+    try:
+        stream.seek(0)
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
+    finally:
+        stream.seek(pos)
+
+
 def _extract_anki_media(
     zf: zipfile.ZipFile,
     namelist: set[str],
@@ -1080,9 +1115,11 @@ def _extract_anki_media(
     note_id: int,
     audio_raw: str,
     raw_flds: str,
+    *,
+    archive_id: str,
     remaining_media_budget: Optional[int] = None,
 ) -> tuple[str, str, int, int]:
-    """自 .apkg 壓縮檔安全提取該筆筆記關聯的音訊與圖片至 MEDIA_DIR，回傳 (audio_filename, image_filename, extracted_count, bytes_written)"""
+    """自 .apkg 壓縮檔安全提取該筆筆記關聯的音訊與圖片至此實例的媒體目錄，回傳 (audio_filename, image_filename, extracted_count, bytes_written)"""
     audio_filename = ""
     image_filename = ""
     extracted = 0
@@ -1093,7 +1130,7 @@ def _extract_anki_media(
     safe_nid = _safe_int_note_id(note_id)
     if safe_nid is None:
         return audio_filename, image_filename, extracted, bytes_written
-    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    get_media_dir().mkdir(parents=True, exist_ok=True)
     budget = MAX_TOTAL_MEDIA_BYTES if remaining_media_budget is None else max(0, remaining_media_budget)
 
     m_sound = re.search(r"\[sound:([^\]]+)\]", audio_raw)
@@ -1103,7 +1140,7 @@ def _extract_anki_media(
         if entry_name and entry_name in namelist:
             raw_aext = Path(sound_ref).suffix.lower()
             aext = raw_aext if raw_aext in ALLOWED_AUDIO_EXTS else ".mp3"
-            safe_audio = f"audio_{int(deck_id)}_{safe_nid}{aext}"
+            safe_audio = f"audio_{int(deck_id)}_{safe_nid}_{archive_id}{aext}"
             out_audio_path = _safe_media_path(safe_audio)
             if out_audio_path:
                 if out_audio_path.is_file():
@@ -1126,7 +1163,7 @@ def _extract_anki_media(
         if entry_name and entry_name in namelist:
             raw_ext = Path(img_ref).suffix.lower()
             if raw_ext in ALLOWED_IMAGE_EXTS:
-                safe_img = f"img_{int(deck_id)}_{safe_nid}{raw_ext}"
+                safe_img = f"img_{int(deck_id)}_{safe_nid}_{archive_id}{raw_ext}"
                 out_img_path = _safe_media_path(safe_img)
                 if out_img_path:
                     if out_img_path.is_file():
@@ -1159,7 +1196,7 @@ def import_anki_apkg(
     """
     init_flashcard_tables()
     if apkg_bytes and len(apkg_bytes) > MAX_APKG_BYTES:
-        return {"success": False, "error": f"檔案過大（超過 {MAX_APKG_BYTES // (1024 * 1024)} MB 上限）。建議放入本機 data/imports/ 目錄。"}
+        return {"success": False, "error": f"檔案過大（超過 {MAX_APKG_BYTES // (1024 * 1024)} MB 上限）。請由擁有者放入該實例的匯入目錄。"}
 
     # 若指定為 all / 全部 / 全自動，則轉由 import_all_anki_subdecks 進行全牌組一鍵分類匯入
     if subdeck_filter and subdeck_filter.lower() in ("all", "全部", "全自動", "一鍵分類", "*"):
@@ -1189,6 +1226,7 @@ def import_anki_apkg(
         infos = zf.infolist()
         if len(infos) > max_entries:
             return {"success": False, "error": f"壓縮檔成員數量過多（超過 {max_entries} 筆上限）。"}
+        archive_id = _archive_id(zf)
         namelist = {info.filename for info in infos}
         db_name = None
         for cand in ["collection.anki21", "collection.anki2"]:
@@ -1333,6 +1371,7 @@ def import_anki_apkg(
                                 r["id"],
                                 parsed["audio_raw"],
                                 r["flds"],
+                                archive_id=archive_id,
                                 remaining_media_budget=remaining_media_budget,
                             )
                             media_count += extracted
@@ -1397,15 +1436,18 @@ def get_card_audio_path(card: dict) -> Optional[Path]:
     if local_path.is_file():
         return local_path
 
-    # audio_fn 格式通常為 audio_{deck_id}_{nid}.mp3
-    m = re.match(r"audio_\d+_(\d+)\.(?:mp3|ogg|wav|m4a)$", audio_fn)
-    target_nid = int(m.group(1)) if m else None
-    if not IMPORTS_DIR.is_dir():
+    # 舊檔僅接受管理員放在此實例目錄的已解壓檔，避免依筆記 ID 猜測來源。
+    m = re.fullmatch(r"audio_\d+_(\d+)_([0-9a-f]{64})\.(?:mp3|ogg|wav|m4a)", audio_fn)
+    if not m:
         return None
-
-    for apkg_file in IMPORTS_DIR.glob("*.apkg"):
+    target_nid = int(m.group(1))
+    for apkg_file in list_local_import_files():
+        if apkg_file.suffix.lower() != ".apkg":
+            continue
         try:
             with zipfile.ZipFile(apkg_file, "r") as zf:
+                if _archive_id(zf) != m.group(2):
+                    continue
                 infos = zf.infolist()
                 if len(infos) > MAX_LOCAL_APKG_ENTRIES:
                     continue
@@ -1425,11 +1467,7 @@ def get_card_audio_path(card: dict) -> Optional[Path]:
                     conn = sqlite3.connect(db_path)
                     cur = conn.cursor()
                     try:
-                        if target_nid is not None:
-                            cur.execute("SELECT flds FROM notes WHERE id = ?", (target_nid,))
-                        else:
-                            escaped_front = _escape_like(str(card.get("front") or ""))
-                            cur.execute("SELECT flds FROM notes WHERE flds LIKE ? ESCAPE '\\'", (f"%{escaped_front}%",))
+                        cur.execute("SELECT flds FROM notes WHERE id = ?", (target_nid,))
                         row = cur.fetchone()
                     finally:
                         cur.close()
@@ -1440,7 +1478,7 @@ def get_card_audio_path(card: dict) -> Optional[Path]:
                         if m_sound:
                             entry_name = name_to_entry.get(m_sound.group(1).strip())
                             if entry_name and entry_name in namelist:
-                                MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+                                get_media_dir().mkdir(parents=True, exist_ok=True)
                                 audio_bytes = _read_zip_member_limited(zf, entry_name, MAX_SINGLE_MEDIA_BYTES)
                                 local_path.write_bytes(audio_bytes)
                                 return local_path
@@ -1461,7 +1499,7 @@ def import_all_anki_subdecks(
     """
     init_flashcard_tables()
     if apkg_bytes is not None and len(apkg_bytes) > MAX_APKG_BYTES:
-        return {"success": False, "error": f"檔案過大（超過 {MAX_APKG_BYTES // (1024 * 1024)} MB 上限）。建議放入本機 data/imports/ 目錄。"}
+        return {"success": False, "error": f"檔案過大（超過 {MAX_APKG_BYTES // (1024 * 1024)} MB 上限）。請由擁有者放入該實例的匯入目錄。"}
 
     is_local_file = file_path is not None
     max_entries = MAX_LOCAL_APKG_ENTRIES if is_local_file else MAX_APKG_ENTRIES
@@ -1488,6 +1526,7 @@ def import_all_anki_subdecks(
         infos = zf.infolist()
         if len(infos) > max_entries:
             return {"success": False, "error": f"壓縮檔成員數量過多（超過 {max_entries} 筆上限）。"}
+        archive_id = _archive_id(zf)
         namelist = {info.filename for info in infos}
         db_name = None
         for cand in ["collection.anki21", "collection.anki2"]:
@@ -1587,6 +1626,7 @@ def import_all_anki_subdecks(
                             safe_nid,
                             parsed["audio_raw"],
                             n["flds"],
+                            archive_id=archive_id,
                             remaining_media_budget=remaining_media_budget,
                         )
                         media_count += extracted
@@ -1598,7 +1638,7 @@ def import_all_anki_subdecks(
                             if sound_ref in name_to_entry:
                                 raw_aext = Path(sound_ref).suffix.lower()
                                 aext = raw_aext if raw_aext in ALLOWED_AUDIO_EXTS else ".mp3"
-                                candidate_audio = f"audio_{deck_id}_{safe_nid}{aext}"
+                                candidate_audio = f"audio_{deck_id}_{safe_nid}_{archive_id}{aext}"
                                 if _safe_media_path(candidate_audio):
                                     audio_fn = candidate_audio
 

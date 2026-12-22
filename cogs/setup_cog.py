@@ -23,9 +23,9 @@ from core.config import (
     STRICT_FLASH_LITE_FALLBACK_MODELS,
     BotSettings,
     apply_runtime_overrides,
-    init_runtime_env,
     is_bot_owner,
     load_settings,
+    reload_settings_snapshot,
     truncate_embed_text,
 )
 from core.llm_client import (
@@ -1175,8 +1175,7 @@ class SetupCog(commands.Cog):
         refreshed: Optional[BotSettings] = None
         if can_reload_dotenv:
             def _reload_sync() -> BotSettings:
-                init_runtime_env(argv=[f"--env={self.settings.env_file}"], override=True)
-                return load_settings(self.settings.env_file, logger=self.logger)
+                return reload_settings_snapshot(self.settings.env_file, logger=self.logger)
 
             refreshed = await asyncio.to_thread(_reload_sync)
         else:

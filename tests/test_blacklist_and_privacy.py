@@ -29,7 +29,12 @@ from cogs.wiki_views import WikiPendingReviewView
 from core import chat_pipeline, context_summary
 from core.access_control import GuardedView, is_user_blacklisted_effective
 from core.config import BotSettings
-from core.help_embeds import build_admin_help_embed, build_lore_help_embed, build_system_help_embed, resolve_help_topic_key
+from core.help_embeds import (
+    build_admin_help_embed,
+    build_lore_help_embed,
+    build_system_help_embed,
+    resolve_help_topic_key,
+)
 from core.owner_views import OwnerOnlyDetailView
 from engines import assistant_db, assistant_tools, flashcard_engine, game_wiki_engine, rpg_engine, tts_engine
 
@@ -214,7 +219,6 @@ class TestSharedMemoryAndPersonalIsolation(unittest.IsolatedAsyncioTestCase, _Is
         self._teardown_isolated_db()
 
     async def test_shared_co_management_and_personal_isolation_across_db_tools_and_cog(self):
-        user_a = _make_user(101, "UserA")
         user_b = _make_user(202, "UserB")
         mod_user = _make_user(303, "ModUser", manage_messages=True)
 
@@ -844,8 +848,8 @@ class TestGuildPrivacyIsolation(unittest.IsolatedAsyncioTestCase, _IsolatedDbMix
                 self.assertIn("export_wiki_pending.py", owner_inter.response.send_message.call_args.args[0])
 
             # 7. !card import guide (public hides data/imports; owner button reveals ephemerally)
-            flashcard_engine.IMPORTS_DIR.mkdir(parents=True, exist_ok=True)
-            (flashcard_engine.IMPORTS_DIR / "sample_vocab.txt").write_text("桜 - さくら - 櫻花", encoding="utf-8")
+            flashcard_engine.get_imports_dir().mkdir(parents=True, exist_ok=True)
+            (flashcard_engine.get_imports_dir() / "sample_vocab.txt").write_text("桜 - さくら - 櫻花", encoding="utf-8")
             ctx_owner.send.reset_mock()
             await flashcard_cog.card_command.callback(flashcard_cog, ctx_owner, subcmd="import")
             self._assert_no_leak(

@@ -2,9 +2,9 @@
 
 from core import context_summary
 from core.chat import (
+    _BOT_SYSTEM_NOTICE_PREFIXES,
     ChannelTurnCoordinator,
     MergedMessageProxy,
-    _BOT_SYSTEM_NOTICE_PREFIXES,
     _build_user_message_parts,
     _collect_missing_reply_chain,
     _extract_current_image_parts,

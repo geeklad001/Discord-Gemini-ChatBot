@@ -353,7 +353,7 @@ class SlashFlashcardRpgMixin:
             return []
         try:
             uid = getattr(getattr(interaction, "user", None), "id", None)
-            saves = await asyncio.to_thread(rpg_engine.list_saves, uid)
+            saves = await asyncio.to_thread(rpg_engine.list_saves, uid, guild_id=interaction.guild_id or 0)
             q = (current or "").strip().lower()
             choices: list[app_commands.Choice[str]] = []
             seen: set[str] = set()

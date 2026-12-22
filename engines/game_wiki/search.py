@@ -557,7 +557,7 @@ def _focus_lore_candidates(scored: list[tuple[float, dict]], ctx: dict) -> None:
     # 保留同分時的知識包排序，不改動社群熱修補的優先序。
     positions = [i for i, (_, e) in enumerate(scored) if e["category"] != "community_contrib"]
     ordered = sorted((scored[i] for i in positions), key=priority, reverse=True)
-    for index, pair in zip(positions, ordered):
+    for index, pair in zip(positions, ordered, strict=False):
         scored[index] = pair
 
 

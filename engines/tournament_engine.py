@@ -374,7 +374,7 @@ def create_submission(
     """Create a pending tournament submission row (deduped by Discord message_id)."""
     init_tournament_tables()
     paired = sorted(
-        {int(uid): str(name or f"User-{uid}") for uid, name in zip(member_ids, member_names)}.items(),
+        {int(uid): str(name or f"User-{uid}") for uid, name in zip(member_ids, member_names, strict=False)}.items(),
         key=lambda kv: kv[0],
     )
     clean_ids = [uid for uid, _ in paired if uid > 0]

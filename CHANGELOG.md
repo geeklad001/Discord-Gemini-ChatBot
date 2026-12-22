@@ -4,6 +4,16 @@
 
 ---
 
+## [v2.8.0] - 2026-12-22
+
+- **日語主動學習**　從 `/card daily` 啟用每日新詞、回顧與文法，支援 AI 預生成、個人練習紀錄與私密週報。詳見[日語學習指南](docs/JP_LEARNING.md)。
+- **Wiki 回答依據**　按「查看依據」私密查看本回合提供給模型的知識條目與版本基準，不增加模型呼叫。
+- **影片與工作站資源**　加入本機影片取樣、YouTube 短片、動圖處理、私密進度面板與授權取消。擁有者可用 `/admin background` 暫停或恢復背景推論。詳見[影片指南](docs/VIDEO.md)。
+- **頻道與權限**　`/channel inspect` 顯示本服有效路由。修正額外日語頻道誤用主要對話、跨頻道訊息合併與私密討論串朗讀。熱重載時保留執行中實例的資料庫身分。
+- **提醒與 RPG**　提醒限原位置投遞，失敗不會標成送達。存檔按伺服器及原隊員授權，完整驗證快照後再還原。舊存檔限建立者讀取。
+- **升級注意**　Anki 改用 `data/imports/<DB_NAME>/` 和 `data/media/<DB_NAME>/`。舊檔留在原處，請確認歸屬後按原檔名複製至對應實例。更新 Python 相依套件並確認 FFmpeg 與 FFprobe 在 PATH。
+- **工程維護**　拆分媒體模組、強化網頁預覽檢查、共用模型設定快照。CI 納入 `services/`，清理 Ruff 檢查項目。
+
 ## [v2.7.5] - 2026-12-21
 
 - **故事劇情 CG 三層防誤引護欄**（[engines/game_wiki/media.py](engines/game_wiki/media.py)、[engines/assistant_tools.py](engines/assistant_tools.py)、[core/chat/cards.py](core/chat/cards.py)、[tests/test_wiki_images_and_packs.py](tests/test_wiki_images_and_packs.py)）：

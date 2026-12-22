@@ -4,13 +4,74 @@ from __future__ import annotations
 
 import contextvars
 import copy
-import io
 import json
 import re
 from datetime import datetime
 from typing import Optional
 
+# =============================================================
+# 5. 統一對局生命週期介面 (Create / Join / Move / Resign / Draw / Hint)
+# =============================================================
 from engines.assistant_db import TZ_TAIPEI, get_conn, get_db_path
+from engines.boardgames.chess_rules import (
+    CHESS_PIECE_NAMES,
+    _chess_apply_move_raw,
+    _chess_format_lan,
+    _chess_in_check,
+    _chess_insufficient_material,
+    _chess_pos_key,
+    _chess_sq_name,
+    _init_chess_state,
+    _parse_chess_move,
+    _pick_chess_ai_move,
+    get_chess_legal_moves,
+)
+from engines.boardgames.chess_rules import CHESS_PIECE_VALUES as CHESS_PIECE_VALUES
+from engines.boardgames.chess_rules import CHESS_START_ROWS as CHESS_START_ROWS
+from engines.boardgames.chess_rules import PST_MAP as PST_MAP
+from engines.boardgames.chess_rules import _chess_alphabeta as _chess_alphabeta
+from engines.boardgames.chess_rules import _chess_eval_board as _chess_eval_board
+from engines.boardgames.chess_rules import _chess_find_king as _chess_find_king
+from engines.boardgames.chess_rules import _chess_is_attacked as _chess_is_attacked
+from engines.boardgames.chess_rules import _chess_order_moves as _chess_order_moves
+from engines.boardgames.chess_rules import _chess_parse_sq as _chess_parse_sq
+from engines.boardgames.chess_rules import _is_white_piece as _is_white_piece
+from engines.boardgames.connect4_gomoku import (
+    C4_COLS,
+    C4_ROWS,
+    GOMOKU_SIZE,
+    _c4_drop,
+    _c4_find_win,
+    _gomoku_find_win,
+    _init_connect4_state,
+    _init_gomoku_state,
+    _pick_connect4_ai_move,
+    _pick_gomoku_ai_move,
+    get_connect4_legal_cols,
+    get_gomoku_candidates,
+)
+from engines.boardgames.connect4_gomoku import _c4_alphabeta as _c4_alphabeta
+from engines.boardgames.connect4_gomoku import _c4_eval as _c4_eval
+from engines.boardgames.connect4_gomoku import _c4_eval_window as _c4_eval_window
+from engines.boardgames.connect4_gomoku import _gomoku_line_score as _gomoku_line_score
+from engines.boardgames.othello import OTHELLO_DIRS as OTHELLO_DIRS
+from engines.boardgames.othello import OTHELLO_WEIGHTS as OTHELLO_WEIGHTS
+from engines.boardgames.othello import (
+    _coord_label,
+    _init_othello_state,
+    _othello_counts,
+    _othello_flips,
+    _parse_grid_coord,
+    _pick_othello_ai_move,
+    get_othello_legal_moves,
+)
+from engines.boardgames.othello import _othello_alphabeta as _othello_alphabeta
+from engines.boardgames.othello import _othello_apply_on_board as _othello_apply_on_board
+from engines.boardgames.othello import _othello_eval as _othello_eval
+from engines.boardgames.renderer import _draw_centered_text as _draw_centered_text
+from engines.boardgames.renderer import _draw_chess_vector_piece as _draw_chess_vector_piece
+from engines.boardgames.renderer import _load_font as _load_font
+from engines.boardgames.renderer import render_board_image as render_board_image
 
 _initialized_bg_dbs: set[str] = set()
 pending_board_card_updates: contextvars.ContextVar[Optional[list[tuple[int, str]]]] = contextvars.ContextVar(
@@ -249,7 +310,7 @@ def _record_game_stats(game: dict) -> None:
             if not uid:
                 continue
             w = 1 if winner == slot else 0
-            l = 1 if (winner in (1, 2) and winner != slot) else 0
+            losses = 1 if (winner in (1, 2) and winner != slot) else 0
             d = 1 if winner == -1 else 0
             cursor.execute(
                 """
@@ -262,7 +323,7 @@ def _record_game_stats(game: dict) -> None:
                     draws = draws + excluded.draws,
                     updated_at = excluded.updated_at
                 """,
-                (uid, uname, gtype, mode, w, l, d, now_str),
+                (uid, uname, gtype, mode, w, losses, d, now_str),
             )
         conn.commit()
 
@@ -317,31 +378,6 @@ def _save_game_state(game: dict) -> dict:
     return game
 
 
-from engines.boardgames.othello import (
-    OTHELLO_DIRS, OTHELLO_WEIGHTS, _init_othello_state, _othello_flips,
-    get_othello_legal_moves, _othello_counts, _parse_grid_coord, _coord_label,
-    _othello_eval, _othello_apply_on_board, _othello_alphabeta, _pick_othello_ai_move,
-)
-from engines.boardgames.connect4_gomoku import (
-    C4_ROWS, C4_COLS, _init_connect4_state, get_connect4_legal_cols,
-    _c4_find_win, _c4_drop, _c4_eval_window, _c4_eval, _c4_alphabeta, _pick_connect4_ai_move,
-    GOMOKU_SIZE, _init_gomoku_state, _gomoku_find_win, _gomoku_line_score,
-    get_gomoku_candidates, _pick_gomoku_ai_move,
-)
-from engines.boardgames.chess_rules import (
-    CHESS_START_ROWS, CHESS_PIECE_NAMES, CHESS_PIECE_VALUES, PST_MAP,
-    _chess_sq_name, _chess_parse_sq, _chess_pos_key, _init_chess_state, _is_white_piece,
-    _chess_find_king, _chess_is_attacked, _chess_in_check, _chess_apply_move_raw,
-    get_chess_legal_moves, _chess_insufficient_material, _chess_format_lan,
-    _parse_chess_move, _chess_eval_board, _chess_order_moves, _chess_alphabeta, _pick_chess_ai_move,
-)
-from engines.boardgames.renderer import (
-    _load_font, _draw_centered_text, _draw_chess_vector_piece, render_board_image,
-)
-
-# =============================================================
-# 5. 統一對局生命週期介面 (Create / Join / Move / Resign / Draw / Hint)
-# =============================================================
 def _format_pve_opponent_name(diff: str, bot_name: str = "") -> str:
     clean_name = " ".join((bot_name or "").split()).strip()[:24]
     if diff == "llm":

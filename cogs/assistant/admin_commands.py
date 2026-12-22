@@ -1,7 +1,6 @@
 """Admin, reset, reload, models, and context inspection Mixin for AssistantCog."""
 
 import asyncio
-import json
 import shlex
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -12,12 +11,12 @@ import discord
 from discord.ext import commands
 
 from core import context_summary
+from core.chat.route import ChannelRoute
 from core.config import (
     BASE_DIR,
     apply_runtime_overrides,
-    init_runtime_env,
     is_bot_owner,
-    load_settings,
+    reload_settings_snapshot,
     resolve_prompt_path,
     truncate_embed_text,
 )
@@ -54,13 +53,10 @@ class AssistantAdminMixin:
             return
 
         cid = ctx.channel.id
+        route = ChannelRoute.resolve(self.bot, self.settings, ctx.channel)
         act = (action or "").strip().lower()
         if act in ("undo", "restore", "cancel", "revert", "復原", "撤銷", "取消"):
-            if (
-                self.settings.enable_japanese_mode
-                and not isinstance(ctx.channel, discord.Thread)
-                and cid in (self.settings.target_channel_id, self.settings.tts_channel_id)
-            ):
+            if route.paired:
                 cleared_main = await asyncio.to_thread(
                     chat_pipeline.clear_channel_reset_timestamp, self.settings.target_channel_id
                 )
@@ -92,10 +88,7 @@ class AssistantAdminMixin:
             self.logger.info(f"討論串 {cid} 已重設上下文。")
             return
 
-        if not self.settings.enable_japanese_mode or cid not in (
-            self.settings.target_channel_id,
-            self.settings.tts_channel_id,
-        ):
+        if not route.paired:
             await asyncio.to_thread(chat_pipeline.record_channel_reset_timestamp, cid, now)
             await ctx.send("🧹 **對話記憶已重設。** 過去的上下文已清除，隨時可以開啟新話題。")
             self.logger.info(f"頻道 {cid} 已重設上下文。")
@@ -130,8 +123,8 @@ class AssistantAdminMixin:
         ):
             return
 
-        if not await self._has_admin_or_owner(ctx):
-            await ctx.send("🔒 僅限機器人擁有者或伺服器管理員可使用 `/admin reload`。")
+        if not await is_bot_owner(self.bot, self.settings, ctx.author):
+            await ctx.send("🔒 僅限機器人擁有者可使用 `/admin reload`。")
             return
 
         checked: list[str] = []
@@ -169,8 +162,7 @@ class AssistantAdminMixin:
         if self.settings.discord_bot_token != "tok" and has_env_file:
             try:
                 def _reload_env_sync():
-                    init_runtime_env(argv=[f"--env={self.settings.env_file}"], override=True)
-                    return load_settings(self.settings.env_file)
+                    return reload_settings_snapshot(self.settings.env_file)
 
                 refreshed = await asyncio.to_thread(_reload_env_sync)
                 self.settings.primary_model = refreshed.primary_model
@@ -627,15 +619,7 @@ class AssistantAdminMixin:
 
         no_mention = discord.AllowedMentions.none()
         is_thread = isinstance(ctx.channel, discord.Thread)
-        source_cid = (
-            self.settings.target_channel_id
-            if (
-                self.settings.enable_japanese_mode
-                and not is_thread
-                and ctx.channel.id == self.settings.tts_channel_id
-            )
-            else ctx.channel.id
-        )
+        source_cid = ChannelRoute.resolve(self.bot, self.settings, ctx.channel).history_id
 
         act = (action or "").strip().lower()
         if act in ("clear", "reset", "del", "清除"):

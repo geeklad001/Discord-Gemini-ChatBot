@@ -16,10 +16,10 @@ from cogs.boardgame_views import (
     LobbyChallengeView,
     _build_board_embed,
     _build_game_lobby_embed,
-    _disable_view_on_timeout,
     _render_board_file,
     build_stats_embed,
 )
+from cogs.boardgame_views import _disable_view_on_timeout as _disable_view_on_timeout
 from cogs.lifesim_cog import LifeSimSetupView, build_atlas_embed
 from core.chat_pipeline import build_reply_send_kwargs, is_target_channel
 from core.config import BotSettings, resolve_bot_display_name

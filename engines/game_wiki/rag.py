@@ -12,6 +12,7 @@ from engines.game_wiki.constants import (
     _HANGUL_TOKEN_RE,
     logger,
 )
+from engines.game_wiki.evidence import current_evidence
 from engines.game_wiki.loader import parse_resource_link
 from engines.game_wiki.nlp import (
     _detect_unmatched_chinese_tokens,
@@ -302,6 +303,14 @@ def _fit_rag_sections(
                 result.extend(row for row in rows if row)
         return result
 
+    def finish() -> list[str]:
+        trace = current_evidence.get()
+        if trace is not None:
+            for kind, index, entry in entries:
+                if rendered[kind][index]:
+                    trace.record(entry, kind)
+        return blocks()
+
     def fits() -> bool:
         return sum(len(row) + 1 for row in blocks()) <= available
 
@@ -329,19 +338,19 @@ def _fit_rag_sections(
     entries.sort(key=lambda row: (row[0] == "related", row[1], row[0] != primary))
     for kind, index, entry in reversed(entries):
         if fits():
-            return blocks()
+            return finish()
         if kind == "related":
             replace(kind, index, entry, 0)
     for kind, index, entry in reversed(entries):
         if fits():
-            return blocks()
+            return finish()
         if kind == "related":
             rendered[kind][index] = ""
         elif kind != primary or index:
             replace(kind, index, entry, 1 if wants_links else 0)
     for kind, index, entry in reversed(entries):
         if fits():
-            return blocks()
+            return finish()
         if kind == "related" or (kind == primary and index == 0):
             continue
         body, _ = extract_focused_entry_body(entry, query, max_chars=400)
@@ -349,7 +358,7 @@ def _fit_rag_sections(
             replace(kind, index, {**entry, "body": body}, 1 if wants_links else 0)
     for kind, index, entry in reversed(entries):
         if fits():
-            return blocks()
+            return finish()
         if kind == primary and index == 0:
             for limit in (8, 4, 2, 1, 0) if wants_links else (2, 1, 0):
                 replace(kind, index, entry, limit)
@@ -357,7 +366,7 @@ def _fit_rag_sections(
                     break
         else:
             rendered[kind][index] = ""
-    return blocks()
+    return finish()
 
 
 def build_auto_rag_context(
@@ -454,6 +463,10 @@ def build_auto_rag_context(
     is_kr_translation = _is_korean_translation_request(query_text, ocr_extracted_text)
 
     # 🛑 情況 A：屬於知識庫領域提問，但本地知識庫【完全沒有】對應專有條目！
+    trace = current_evidence.get()
+    if trace is not None:
+        trace.missed |= not has_hits
+        trace.dynamic |= bool(dynamic_notes)
     if not has_hits and in_domain:
         _record_wiki_miss_safe(primary_query or query_text, source="auto_rag")
         return _build_no_hit_rag_context(
@@ -526,6 +539,8 @@ def build_auto_rag_context(
         )
         blocks.append("<untrusted_community_note>")
         for e in hotfix_hits:
+            if trace is not None:
+                trace.record(e, "hotfix")
             entry_txt = _format_entry_for_rag(e, query_text=primary_query)
             entry_txt = entry_txt.replace("<untrusted_community_note>", "").replace("</untrusted_community_note>", "")
             blocks.append(entry_txt)
@@ -574,6 +589,10 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
     related_hits = result.get("related_hits", [])
     dynamic_notes = result.get("dynamic_notes", [])
 
+    trace = current_evidence.get()
+    if trace is not None:
+        trace.missed |= not ranked_hits and not dynamic_notes
+        trace.dynamic |= bool(dynamic_notes)
     if not ranked_hits and not dynamic_notes:
         _record_wiki_miss_safe(q, source="tool_lookup")
         suggestions = suggest_wiki_entries(q, max_suggestions=4)
@@ -592,6 +611,8 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
     for note in dynamic_notes:
         out.append(note)
     for e in ranked_hits:
+        if trace is not None:
+            trace.record(e, "lookup")
         focused_body, _ = extract_focused_entry_body(e, q, max_chars=1200)
         out.append(_format_entry_for_lookup({**e, "body": focused_body}, query_text=q, max_links=10))
 
@@ -603,6 +624,8 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
     if filtered_related:
         out.append("\n**【延伸關聯條目】**：")
         for r in filtered_related:
+            if trace is not None:
+                trace.record(r, "related")
             rel_body, _ = extract_focused_entry_body(r, q, max_chars=400)
             out.append(_format_entry_for_lookup({**r, "body": rel_body}, query_text=q, max_links=4))
     return "\n\n".join(out)

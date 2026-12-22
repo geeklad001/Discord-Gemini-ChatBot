@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engines import game_wiki_engine
-from engines.game_wiki import constants, fts, loader
+from engines.game_wiki import constants, loader
 
 
 class TestWikiFTS5HybridRetrieval(unittest.TestCase):

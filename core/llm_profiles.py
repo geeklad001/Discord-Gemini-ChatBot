@@ -510,11 +510,12 @@ def load_all_profiles(settings: Optional[BotSettings] = None) -> dict[str, Model
     return merged
 
 
-def resolve_model_profile(model_ref: str, settings: Optional[BotSettings] = None) -> ModelProfile:
+def resolve_model_profile(model_ref: str, settings: Optional[BotSettings] = None, *, profiles: Optional[dict[str, ModelProfile]] = None) -> ModelProfile:
     """Resolve a model reference into a concrete ModelProfile (profile_id > openai:<model> > Gemini default)."""
     ref = (model_ref or "").strip()
     eff = settings or get_active_settings()
-    profiles = load_all_profiles(eff)
+    if profiles is None:
+        profiles = load_all_profiles(eff)
     if ref in profiles:
         return profiles[ref]
 

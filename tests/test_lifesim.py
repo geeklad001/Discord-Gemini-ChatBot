@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -52,7 +53,9 @@ class LifeSimEngineTests(unittest.TestCase):
             self.assertTrue(c["cities"])
 
     def test_life_run_lifecycle_focus_and_atlas(self):
-        run = ls.create_life_run(channel_id=101, user_id=202, user_name="Tester", story_mode="fast", era="present")
+        # This case exercises an active run. A random birth can finish before the first turn.
+        with patch("engines.lifesim.simulation.random", random.Random(42)):
+            run = ls.create_life_run(channel_id=101, user_id=202, user_name="Tester", story_mode="fast", era="present")
         self.assertEqual(run["status"], "active")
         self.assertTrue(run["pending_event"].get("choices"))
         self.assertGreaterEqual(run["luck_pr"], 1)
@@ -105,7 +108,8 @@ class LifeSimEngineTests(unittest.TestCase):
         msg_token = assistant_tools.current_discord_msg.set(fake_msg)
         ls_token = ls.pending_lifesim_card_updates.set(queue)
         try:
-            start_res = assistant_tools.lifesim_start(story_mode="llm", era="past_1980", draw_method="population")
+            with patch("engines.lifesim.simulation.random", random.Random(42)):
+                start_res = assistant_tools.lifesim_start(story_mode="llm", era="past_1980", draw_method="population")
             self.assertIn("80億分之1", start_res)
             self.assertEqual(len(queue), 1)
             self.assertTrue(queue[0]["include_birth_cert"])
@@ -130,7 +134,7 @@ class LifeSimEngineTests(unittest.TestCase):
         self.assertTrue(ls.is_lifesim_intent("幫我投胎看看"))
         self.assertFalse(ls.is_lifesim_intent("今天午餐吃什麼"))
 
-        from cogs.boardgame_cog import _build_game_lobby_embed, GameLobbyView
+        from cogs.boardgame_cog import GameLobbyView, _build_game_lobby_embed
         lobby = _build_game_lobby_embed(999, user_id=888)
         self.assertIn("Discord 遊戲大廳", lobby.title)
         self.assertIn("80億分之1", lobby.description)

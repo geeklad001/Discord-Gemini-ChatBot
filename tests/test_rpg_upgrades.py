@@ -1,6 +1,5 @@
 """Unit and async tests for TRPG Interactive Dice-Check Buttons and PIL Visual Cards."""
 
-import asyncio
 import io
 import os
 import sys
@@ -237,7 +236,7 @@ class RpgUpgradesEngineAndRendererTests(unittest.TestCase):
         ]
 
         expected_ids = ["xianxia", "cyberpunk", "coc", "fantasy"]
-        for c, exp_id in zip(chars, expected_ids):
+        for c, exp_id in zip(chars, expected_ids, strict=True):
             theme = rpg_renderer.detect_rpg_theme(c)
             self.assertEqual(theme["id"], exp_id)
             png_bytes = rpg_renderer.render_character_sheet_png(c)

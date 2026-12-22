@@ -16,7 +16,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from cogs.setup_cog import SetupCog, SetupPanelView, run_environment_health_check
-from core.owner_views import OwnerOnlyDetailView
 from core.config import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_FINAL_FALLBACK_MODEL,
@@ -30,6 +29,7 @@ from core.config import (
     use_runtime_settings,
 )
 from core.llm_client import get_active_model_cooldowns, reset_model_cooldowns
+from core.owner_views import OwnerOnlyDetailView
 from engines import (
     assistant_db,
     assistant_tools,

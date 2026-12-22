@@ -147,7 +147,7 @@ def _preserve_taiwan_usage(original: str, converted: str) -> str:
     if len(original) == len(converted) and "臺" in converted and "台" in original:
         chars = list(converted)
         changed = False
-        for i, (orig_ch, conv_ch) in enumerate(zip(original, chars)):
+        for i, (orig_ch, conv_ch) in enumerate(zip(original, chars, strict=False)):
             if orig_ch == "台" and conv_ch == "臺":
                 # Keep OpenCC's conversion for 颱風 / 檯燈 (from 台风 / 台灯)
                 next_conv = chars[i + 1] if i + 1 < len(chars) else ""

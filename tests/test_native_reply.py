@@ -26,7 +26,7 @@ from core.chat_pipeline import (
     send_synchronized_response,
 )
 from core.config import BotSettings
-from engines import boardgame_engine, game_wiki_engine, lifesim_engine, rpg_engine
+from engines import boardgame_engine, lifesim_engine
 
 
 class _TypingCM:

@@ -6,8 +6,8 @@ import copy
 import importlib.util
 import json
 import os
-import threading
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Optional

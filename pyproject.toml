@@ -1,6 +1,6 @@
 [project]
 name = "discord-gemini-bot"
-version = "2.7.5"
+version = "2.8.0"
 requires-python = ">=3.11"
 
 [tool.ruff]
@@ -24,3 +24,12 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["core", "cogs", "engines", "services", "scripts"]
+
+
+# These modules must configure the profile, DLL search path, or project path first.
+[tool.ruff.lint.per-file-ignores]
+"bot.py" = ["E402"]
+"services/tts_server.py" = ["E402"]
+"scripts/export_discord_guides.py" = ["E402"]
+"scripts/wiki_linter.py" = ["E402"]
+"tests/*.py" = ["E402"]

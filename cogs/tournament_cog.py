@@ -11,9 +11,6 @@ from typing import Optional
 import discord
 from discord.ext import commands
 
-from core.access_control import reject_if_blacklisted_interaction
-from core.config import MAX_IMAGE_ATTACHMENT_BYTES, BotSettings, is_bot_owner
-from engines import tournament_engine, video_engine
 from cogs.tournament_views import (
     TournamentEditScoreModal,
     TournamentLeaderboardView,
@@ -23,6 +20,9 @@ from cogs.tournament_views import (
     build_leaderboard_embed,
     build_submission_review_embed,
 )
+from core.access_control import reject_if_blacklisted_interaction
+from core.config import MAX_IMAGE_ATTACHMENT_BYTES, BotSettings, is_bot_owner
+from engines import tournament_engine, video_engine
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _CHANNEL_REF_RE = re.compile(r"(?:<#(\d+)>|^(\d{15,22})$)")

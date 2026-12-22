@@ -271,7 +271,7 @@ def update_rpg_character(
     with assistant_db.get_conn() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            """UPDATE rpg_characters 
+            """UPDATE rpg_characters
                SET char_name = ?, char_class = ?, hp = ?, max_hp = ?, inventory = ?, location = ?, current_quest = ?, profile_json = ?, is_in_party = ?, updated_at = ?
                WHERE channel_id = ? AND user_id = ?""",
             (

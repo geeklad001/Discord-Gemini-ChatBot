@@ -64,16 +64,24 @@ async def send_split_messages(
     *,
     timeout: float = 30.0,
     reply_to: Any = None,
+    view: Optional[discord.ui.View] = None,
 ) -> int:
     """防止超過 Discord 單則訊息 2000 字元限制，自動切分段落並濾除空白區塊送出。"""
     cleaned = (text or "").strip()
     if not has_visible_text(cleaned):
         raise ValueError("回覆內容為空白，無法發送至 Discord。")
 
+    async def send_chunk(piece, first):
+        kwargs = build_reply_send_kwargs(reply_to, destination) if first else {}
+        if first and view is not None:
+            kwargs["view"] = view
+        sent = await asyncio.wait_for(destination.send(piece, **kwargs), timeout=timeout)
+        if first and view is not None:
+            view.message = sent
+
     max_len = 1900
     if len(cleaned) <= max_len:
-        reply_kw = build_reply_send_kwargs(reply_to, destination)
-        await asyncio.wait_for(destination.send(cleaned, **reply_kw), timeout=timeout)
+        await send_chunk(cleaned, True)
         return 1
 
     lines = cleaned.split("\n")
@@ -83,15 +91,13 @@ async def send_split_messages(
         if len(chunk) + len(line) + 1 > max_len:
             piece = chunk.strip()
             if has_visible_text(piece):
-                reply_kw = build_reply_send_kwargs(reply_to, destination) if sent_count == 0 else {}
-                await asyncio.wait_for(destination.send(piece, **reply_kw), timeout=timeout)
+                await send_chunk(piece, sent_count == 0)
                 sent_count += 1
             chunk = ""
             while len(line) > max_len:
                 sub_piece = line[:max_len].strip()
                 if has_visible_text(sub_piece):
-                    reply_kw = build_reply_send_kwargs(reply_to, destination) if sent_count == 0 else {}
-                    await asyncio.wait_for(destination.send(sub_piece, **reply_kw), timeout=timeout)
+                    await send_chunk(sub_piece, sent_count == 0)
                     sent_count += 1
                 line = line[max_len:]
             chunk = line
@@ -100,8 +106,7 @@ async def send_split_messages(
 
     tail = chunk.strip()
     if has_visible_text(tail):
-        reply_kw = build_reply_send_kwargs(reply_to, destination) if sent_count == 0 else {}
-        await asyncio.wait_for(destination.send(tail, **reply_kw), timeout=timeout)
+        await send_chunk(tail, sent_count == 0)
         sent_count += 1
 
     if sent_count == 0:

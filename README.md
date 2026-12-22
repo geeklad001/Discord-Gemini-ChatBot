@@ -1,8 +1,19 @@
 # 🤖 Discord Gemini 全能群友・跑團・語音與共學機器人 (Gemini Flash-Lite)
 
+## 升級與使用
+
+- **頻道管理**　伺服器管理員或有管理伺服器權限的成員可在本服使用 `/channel list` 和 `/channel inspect`，並調整頻道設定。只有同伺服器的預設日語雙頻道會共用歷史、摘要及轉發。其他日語頻道獨立，私密討論串停用 AI 語音轉播。Bot 擁有者可跨服管理。變更 DB、連線身分或資料根目錄後須重新啟動。
+- **提醒與存檔**　原頻道無法投遞時不轉貼全文。永久失敗或連續三次失敗會停用，保留未送達紀錄。RPG 新存檔限定同服存檔者與當時隊員讀取。舊檔只有建立者能載入，可在確認隊伍後重新存檔。詳見 [RPG 指南](docs/RPG_GUIDE.md)。
+- **Anki 舊資料**　新版按資料庫檔名分開 `data/imports/<DB_NAME>/` 與 `data/media/<DB_NAME>/`。原目錄內容留在原處。請先確認各檔案所屬實例，將舊圖片和錄音以原檔名複製至對應子目錄，例如 `data/media/assistant.db/`。只有 Bot 擁有者可以使用主機上的匯入檔，使用者仍能上傳附件。
+- **Wiki 回答**　聊天回答下的「查看依據」僅向點擊者列出本回合提供給模型的條目、來源與整理日期。標示直接收錄、間接參考、已知版本差異或未收錄，不代表逐句查證。按鈕不會追加模型請求。原始圖片出處及版本警語仍保留。
+- **日語主動學習**　啟用日語和單字卡後用 `/card daily` 設定新詞、回顧、文法與選用的 AI 預生成，個人可加入練習與查看私密週報。新排程預設關閉。詳見 [日語學習指南](docs/JP_LEARNING.md)。
+- **影片與實驗室資源**　公開通知的「查看進度」開啟私密面板。擁有者可用 `/admin background paused:True` 暫停本實例後續影片與教材背景工作，False 恢復，重啟重設。這不停止一般對話或已交給推論服務的工作。詳見 [影片與工作站指南](docs/VIDEO.md)。
+- **網頁預覽**　逐跳檢查公開 IP，直接連線至已驗證的位址並保留原站 Host 與 TLS 驗證。停用環境代理，僅接受未壓縮的文字、JSON、XHTML 預覽，最多 256 KiB。
+
+
 專為 Discord 好友群、社群跑團與日語共學打造的免費自架 AI 機器人！連接 Google AI Studio 的 **Gemini Flash-Lite（免費額度友善＋多代 Flash-Lite 自動輪替保底）**，免信用卡、不用寫程式，就能一次擁有**多模態聊天、語音頻道朗讀、互動桌遊與 80 億分之 1 人生模擬、TRPG 跑團、日語雙頻道與單字卡、遊戲黑話圖鑑，以及長期記憶與定時提醒**！
 
-> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.7.5)](CHANGELOG.md)
+> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.8.0)](CHANGELOG.md)
 
 ---
 
@@ -33,6 +44,12 @@
 
 ### 1. 💬 AI 聊天與多模態看圖／貼圖／語音／短影片／YouTube 3 分鐘短片分析
 * **自然口語聊天**：支援看圖片、Discord 貼圖、GIF 動圖、網址自動摘要，還能直接分析 **Discord 上傳短影片（.mp4/.mov/.webm，上限 20 MB）** 與 **YouTube 影片／Shorts（上限 3 分鐘）**；日語模式下還可直接傳 **Discord 原生語音訊息（30 秒／3 MB 內）** 獲得發音微調回饋！
+* **動圖**：GIF、APNG 及動態貼圖依播放時間取樣，最多 24 格，按序標註時間。只有靜態縮圖的分享連結可能無法還原動作。
+* **本機視覺模型**：`ENABLE_LOCAL_VIDEO=true`（預設）且首選 OpenAI 相容設定支援圖片時，Bot 在本機用 FFprobe 和 FFmpeg 取樣，將 JPEG 影格及當前提問傳給設定的模型端點。Qwen 使用時間戳拼圖，Glimmer 1.5 依時間逐張送圖（每批最多 18 格）。這個獨立回合只讀畫面，不含音軌、對話歷史、Wiki 或工具，不會把影格自動轉送給其他備援。關閉此開關會恢復原有影片路由，可能使用 Gemini 備援。
+* **YouTube 不公開列出的影片**：Gemini URL 輸入只支援公開影片。偵測到不公開列出時，Bot 會用連結取得免登入可讀的影片資料，核對時長後直接送給 Gemini，大小取 12 MiB 與附件上限的較小值，可能無音軌。失敗時請改傳附件。背景影片請求禁止自動載入模型，載入失敗會停止。
+* **影片回覆**：每則只處理第一支影片附件，沒有附件時取第一個 YouTube 連結。30 秒內通常直接回答，超過 30 秒、忙碌或處理超過 12 秒會先回報狀態，YouTube 可附標題與說明節錄。完成後再回覆原訊息。可指定 `01:05` 附近或詢問「結算分數」以集中取樣。畫面抽樣可能漏掉短暫動作或小字。
+* **取樣與排程**：`LOCAL_VIDEO_CONTEXT_TOKENS=8192` 為每次請求估算的預算，最小 4096。最多 3 張拼圖，短片最多 27 格，長片分 2～5 批，每批最多 18 格。依畫面變化去重，忙碌或推論過慢時減少影格。每個 Bot 行程最多同時受理 4 支，每人 1 支，影片推論逐批串行，批次之間等候一般聊天。單批上限 25 秒，預檢後排隊與分析合計上限 90 秒。成功回覆依使用者、頻道、模型、來源及提問隔離，記憶體快取 5 分鐘，最多 32 筆。
+* **部署**：安裝 `requirements.txt` 並將 `ffmpeg`、`ffprobe` 加入 PATH。公開 YouTube 影片透過 yt-dlp 解析，建議安裝 Deno，下載最高 480p 並沿用 `MAX_YOUTUBE_DURATION_SECONDS`（預設 180 秒）。附件與 YouTube 下載均受 `MAX_VIDEO_ATTACHMENT_BYTES` 限制（預設 20 MB）。直播、時長不明、需登入、缺少可用格式或超限時請改傳片段或截圖。
 * **Flash-Lite 優先 ＋ Flash / Hydrogen / Gemma 4 / OpenAI 相容多後端熱切換**：預設以免費額度最充沛的 Flash-Lite 輕量系列優先（`gemini-flash-lite-latest` ➔ `3.5/3.1/2.5-flash-lite`），尖峰限流（429）或 503 逾時時自動接續備援標準 Flash、**`gemini-4-hydrogen`** 與 **Gemma 4**，亦可透過 `OPENAI_BASE_URL` ＋ `OPENAI_MODEL` 或 `data/llm_profiles.json` 接入 **Ollama / llama.cpp / LM Studio / vLLM / OpenRouter** 等 OpenAI 相容後端（支援純本地免 Gemini Key 啟動、混合輪替與 `/admin model_use` 免重啟熱切換、每模型獨立溫度／`reasoning_effort`／`<think>` 過濾與能力路由）；若只需純輕量模型，也可於 `/admin setup` 一鍵切換回「純 Flash-Lite 鏈」。
 
 ### 2. 🔊 語音頻道原生朗讀（Edge-TTS 免費免顯卡 16 聲線＋選配本地 F5-TTS 與語音克隆）
@@ -53,7 +70,7 @@
 ### 5. 🌸 日語雙頻道共學、每日單詞/文法推播、單字卡與跟讀（`/card`）
 * **日語雙頻道音字分離 ＋ 口說跟讀回饋（`/card shadow`）**：在綜合學習頻道輸出純日語正文＋粉色繁中翻譯與重點單字小卡，並附帶 **`⭐ 存成單字卡`** 一鍵收藏按鈕；搭配 `/tts join` 可自動朗讀純日語。直接於日語頻道發 **Discord 語音訊息**，或執行 `/card shadow` / 點單字卡 **`🎙️ 跟讀練習`**，即可評測發音！也可開啟 `ENABLE_GENERAL_VOICE_INPUT=true`（或 `/channel flag flag_name:voice state:on`）讓一般群聊頻道同樣聽得懂語音訊息。
 * **互動式 SRS 單字卡與每日推播（`/card study` / `due` / `daily`）**：支援到期 SRS 優先排程、按鈕翻面、Anki 真人原音或 Edge-TTS 朗讀、AI 家教解說與跟讀練習；開啟 `/card daily action:on time_hhmm:09:00` 後，有到期卡片時會推播每日 SRS 複習，無待複習卡片時則推播 **每日單詞／文法精選小卡**！
-* **三合一匯入＆搶答（`/card import` / `/card quiz`）**：支援聊天室貼字、讀取 `data/imports/` 大型 Anki `.apkg` 牌組（支援 N1~N5 分級與高低頻篩選）或直接上傳；執行 `/card quiz` 就能展開 Kotoba 風格多人限時搶答！
+* **三合一匯入＆搶答（`/card import` / `/card quiz`）**：支援聊天室貼字、由 Bot 擁有者讀取 `data/imports/<DB_NAME>/` 大型 Anki `.apkg` 牌組（支援 N1~N5 分級與高低頻篩選）或直接上傳；執行 `/card quiz` 就能展開 Kotoba 風格多人限時搶答！
 
 ### 6. 📚 可插拔遊戲／社群知識庫（`/wiki` ＋ `GAME_WIKI_DIR`）
 * **專為輕量模型打造的防幻覺檢索**：內建 `data/game_wiki_example/` 範例知識包，並支援透過 `.env` 的 `GAME_WIKI_DIR`（或 `data/wiki_dir.local`）掛載任何外部私有／公開知識庫（支援 `wiki_pack.json`、`prompt_rules.md`、`pack_hooks.py` 與 `resource_links` 多連結攻略導覽）；文字或圖片提問時會先由 Python 自動預檢索並注入精準事實（圖片支援兩階段 OCR 提取畫面文字與外文縮寫），大幅降低模型亂猜風險。
@@ -107,17 +124,19 @@
 | `/help [topic] [detailed] [private]` | 依目前啟用模組動態顯示指令速查表，預設精簡常用並可按按鈕或 `detailed:True` 展開完整清單 | `/help`、`/help topic:tts detailed:True` |
 | `/admin sync [scope]` | **管理員／擁有者**：將全模組 **19 組** `/` 斜線指令同步至本伺服器（`guild`，預設）或全域（`global`，擁有者專用） | `/admin sync`、`/admin sync scope:clear` |
 | `/admin setup [check]` | **擁有者專用**：免改 `.env` 互動設定面板與一鍵環境健康檢查（私密回覆） | `/admin setup`、`/admin setup check:True` |
-| `/admin reload` | **管理員／擁有者**：免重啟重新載入設定與知識庫（私密回覆） | `/admin reload` |
+| `/admin background [paused]` | Bot 擁有者查詢、暫停或恢復本實例的背景影片與教材推論 | `/admin background paused:True` |
+| `/admin reload` | **Bot 擁有者** 重新載入可變設定與知識庫（私密回覆） | `/admin background [paused]` | Bot 擁有者查詢、暫停或恢復本實例的背景影片與教材推論 | `/admin background paused:True` |
+| `/admin reload` |
 | `/admin models` / `model_use` / `model_profile` | **擁有者專用**：檢視模型輪替鏈與冷卻狀態、熱切換後端模型（支援自動補全）與管理每模型參數檔 | `/admin models`、`/admin model_use model:qwen4-35b` |
 | `/admin stats [days] [reset]` | **擁有者專用**：檢視 LLM 模型呼叫統計、Fallback 率、Token 與 Wiki 未命中熱詞 | `/admin stats`、`/admin stats days:30` |
 | `/rank [me] [page] [private]` | 查看進行中／最近賽事的成績排行榜與 40 萬達標基線狀態（`me:True` 私密查看自己隊伍） | `/rank`、`/rank me:True` |
 | `/tourney <子指令>` | **管理員／擁有者**：賽事控制（`start` / `status` / `pending` / `scan` / `manual` / `rename` / `revoke` / `dq` / `awards` / `close`） | `/tourney start`、`/tourney awards` |
-| `/channel <子指令>` | **管理員／擁有者**（`list` 全員可查）：多頻道綁定、僅 `@提及` 與單頻道功能開關 | `/channel list`、`/channel bind` |
+| `/channel <子指令>` | **本服管理員／Bot 擁有者** 用 `inspect` 查看有效路由，管理多頻道綁定、僅 `@提及` 與單頻道功能開關 | `/channel list`、`/channel bind` |
 | `/blacklist <list\|add\|remove>` | **管理員／擁有者**：封鎖指定成員使其無法使用機器人（擁有者可設 `global_scope:True` 全服封鎖） | `/blacklist add`、`/blacklist list` |
 | `/admin reset [undo]` | 封存當前頻道／討論串的歷史對話並開啟全新話題；勾選 `undo:True` 可撤銷重設並恢復上下文 | `/admin reset`、`/admin reset undo:True` |
 | `/admin context [clear]` | 查看對話視窗、重設標記與較早對話摘要（`clear:True` 清除較早摘要，社群模式限管理員） | `/admin context`、`/admin context clear:True` |
 | `/todo <list\|add\|done\|del>` | 私密管理個人待辦事項清單（支援 `show_all:True` 查看歷史清單） | `/todo add item:訂週六燒肉`、`/todo done todo_id:1` |
-| `/remind <add\|every\|list\|del>` | 設定定時或週期提醒（支援 `daily`/`weekdays`/`weekly`/`monthly`/`2h`；到期附互動按鈕） | `/remind add`、`/remind every` |
+| `/remind <add\|every\|list\|del>` | 只向原頻道投遞定時或週期提醒（支援 `daily`/`weekdays`/`weekly`/`monthly`/`2h`；到期附互動按鈕） | `/remind add`、`/remind every` |
 | `/memory <list\|add\|edit\|del>` | 查看、寫入、原地編輯或刪除個人／共用長期記憶（共用記憶全體可共管，個人記憶限本人／管理員） | `/memory list`、`/memory add` |
 | `/feedback <submit\|list\|view>` | 非即時匿名回饋與建議信箱（亦支援口語自然觸發；管理員可用 `/admin feedback_manage` 處理與匯出） | `/feedback list`、`/feedback submit` |
 | `/play` / `/life` | 開啟桌遊大廳或 **80億分之1** 深度版（支援 `/life action:top` 排行榜、`/life action:atlas` 圖鑑、混合與 AI 模式） | `/play`、`/play game:chess opponent:llm`、`/life action:top` |
@@ -126,12 +145,12 @@
 | `/rpg join` / `leave` / `kick` | 主動加入、單獨退出冒險隊伍，或將指定成員移出小隊 | `/rpg join`、`/rpg leave` |
 | `/rpg status` / `/rpg party` | 查看個人冒險狀態卡（支援 `private:True`） ／ 視覺化小隊全員儀表板圖卡 | `/rpg status`、`/rpg party` |
 | `/rpg sheet [sheet_text\|file]` | 查看自適應視覺化角色卡（修仙/賽博/CoC/奇幻自動換色）或貼字／上傳 `.txt`/`.md`/`.json` 匯入 | `/rpg sheet`、`/rpg sheet file:char.txt` |
-| `/rpg save` / `load` / `saves` / `del_save` | 保存、載入（支援存檔自動補全）、查看或刪除全隊冒險快照與手記 | `/rpg save save_name:第一章`、`/rpg load` |
+| `/rpg save` / `load` / `saves` / `del_save` | 存取本服本人或存檔時同隊的快照，舊檔限建立者，社群刪檔限本人 | `/rpg save save_name:第一章`、`/rpg load` |
 | `/rpg note` / `journal` / `del_note` | 記錄、查看或刪除當前冒險旅程手記（`rename` / `set_class` / `reset` 可改名、改職與重置冒險） | `/rpg note content:守衛怕老鼠`、`/rpg journal` |
 | `/rpg roll [dice_expr]` | TRPG 多面骰手動擲骰檢定 | `/rpg roll`、`/rpg roll dice_expr:2d6` |
 | `/lore <list\|add\|import\|del\|clear>` | 查看、新增、批次匯入（貼字或上傳 `.txt`/`.md`/`.json`）或管理世界觀設定集 | `/lore list`、`/lore add` |
 | `/wiki <search\|browse\|add\|replace\|import\|list\|del\|pending>` | 互動分頁查詢已掛載知識庫的術語、角色與攻略（含關鍵字自動補全與按鈕投稿；管理員另可用 `/admin wiki_pending`） | `/wiki search`、`/wiki browse`、`/wiki pending` |
-| `/card <study\|due\|decks\|set_deck\|new_deck\|del_deck\|add\|generate\|import\|daily>` | 開啟互動式單字卡學習（含到期 SRS、每日推播、`🎙️ 跟讀練習`、牌組自動補全與檔案匯入） | `/card due`、`/card daily action:on time_hhmm:09:00` |
+| `/card <study\|due\|decks\|set_deck\|new_deck\|del_deck\|add\|generate\|import\|daily>` | 開啟互動式單字卡學習（含到期 SRS、每日推播與主動學習設定、`🎙️ 跟讀練習`、牌組自動補全與檔案匯入） | `/card due`、`/card daily action:on time_hhmm:09:00` |
 | `/card shadow [sentence]` | 日語口說跟讀評測（亦可直接於日語頻道傳送 Discord 語音訊息取得發音建議） | `/card shadow`、`/card shadow sentence:よろしくお願いします` |
 | `/card quiz [deck] [count]` | Kotoba 風格多人限時搶答測驗 | `/card quiz deck:N5 count:5` |
 | `/tts join` / `/tts leave` | 讓機器人加入或退出你所在的語音頻道 | `/tts join`、`/tts leave` |

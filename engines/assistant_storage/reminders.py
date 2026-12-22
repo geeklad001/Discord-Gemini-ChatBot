@@ -177,6 +177,19 @@ def get_pending_due_reminders() -> list[dict]:
     return due_items
 
 
+def mark_reminder_failed(reminder_id: int, remind_at: str) -> bool:
+    """停用未送達的排程，保留原時間及 is_sent=0，避免改到已推進的提醒。"""
+    import engines.assistant_db as _db
+
+    _db.init_db()
+    with _db.get_conn() as conn:
+        return conn.execute(
+            """UPDATE reminders SET is_active = 0
+               WHERE id = ? AND remind_at = ? AND is_sent = 0 AND COALESCE(is_active, 1) = 1""",
+            (reminder_id, remind_at),
+        ).rowcount > 0
+
+
 def mark_reminder_sent(reminder_id: int) -> bool:
     import engines.assistant_db as _db
 

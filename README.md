@@ -20,7 +20,7 @@
 
 專為 Discord 好友群、社群跑團與日語共學打造的免費自架 AI 機器人！連接 Google AI Studio 的 **Gemini Flash-Lite（免費額度友善＋多代 Flash-Lite 自動輪替保底）**，免信用卡、不用寫程式，就能一次擁有**多模態聊天、語音頻道朗讀、互動桌遊與 80 億分之 1 人生模擬、TRPG 跑團、日語雙頻道與單字卡、遊戲黑話圖鑑，以及長期記憶與定時提醒**！
 
-> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.10.1)](CHANGELOG.md)
+> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.11.0)](CHANGELOG.md)
 
 ---
 
@@ -174,7 +174,17 @@
 
 ## ⚙️ 進階玩家：雙實例與本地 F5-TTS 啟動方式
 
-平常建議用 **背景模式**。在專案根目錄的 PowerShell 執行下列指令，或直接雙擊對應的批次檔。
+**Windows 日常操作**　完成[新手教學](docs/COMMUNITY_SETUP_GUIDE.md)的設定與安裝後，雙擊專案根目錄的 **`開啟機器人控制台.pyw`**，只會顯示控制台。只有一個 Bot 就按「主 Bot」旁的「啟動」。要套用變更時按「重啟」，要下線時按「停止」。關閉面板不會停止服務。
+
+社群 Bot 和 F5 都是選配。面板每次只操作選定的服務，三項都可用時才顯示全部操作。狀態會自動更新，請到 Discord 確認 Bot 已登入。停止和重啟會中斷工作，操作前會請你確認。
+
+**聲線中心**　按「聲線中心」可在本機瀏覽器檢查聲線、試聽公開聲線、比較兩段音訊及執行批次檢查。第一次更新後請只重啟 F5，再按「更新聲線庫」。私人聲線限查看管理資訊。詳見[聲線中心指南](docs/VOICE_STUDIO.md)。
+
+**即時監控**　按「即時監控」才會讀取最近的背景紀錄。可選主 Bot、社群 Bot、F5 或全部服務，查看標準輸出及診斷訊息，服務重啟後會自動切換新檔。可暫停更新、關閉自動捲動或清空畫面，不會刪除原始紀錄。監控為唯讀，前景模式的輸出仍在原本的終端分頁。
+
+若 Windows 沒有設定如何開啟 `.pyw`，或需要查看詳細錯誤，請雙擊 `scripts/控制台除錯.bat`，這個備用入口會保留終端視窗。
+
+**指令操作**　在專案根目錄的 PowerShell 執行下列指令，或直接雙擊對應的批次檔。
 
 | 需求 | 指令 | 關閉分頁後 |
 | --- | --- | --- |
@@ -192,17 +202,16 @@
 
 ### 在 Windows 重啟服務
 
-在專案根目錄開啟 PowerShell。啟動器會略過已執行的服務，請先等目前的工作完成，再停止要重啟的服務。
+在專案根目錄開啟 PowerShell，選擇要重啟的服務。**重啟會強制結束選定的程序樹，請先等語音播放、推論或其他工作完成。** 新程序一律在背景執行，尚未啟動的服務會直接啟動。
 
-1. 執行 `.\scripts\services.ps1 -Action Status`，確認服務名稱及當下的 PID。
-2. 前景模式在該服務分頁按 Ctrl+C。背景模式可在工作管理員的「詳細資料」找到剛確認的 PID，按右鍵選「結束處理程序樹」。這會強制停止該服務及子程序。請勿依影像名稱一次結束所有 Python 程序。
-3. 再查一次狀態，確認目標已停止。依下表執行一行，若要改用前景模式，可將 start_background.bat 換成 start_terminal.bat。
-
-| 服務 | 背景啟動指令 |
+| 目標 | 指令 |
 | --- | --- |
-| F5 語音服務 | `.\scripts\start_background.bat -Service f5` |
-| 主 Bot | `.\scripts\start_background.bat -Service main` |
-| 社群 Bot | `.\scripts\start_background.bat -Service community` |
-| 全部 | `.\scripts\start_background.bat` |
+| 只重啟 F5 | `.\scripts\services.ps1 -Action Restart -Service f5` |
+| 只重啟主 Bot | `.\scripts\services.ps1 -Action Restart -Service main` |
+| 只重啟社群 Bot | `.\scripts\services.ps1 -Action Restart -Service community` |
+| 重啟全部 | `.\scripts\services.ps1 -Action Restart -Service all` |
 
-全部重啟時先停止兩個 Bot，再停止 F5。啟動後用 `.\scripts\watch_logs.bat` 確認 F5 就緒、Bot 成功登入。僅更新 F5 合成邏輯時可以單獨重啟 F5。Bot 重啟後如需回到語音頻道，請使用 `/tts join`。
+* 加上 `-Preview` 可預覽要停止的 PID 與啟動指令，不會停止或啟動程序。省略 `-Service` 時預設為 `all`。
+* 單獨重啟 Bot 不會連帶啟動或停止 F5。重啟全部會先停止兩個 Bot，再停止 F5，等預設連接埠 9880 釋放後依序啟動 F5、主 Bot 和社群 Bot。
+* 腳本只自動停止符合本專案啟動器路徑和參數的程序。遇到重複或無法辨識的啟動方式時，請執行 `.\scripts\services.ps1 -Action Status` 核對程序。若為手動啟動的前景服務，在原分頁按 Ctrl+C 停止後重新執行指令。
+* 重啟後重新開啟 `.\scripts\watch_logs.bat`，確認 F5 就緒、Bot 成功登入。Bot 如需回到語音頻道，請使用 `/tts join`。

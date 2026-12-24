@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>聲線中心 · F5-TTS</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 38 38" aria-hidden="true"><path d="M5 16v6m7-13v20M19 4v30M26 12v14m7-10v6"/></svg>
+    <h1>聲線中心</h1><span>F5-TTS</span>
+  </div>
+  <nav aria-label="工作區">
+    <button data-page="studio" aria-pressed="true">聲線試聽</button>
+    <button data-page="compare" aria-pressed="false">A/B 盲聽</button>
+    <button data-page="batch" aria-pressed="false">批次檢查</button>
+  </nav>
+  <button id="reload" class="ghost">↻　更新聲線庫</button>
+</header>
+<main>
+  <div class="bar">
+    <span id="status" role="status">正在連接本機服務…</span>
+    <span class="grow"></span><span id="load" role="status"></span>
+    <button id="cancel" hidden>停止批次</button>
+  </div>
+  <div id="error" role="alert" hidden></div>
+  <section id="studio" class="studio">
+    <aside class="panel">
+      <div class="row"><h2>聲線庫</h2><small id="count"></small></div>
+      <input id="search" aria-label="搜尋聲線" type="search" placeholder="搜尋名稱、ID 或擁有者">
+      <select id="filter" aria-label="聲線篩選">
+        <option value="all">全部聲線</option>
+        <option value="preset">預設聲線</option>
+        <option value="public">公開自訂</option>
+        <option value="private">私人自訂</option>
+        <option value="issue">需要檢查</option>
+      </select>
+      <div id="list"></div>
+    </aside>
+    <article class="panel">
+      <div id="empty">請選擇聲線</div>
+      <div id="editor" hidden>
+        <div class="row">
+          <div><div id="type" class="eyebrow"></div><h2 id="name"></h2></div>
+          <button id="source">聽參考音</button>
+        </div>
+        <div id="reference"></div>
+        <p id="description"></p>
+        <details id="details">
+          <summary>聲線資訊與授權</summary>
+          <dl id="meta"></dl>
+          <button id="visibility" hidden></button>
+        </details>
+        <p id="issues" class="warning"></p>
+        <form id="form">
+          <fieldset id="settings">
+            <div class="row">
+              <label for="prompt">試聽文字　<small id="length"></small></label>
+              <select id="example" aria-label="套用測試句"></select>
+            </div>
+            <textarea id="prompt" maxlength="200" required rows="3" placeholder="輸入要朗讀的文字"></textarea>
+            <div class="row">
+              <h3>合成參數</h3>
+              <button id="reset" class="ghost" type="button">還原預設</button>
+            </div>
+            <div class="controls">
+              <label>語速 <output for="speed"></output><input type="range" id="speed" min="0.7" max="1.5" step="0.01"></label>
+              <label>音高 <output for="pitch"></output><input type="range" id="pitch" min="-30" max="30"></label>
+              <label>推論步數 <output for="steps"></output><input type="range" id="steps" min="8" max="64"></label>
+              <label>音效<select id="effect"></select></label>
+              <label>音效強度 <output for="intensity"></output><input type="range" id="intensity" min="0" max="100"></label>
+              <label>隨機種子<input type="number" id="seed" required min="0" max="2147483647"></label>
+            </div>
+            <div class="row run">
+              <label><input type="checkbox" id="taiwan"> 台灣讀音</label>
+              <label><input type="checkbox" id="asr"> 本機語音辨識</label>
+              <button id="render" class="primary">生成試聽</button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+      <div id="result" hidden>
+        <div class="row"><h3>上次合成</h3><button id="toA">放入 A</button><button id="toB">放入 B</button></div>
+        <div id="clip"></div>
+      </div>
+    </article>
+  </section>
+  <section id="compare" hidden class="panel">
+    <div class="row"><h2>A/B 盲聽</h2><button id="clear">清除兩段</button></div>
+    <div id="pairs" class="columns"></div>
+    <div id="prepare">
+      <p>先在聲線試聽合成兩段音訊，各放入 A 和 B。盲聽時會隨機排列，並隱藏聲線和參數。</p>
+      <div class="row"><button id="back">回到試聽</button><button id="blind" class="primary">隨機盲聽</button></div>
+    </div>
+    <form id="voting" hidden autocomplete="off">
+      <label for="notes">聆聽筆記</label>
+      <textarea id="notes" rows="2" maxlength="500" placeholder="哪些字的讀音、語氣或停頓有差異？"></textarea>
+      <div class="row"><h3>選擇偏好並揭曉</h3><button value="0">第 1 段</button><button value="1">第 2 段</button><button value="tie">差不多</button></div>
+    </form>
+    <p id="verdict" role="status"></p>
+    <small>音訊、偏好與筆記只在此頁暫存，重新整理後清除。</small>
+  </section>
+  <section id="batch" hidden class="panel">
+    <h2>批次檢查</h2>
+    <p>以每個聲線的預設參數和台灣讀音逐筆合成。服務忙碌時會讓出資源。停止後不再送出下一筆，已送出的推論可能仍會完成。</p>
+    <fieldset id="plan">
+      <div class="columns">
+        <div><div class="row"><h3>可試聽聲線</h3><button data-toggle="targets">全選／取消</button></div><div id="targets"></div></div>
+        <div><div class="row"><h3>測試句</h3><button data-toggle="samples">全選／取消</button></div><div id="samples"></div></div>
+      </div>
+      <div class="row run">
+        <label><input type="checkbox" id="recognize"> 本機語音辨識</label>
+        <button class="primary" id="start" disabled>開始檢查</button>
+      </div>
+    </fieldset>
+    <p id="progress" role="status"></p>
+    <div id="reports"></div>
+  </section>
+  <footer>本機開發工具　·　試聽不會傳送至 Discord。辨識文字和檢查結果僅供篩選，請以實際聽感確認。</footer>
+</main>
+</body>
+</html>

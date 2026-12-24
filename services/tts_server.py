@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Optional
@@ -627,7 +628,7 @@ class VoiceCatalog:
                     "prompt_text": str(entry.get("prompt_text") or "").strip(),
                     "speed": max(0.7, min(1.5, speed)),
                     "seed": seed,
-                    "public": bool(entry.get("public", False)),
+                    "public": entry.get("public") is True,
                     "allowed_users": [
                         str(u).strip() for u in (entry.get("allowed_users") or []) if str(u).strip()
                     ],
@@ -879,7 +880,9 @@ class VoiceCatalog:
         print(f"🗑️ [Delete] 已移除成員克隆聲線 {key}")
         return {"status": "deleted", "voice_id": key}
 
-    def set_user_clone_visibility(self, voice_id: str, public: bool) -> dict[str, Any]:
+    def set_user_clone_visibility(
+        self, voice_id: str, public: bool, expected_revision: Optional[str] = None
+    ) -> dict[str, Any]:
         key = (voice_id or "").strip()
         if not MANAGED_VOICE_ID_RE.match(key):
             raise HTTPException(status_code=403, detail="僅可透過 API 調整成員申請建立的託管克隆聲線權限")
@@ -891,6 +894,8 @@ class VoiceCatalog:
                 raise HTTPException(status_code=404, detail=f"找不到聲線: {key}")
             if not entry.get("managed"):
                 raise HTTPException(status_code=403, detail="主機手動設定之聲線受保護，無法經 API 修改權限")
+            if expected_revision is not None:
+                self._require_revision_unlocked(entry, expected_revision)
 
             prev_public = bool(entry.get("public", False))
             prev_allowed = list(entry.get("allowed_users") or [])
@@ -925,6 +930,35 @@ class VoiceCatalog:
             public_cnt = sum(1 for v in self._voices.values() if v.get("public"))
             return public_cnt, len(self._voices)
 
+    def _revision_unlocked(self, entry: dict[str, Any]) -> str:
+        try:
+            stat = entry["prompt_audio_path"].stat()
+        except OSError:
+            return ""
+        stamp = f"repeat-v1:{self._last_mtime}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
+        return hashlib.sha256(stamp.encode()).hexdigest()
+
+    def _require_revision_unlocked(self, entry: dict[str, Any], revision: str) -> None:
+        # A failed reload deliberately keeps the previous in-memory catalog for
+        # normal speech. Never authorize studio operations from that stale copy.
+        try:
+            current = self.voices_file.stat().st_mtime_ns == self._last_mtime
+            path = entry["prompt_audio_path"]
+            valid = current and path.resolve() == path and path.is_file() and self._revision_unlocked(entry) == revision
+        except (OSError, RuntimeError):
+            valid = False
+        if not revision or not valid:
+            raise HTTPException(status_code=409, detail="聲線版本已變更或無法確認，請重新整理")
+
+    def get_studio_voice(self, voice_id: str, revision: str) -> dict[str, Any]:
+        with self._lock:
+            self._load_if_stale_unlocked()
+            entry = self._voices.get(voice_id.strip())
+            if not entry or not entry["public"]:
+                raise HTTPException(status_code=403, detail="試聽僅限公開聲線")
+            self._require_revision_unlocked(entry, revision)
+            return dict(entry)
+
     def list_voices(self, user_id: Optional[str] = None) -> list[dict[str, Any]]:
         self.ensure_fresh()
         with self._lock:
@@ -932,15 +966,9 @@ class VoiceCatalog:
             for entry in self._voices.values():
                 if not is_voice_allowed(entry, user_id):
                     continue
-                try:
-                    stat = entry["prompt_audio_path"].stat()
-                    stamp = f"repeat-v1:{self._last_mtime}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
-                    revision = hashlib.sha256(stamp.encode()).hexdigest()
-                except OSError:
-                    revision = ""
                 result.append(
                     {
-                        "revision": revision,
+                        "revision": self._revision_unlocked(entry),
                         "nfe_step": entry.get("nfe_step"),
                         "id": entry["id"],
                         "name": entry["name"],
@@ -1210,6 +1238,9 @@ class F5ModelManager:
             "nfe_step": self.default_nfe_step,
         }
 
+    def is_busy(self) -> bool:
+        return self._lock.locked()
+
     def infer_wav_bytes(
         self,
         ref_path: Path,
@@ -1289,6 +1320,77 @@ manager = F5ModelManager(
 _infer_semaphores: dict[int, asyncio.Semaphore] = {}
 
 
+class _InferencePriority:
+    """Reject rather than queue studio work while Discord is using the model."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._studio = False
+        self._foreground = 0
+        self._resume_at = 0.0
+
+    def _foreground_busy(self) -> bool:
+        return self._foreground > 0 or time.monotonic() < self._resume_at or manager.is_busy()
+
+    def busy(self) -> bool:
+        with self._lock:
+            return self._studio or self._foreground_busy()
+
+    def check_studio(self) -> None:
+        with self._lock:
+            if self._foreground_busy():
+                raise HTTPException(status_code=503, detail="語音服務忙碌中，請稍後再試聽")
+
+    async def run(self, studio: bool, infer: Callable[[], bytes]) -> bytes:
+        sem = _get_infer_semaphore()
+        with self._lock:
+            if studio:
+                if self._studio or self._foreground_busy():
+                    raise HTTPException(status_code=503, detail="語音服務忙碌中，請稍後再試聽")
+                self._studio = True
+            else:
+                self._foreground += 1
+
+        def finish() -> None:
+            with self._lock:
+                if studio:
+                    self._studio = False
+                else:
+                    self._foreground -= 1
+                    self._resume_at = time.monotonic() + 2.0
+
+        def worker() -> bytes:
+            try:
+                return infer()
+            finally:
+                # Even a disconnected client's GPU thread keeps its reservation.
+                finish()
+
+        def release(future: asyncio.Future) -> None:
+            sem.release()
+            if not future.cancelled():
+                future.exception()  # Observe errors after a client disconnect.
+
+        acquired = False
+        try:
+            async with asyncio.timeout(30):
+                await sem.acquire()
+            acquired = True
+            pending = asyncio.get_running_loop().run_in_executor(None, worker)
+        except BaseException as exc:
+            if acquired:
+                sem.release()
+            finish()
+            if isinstance(exc, TimeoutError):
+                raise HTTPException(status_code=503, detail="語音合成服務目前繁忙，請稍後再試") from exc
+            raise
+        pending.add_done_callback(release)
+        return await asyncio.shield(pending)
+
+
+_priority = _InferencePriority()
+
+
 def _get_infer_semaphore() -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     key = id(loop)
@@ -1353,6 +1455,8 @@ async def health_check() -> dict[str, Any]:
     pub_cnt, tot_cnt = await asyncio.to_thread(catalog.counts)
     info["public_voice_count"] = pub_cnt
     info["total_voice_count"] = tot_cnt
+    info["studio_supported"] = True
+    info["studio_busy"] = _priority.busy()
     return info
 
 
@@ -1370,12 +1474,15 @@ async def list_voices(
 async def tts_by_voice(
     tts_text: str = Form(...),
     voice_id: str = Form(...),
-    user_id: Optional[str] = Form(default=None),
-    speed: Optional[float] = Form(default=None),
-    nfe_step: Optional[int] = Form(default=None),
-    taiwan_readings: bool = Form(default=False),
-    x_tts_admin_token: Optional[str] = Header(default=None),
+    user_id: Annotated[Optional[str], Form()] = None,
+    speed: Annotated[Optional[float], Form()] = None,
+    nfe_step: Annotated[Optional[int], Form()] = None,
+    taiwan_readings: Annotated[bool, Form()] = False,
+    x_tts_admin_token: Annotated[Optional[str], Header()] = None,
     speed_multiplier: Annotated[Optional[float], Form()] = None,
+    studio: Annotated[bool, Form()] = False,
+    seed: Annotated[Optional[int], Form()] = None,
+    studio_revision: Annotated[Optional[str], Form()] = None,
 ) -> Response:
     _verify_admin_token(x_tts_admin_token)
     clean_text = tts_text.strip()
@@ -1383,6 +1490,16 @@ async def tts_by_voice(
         raise HTTPException(status_code=400, detail="tts_text 不能為空")
     if len(clean_text) > MAX_TTS_TEXT_CHARS:
         raise HTTPException(status_code=400, detail=f"tts_text 長度不可超過 {MAX_TTS_TEXT_CHARS} 字元")
+
+    if seed is not None and (not studio or not 0 <= seed <= 2147483647):
+        raise HTTPException(status_code=400, detail="僅試聽可指定 seed，範圍 0 至 2147483647")
+    if studio:
+        if len(clean_text) > 200:
+            raise HTTPException(status_code=400, detail="試聽文字上限 200 字")
+        if nfe_step is not None and not 8 <= nfe_step <= 64:
+            raise HTTPException(status_code=400, detail="試聽步數必須介於 8 與 64")
+        if not studio_revision:
+            raise HTTPException(status_code=409, detail="請提供試聽聲線版本")
 
     if speed_multiplier is not None:
         if speed is not None:
@@ -1400,7 +1517,12 @@ async def tts_by_voice(
     else:
         parsed_speed = None
 
-    entry = await asyncio.to_thread(catalog.get_voice, voice_id)
+    if studio:
+        if parsed_speed is not None and not 0.7 <= parsed_speed <= 1.5:
+            raise HTTPException(status_code=400, detail="試聽語速必須介於 0.7 與 1.5")
+        entry = await asyncio.to_thread(catalog.get_studio_voice, voice_id, studio_revision)
+    else:
+        entry = await asyncio.to_thread(catalog.get_voice, voice_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"找不到指定聲線: {voice_id}")
 
@@ -1417,25 +1539,29 @@ async def tts_by_voice(
     if speed_multiplier is not None:
         use_speed = max(0.7, min(1.5, use_speed * speed_multiplier))
 
-    sem = _get_infer_semaphore()
-    try:
-        await asyncio.wait_for(sem.acquire(), timeout=30.0)
-    except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=503, detail="語音合成服務目前繁忙，請稍後再試") from exc
-
-    try:
-        t0 = time.monotonic()
-        print(f"🎙️ [F5-TTS] 聲線={entry['id']} | 文字='{clean_text[:40]}'")
-        wav_bytes = await asyncio.to_thread(
-            manager.infer_wav_bytes,
-            ref_path=ref_path,
-            ref_text=entry["prompt_text"],
-            gen_text=clean_text,
-            speed=use_speed,
-            seed=entry.get("seed", 1234),
+    def synthesize() -> bytes:
+        kwargs = dict(
+            ref_text=entry["prompt_text"], gen_text=clean_text, speed=use_speed,
+            seed=seed if seed is not None else entry.get("seed", 1234),
             nfe_step=nfe_step if nfe_step is not None else entry.get("nfe_step"),
             taiwan_readings=taiwan_readings,
         )
+        if not studio:
+            print(f"🎙️ [F5-TTS] 聲線={entry['id']} | 文字='{clean_text[:40]}'")
+            return manager.infer_wav_bytes(ref_path=ref_path, **kwargs)
+        # Never follow a replacement of the reference file while loading F5.
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory) / ("reference" + ref_path.suffix)
+            shutil.copyfile(ref_path, snapshot)
+            catalog.get_studio_voice(voice_id, studio_revision)
+            _priority.check_studio()
+            audio = manager.infer_wav_bytes(ref_path=snapshot, **kwargs)
+            catalog.get_studio_voice(voice_id, studio_revision)
+            return audio
+
+    try:
+        t0 = time.monotonic()
+        wav_bytes = await _priority.run(studio, synthesize)
         print(f"✅ [F5-TTS] 完成 聲線={entry['id']} ({len(wav_bytes)}B, {time.monotonic() - t0:.2f}s)")
         return Response(content=wav_bytes, media_type="audio/wav")
     except HTTPException:
@@ -1444,8 +1570,6 @@ async def tts_by_voice(
         print(f"❌ F5-TTS 推論失敗: {exc!r}")
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="語音合成推論失敗，請稍後再試") from exc
-    finally:
-        sem.release()
 
 
 @app.post("/unload")
@@ -1551,12 +1675,14 @@ async def update_voice_visibility(
     voice_id: str,
     public: bool = Form(...),
     x_tts_admin_token: Optional[str] = Header(default=None),
+    expected_revision: Annotated[Optional[str], Form()] = None,
 ) -> dict[str, Any]:
     _verify_admin_token(x_tts_admin_token)
     return await asyncio.to_thread(
         catalog.set_user_clone_visibility,
         voice_id=voice_id,
         public=public,
+        expected_revision=expected_revision,
     )
 
 

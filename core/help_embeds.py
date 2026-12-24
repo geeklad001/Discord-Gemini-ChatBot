@@ -47,7 +47,7 @@ def build_help_overview_embed(
         embed.add_field(
             name="🔊 語音朗讀與聲線",
             value=(
-                "• `/tts join` 進房朗讀 · `/voice panel` 換個人聲線 🔒\n"
+                "• `/tts join` 進房朗讀 · `/voice panel` 選聲線、調語速與音高 🔒\n"
                 "• `/voice clone_guide` 語音克隆"
             ),
             inline=False,
@@ -80,7 +80,7 @@ def build_help_overview_embed(
         name="📋 待辦・提醒・回饋",
         value=(
             "• `/todo list` 待辦 🔒 · `/remind add` 提醒\n"
-            "• `/feedback submit` 意見信箱 🔒"
+            "• `/feedback submit` 回報問題，附近期問答供本機診斷 🔒"
         ),
         inline=False,
     )
@@ -402,7 +402,7 @@ def build_tts_help_embed(settings: BotSettings, *, detailed: bool = True) -> dis
         embed.add_field(
             name="🗣️ 切換個人聲線與靜音",
             value=(
-                "• **`/voice panel` — 一鍵下拉切換個人聲線 🔒**\n"
+                "• **`/voice panel` — 一鍵下拉切選聲線、調語速與音高 🔒**\n"
                 "• `/voice mute` — 開關「不要自動朗讀我打的字」 🔒\n"
                 "• `/voice bot` — 切換機器人 AI 說話聲線（一般／日語） 🔒\n"
                 + clone_concise_line
@@ -437,10 +437,10 @@ def build_tts_help_embed(settings: BotSettings, *, detailed: bool = True) -> dis
     embed.add_field(
         name="🗣️ 個人與機器人聲線 (`/voice`)",
         value=(
-            "• `/voice panel` / `/voice set` / `/voice list` — 選單或搜尋切換個人聲線（內建 16 種標準聲線） 🔒\n"
-            "• `/voice rate` / `/voice pitch` / `/voice reset` — 微調個人語速（-50..+50）與音高（-30..+30） 🔒\n"
+            "• `/voice panel` / `/voice set` / `/voice list` — 切換個人聲線。面板可另選音效、調強度、試聽後儲存 🔒\n"
+            "• `/voice panel` 按「語速 / 音高 / 強度」微調，試聽後儲存。`/voice reset` 恢復預設 🔒\n"
             "• `/voice mute [state:off|on|toggle]` — 開關「不要自動朗讀我打的字」 🔒\n"
-            "• `/voice bot [mode:general|jp]` — 設定機器人 AI 朗讀聲線（一般對話／日語共學） 🔒\n"
+            "• `/voice bot [mode:general|jp]` — 分別設定一般與日語的聲線及音效 🔒\n"
             + clone_help_line
         ),
         inline=False,
@@ -486,7 +486,7 @@ def build_tools_help_embed(*, detailed: bool = True) -> discord.Embed:
                 "• `/todo list` / `/todo add item:<事項>` — 查看或新增待辦 🔒\n"
                 "• `/remind add time_spec:<時間> content:<事項>` — 設定原頻道單次提醒\n"
                 "• `/remind every schedule:<週期> content:<事項>` — 設定原頻道週期提醒\n"
-                "• `/feedback submit category:<分類> content:<內容>` — 匿名提交建議／回報 🔒\n"
+                "• `/feedback submit category:<分類> content:<內容>` — 回報時附同頻道近期問答供本機診斷 🔒\n"
                 "• `/rank` — 查看社群比賽成績排行榜 👁️"
             ),
             inline=False,
@@ -521,7 +521,7 @@ def build_tools_help_embed(*, detailed: bool = True) -> discord.Embed:
         name="📮 非即時回饋與建議信箱 (`/feedback`)",
         value=(
             "• **口語自然回饋** — 聊天時說「建議...」、「希望能新增...」或回報 Wiki／功能錯誤即自動收錄\n"
-            "• `/feedback submit category:<wiki|bug|feature|ux> content:<內容>` — 匿名表單提交回饋 🔒\n"
+            "• `/feedback submit category:<wiki|bug|feature|ux> content:<內容>` — 回報時附同頻道近期問答供本機診斷 🔒\n"
             "• `/feedback list [filter_by]` / `/feedback view feedback_id:<編號>` — 查看匿名處理看板與詳情 🔒"
         ),
         inline=False,

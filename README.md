@@ -2,6 +2,13 @@
 
 ## 升級與使用
 
+- **一般群聊**　預設直接回答，避免自行加入動作或肢體互動旁白。跑團、明確的創作要求及日語共學保留各自的格式。
+- **版本維護**　發布前依 [Feedback 對帳清單](docs/RELEASE_CHECKLIST.md) 核對回報與修復版本。
+
+- **圖片與追問**　大型靜態圖片可自動分區，直接回覆同頻道原圖即可追問。讀取失敗時會說明原因。詳見[附件限制及快取](docs/IMAGE_PROCESSING.md)。
+- **配點核對**　搭配更新後的 ZombieHighWiki，可核對 D3 冰桶（冰箱）的 23 張卡與隊友增傷方案。僅在明確支援的條件下由 Python 驗算，詳見[卡表驗證](docs/WIKI_VERIFIED_ANSWERS.md)。
+- **Discord 排版**　聊天回覆中的表格會轉成清單，程式碼區塊保留原格式。詳見[排版說明](docs/DISCORD_FORMAT.md)。
+
 - **頻道管理**　伺服器管理員或有管理伺服器權限的成員可在本服使用 `/channel list` 和 `/channel inspect`，並調整頻道設定。只有同伺服器的預設日語雙頻道會共用歷史、摘要及轉發。其他日語頻道獨立，私密討論串停用 AI 語音轉播。Bot 擁有者可跨服管理。變更 DB、連線身分或資料根目錄後須重新啟動。
 - **提醒與存檔**　原頻道無法投遞時不轉貼全文。永久失敗或連續三次失敗會停用，保留未送達紀錄。RPG 新存檔限定同服存檔者與當時隊員讀取。舊檔只有建立者能載入，可在確認隊伍後重新存檔。詳見 [RPG 指南](docs/RPG_GUIDE.md)。
 - **Anki 舊資料**　新版按資料庫檔名分開 `data/imports/<DB_NAME>/` 與 `data/media/<DB_NAME>/`。原目錄內容留在原處。請先確認各檔案所屬實例，將舊圖片和錄音以原檔名複製至對應子目錄，例如 `data/media/assistant.db/`。只有 Bot 擁有者可以使用主機上的匯入檔，使用者仍能上傳附件。
@@ -13,7 +20,7 @@
 
 專為 Discord 好友群、社群跑團與日語共學打造的免費自架 AI 機器人！連接 Google AI Studio 的 **Gemini Flash-Lite（免費額度友善＋多代 Flash-Lite 自動輪替保底）**，免信用卡、不用寫程式，就能一次擁有**多模態聊天、語音頻道朗讀、互動桌遊與 80 億分之 1 人生模擬、TRPG 跑團、日語雙頻道與單字卡、遊戲黑話圖鑑，以及長期記憶與定時提醒**！
 
-> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.8.1)](CHANGELOG.md)
+> 📖 **相關文件**：[🍼 零基礎小白保母級架設教學](docs/COMMUNITY_SETUP_GUIDE.md) ｜ [📋 Discord 指令簡表 (< 2000 字)](docs/COMMANDS.md) ｜ [🗡️ TRPG 跑團指南](docs/RPG_GUIDE.md) ｜ [📝 更新日誌 (v2.10.1)](CHANGELOG.md)
 
 ---
 
@@ -56,6 +63,9 @@
 * **無須外掛 HornBot，零顯卡免費開聲**：只要輸入 `/tts join`，機器人就會進入你所在的語音頻道，即時朗讀語音文字區的打字代說，也能自動朗讀日語教學或 AI 回覆！
 * **16 種免費聲線自由換＋個人靜音不讀字**：一般成員可用 `/voice panel` 或 `/voice set` 下拉挑選台灣／中國／日本 16 種免費 Edge-TTS 聲線並微調語速、音高，或用 `/voice mute` 設定不要自動朗讀自己打的字；也可用 `/voice bot` 設定機器人自己說話的聲音（一般對話／`jp` 日語共學）。
 * **三層權限控管＋選配本地 F5-TTS 快取直讀／常駐選項**：伺服器管理員可用 `/tts channel` / `/tts bind` 指定代說頻道；主機擁有者可選配本地 **F5-TTS**（優先直讀本機 Hugging Face 快取免重複連網檢查，並可透過 `/tts owner` 的 `preload` / `keepalive` 或 `/admin setup` 依顯卡 VRAM 餘裕切換「啟動預載常駐」或「閒置自動卸載」），也能開啟 `ENABLE_USER_VOICE_CLONE` 讓成員以 `/voice clone_submit` 私密上傳建立專屬語音克隆。
+* **聲線與音效**　`/voice panel` 可搭配 12 種音效，包含低音共鳴、空靈和聲、金屬顫音。個人克隆也能套用。`/voice bot` 分開設定一般和日語朗讀，僅可使用公開聲線，日語限標準日語聲線。在面板按「語速 / 音高 / 強度」輸入語速（-50 至 +50%）、音高（-30 至 +30 Hz）與強度（0 至 100%），試聽後按「儲存」套用。連接語音頻道時試聽會在頻道播放，離線時會私下回傳音檔。選「原聲」或強度 0% 會略過後製。深淵魔王需要 FFmpeg 的 `rubberband`。低音共鳴、空靈和聲和金屬顫音需要 `rubberband` 與 `afreqshift`。處理失敗時播放原聲。
+* **本機 F5 聲線包**　[10 種預設的暫存與合併指南](docs/F5_PRESET_STAGING.md)。音檔與私人目錄留在本機。公開預設在 `/voice panel` 或 `/voice list` 選取。克隆管理清單只列使用者上傳的聲線。實際可用聲線依服務端目錄與使用者授權決定。升級時先更新 F5 服務，再更新 Bot，舊服務可能忽略相對語速且不支援快取版本驗證。
+* **F5 台灣華語讀音**　每個 Bot 實例預設啟用台灣讀音，可用 `TTS_F5_TAIWAN_READINGS=false` 關閉。更新並重新啟動 F5 服務與該 Bot 後，預設聲線及獲授權的克隆聲線會套用「垃圾」ㄌㄜˋ ㄙㄜˋ、「蝸牛」ㄍㄨㄚ ㄋㄧㄡˊ、「角色」ㄐㄧㄠˇ ㄙㄜˋ、「音樂」ㄧㄣ ㄩㄝˋ，包含「垃圾車」與「音樂會」等複合詞。「快樂」維持原讀音。另納入「星期、日期、期待、假期、期間、企業、企劃、危險、危機、微波、暫時、打擊、配樂」，第四版另擴充「品質、研究、熟悉」等 14 個詞與 16 條破音字規則，含「快樂團隊」等跨詞保護。詳見[詞典與試聽紀錄](docs/VOICE_TTS_PLAN.md)。保留 Discord 原文及參考稿，日語和 Edge-TTS 路由不變。舊版 F5 服務可能忽略新設定。
 * 💡 *不需要語音朗讀時完全不必裝 FFmpeg，將 `ENABLE_VOICE_TTS=false`（或進 `/admin setup` 點一下關閉）即可純文字使用。*
 
 ### 3. 🎮 遊戲大廳（`/play` / `/life`：4 款經典桌遊 ＋ 🌍 80億分之1 深度版）
@@ -84,7 +94,7 @@
 * **準時與週期背景提醒（`/remind`）**：支援相對時間（「10 分鐘後提醒我關火」）、絕對時間（「今天 18:30 提醒倒垃圾」）與 **週期提醒**（`/remind every` 支援 `daily` / `weekdays` / `weekly` / `monthly` / `2h`），到期推播自動附帶 **`✅ 完成` / `⏰ 延後 15 分鐘 / 1 小時` / `🛑 停止重複`** 按鈕！
 * **多頻道彈性綁定與遙測看板（`/channel` / `/admin stats`）**：管理員可用 `/channel bind` / `flag` / `style` 為不同頻道個別設定模式（`general` / `japanese` / `rpg` / `disabled`）、僅 `@提及` 回覆與單頻道開關；擁有者可用 `/admin stats` 檢視各模型呼叫量、Fallback 比例、Token 消耗與 Wiki 未命中熱詞！
 * **🏆 社群比賽記分與排行榜（`/tourney` / `/rank`）**：指定賽事投稿頻道後自動驗收「`@3位隊友`（固定 4 人隊伍，隊名可選、無須預先登記）＋ 影片／連結 ＋ 結算截圖」，並由 AI 視覺讀分建立管理員按鈕審核卡（核准／修正分數／退回／撤銷）；嚴格禁止跨隊，所有人隨時可用 `/rank` 指令輸出成績排行榜（含 40 萬達標基線分隔線），並支援一鍵匯出頒獎名單（第一名＋全達標隊伍）！
-* **非即時回饋與建議信箱（`/feedback`）**：群友直接在對話裡提出錯誤回報或明確建議（如「建議...」、「這裡 Wiki 有錯」）即自動收錄，亦可透過 `/feedback submit` 匿名表單提交；**完全不寫入聊天 Prompt、不影響線上回答品質，且處理看板 (`/feedback list`) 與結案回覆皆不點名回報者**。開發者可用 `/admin feedback_manage action:export` 或 `scripts/export_feedback.py` 離線檢視處理。
+* **非即時回饋與建議信箱（`/feedback`）**：群友直接在對話裡提出錯誤回報或明確建議（如「建議...」、「這裡 Wiki 有錯」）即自動收錄，亦可透過 `/feedback submit` 匿名表單提交；**完全不寫入聊天 Prompt、不影響線上回答品質，且處理看板 (`/feedback list`) 與結案回覆皆不點名回報者**。每筆新回報最多附上本人同頻道近 30 分鐘的最後三輪已送出問答、圖片處理結果、模型與檢索條目。診斷僅供主機端用 `scripts/export_feedback.py --diagnostics` 查閱，不會出現在 Discord 看板或一般匯出。刪除回報會連同診斷資料一起刪除。
 * **⚡ 全模組 19 組 Discord `/` 斜線指令自動同步與舊 `!` 前綴退場引導**：完整支援 Discord 原生 `/` 斜線指令選單——管理／比賽／設定（`/tourney`、`/rank`、`/channel`、`/blacklist`、`/admin`、`/help`）、知識庫與記憶（`/wiki` 含關鍵字自動補全、`/lore`、`/memory`、`/todo`、`/remind`、`/feedback`）、桌遊與模擬（`/play`、`/move`、`/life`）、TRPG 與學習（`/rpg` 含存檔自動補全、`/card` 含牌組自動補全與檔案匯入）、語音朗讀與克隆（`/tts`、`/voice` 含聲線搜尋與音檔上傳）；開機預設自動執行 `AUTO_SYNC_SLASH_COMMANDS=true` 同步至已加入伺服器（亦可手動 `/admin sync`），並預設 `DISABLE_PREFIX_COMMANDS=true` 停用舊 `!` 前綴——開啟時**所有** `!` 前綴輸入（包含 `!sync`、 `!setup` 等管理指令）皆僅回覆對應 `/` 斜線指令的改版引導而不執行，管理員請直接使用 `/admin sync` 與 `/admin setup`（僅在設為 `DISABLE_PREFIX_COMMANDS=false` 時才保留傳統 `!` 前綴執行）。
 * **🛡️ Ephemeral 隱私分級與擁有者保護**：斜線指令依場景區分公開與私密（`僅自己可見`）——個人操作、語音克隆上傳與管理員面板（`/voice` 全系列、`/voice clone_submit`、`/voice clone_manage`、`/tts` 除 `join`/`leave` 外、`/todo`、`/feedback`、`/card study|due|add|generate|import|decks|set_deck|new_deck|del_deck`、`/card daily` 除 `now` 外、`/wiki add|replace|import|list|del|pending`、`/rpg saves|del_save|del_note`、`/lore list|del|clear`、`/tourney status|pending|scan|manual|rename|revoke|dq`、`/channel`、`/blacklist`、`/admin` 除 `reset` 外、`/rank me:True`）預設採 **Ephemeral 私密回覆**（且絕不於 Webhook 過期時誤退回公開頻道）；共享資訊（`/help`、`/memory`、`/remind`、`/voice clone_guide`、`/tts join|leave`、`/play`、`/move`、`/life`、`/card quiz|shadow`、`/wiki search|browse`、`/rpg status|sheet`、`/rank`）預設公開，其中 `/help`、`/wiki search|browse`、`/rpg status|sheet` 與 `/rank` 均另提供 `private:True` 自由切換僅自己可見！在伺服器執行 `/admin setup`、`/admin models`、`/admin reload` 等系統指令時亦維持擁有者私密回覆與按鈕保護；管理員／擁有者並可使用 `/blacklist`（擁有者可設 `global_scope:True`）封鎖指定成員。
 
@@ -138,7 +148,7 @@
 | `/todo <list\|add\|done\|del>` | 私密管理個人待辦事項清單（支援 `show_all:True` 查看歷史清單） | `/todo add item:訂週六燒肉`、`/todo done todo_id:1` |
 | `/remind <add\|every\|list\|del>` | 只向原頻道投遞定時或週期提醒（支援 `daily`/`weekdays`/`weekly`/`monthly`/`2h`；到期附互動按鈕） | `/remind add`、`/remind every` |
 | `/memory <list\|add\|edit\|del>` | 查看、寫入、原地編輯或刪除個人／共用長期記憶（共用記憶全體可共管，個人記憶限本人／管理員） | `/memory list`、`/memory add` |
-| `/feedback <submit\|list\|view>` | 非即時匿名回饋與建議信箱（亦支援口語自然觸發；管理員可用 `/admin feedback_manage` 處理與匯出） | `/feedback list`、`/feedback submit` |
+| `/feedback <submit\|list\|view>` | 回饋與建議信箱。新回報會附同頻道近期問答供本機診斷，管理員的 Discord 匯出不含診斷資料 | `/feedback list`、`/feedback submit` |
 | `/play` / `/life` | 開啟桌遊大廳或 **80億分之1** 深度版（支援 `/life action:top` 排行榜、`/life action:atlas` 圖鑑、混合與 AI 模式） | `/play`、`/play game:chess opponent:llm`、`/life action:top` |
 | `/move <coord>` | （輔助捷徑）棋盤座標落子；遊戲中皆可用卡片按鈕與口語下棋、悔棋、做人生抉擇與查戰績/圖鑑 | `/move coord:d3`、`/move coord:e2e4` |
 | `/rpg start [topic]` | 自動建立專屬獨立討論串開啟 TRPG 冒險（遇到檢定會貼 **🎲 互動按鈕**，點擊即由 DM 續寫） | `/rpg start topic:迷霧森林遺跡` |
@@ -155,8 +165,8 @@
 | `/card quiz [deck] [count]` | Kotoba 風格多人限時搶答測驗 | `/card quiz deck:N5 count:5` |
 | `/tts join` / `/tts leave` | 讓機器人加入或退出你所在的語音頻道 | `/tts join`、`/tts leave` |
 | `/tts say` / `/tts skip` | 私密輸入文字立即在語音頻道代為朗讀 ／ 跳過目前正在朗讀的語音 | `/tts say text:大家晚上好` |
-| `/voice <panel\|set\|rate\|pitch\|mute\|reset\|list>` | 開啟個人聲線選單（免費 16 聲線、搜尋切換、語速音高微調，及 `mute` 不自動朗讀個人打字） | `/voice panel`、`/voice mute state:off` |
-| `/voice bot [mode] [action] [value]` | 設定機器人自己說話的聲線（一般對話／`jp` 日語共學，全體可用） | `/voice bot`、`/voice bot mode:jp action:rate value:-15` |
+| `/voice <panel\|set\|mute\|reset\|list>` | 開啟個人聲線選單（16 種 Edge 聲線與可用 F5 聲線、語速、音高、音效強度、試聽後儲存，及 `mute` 不自動朗讀個人打字） | `/voice panel`、`/voice mute state:off` |
+| `/voice bot [mode] [action] [value]` | 設定機器人自己說話的聲線與音效（一般對話／`jp` 日語共學，全體可用） | `/voice bot`、`/voice bot mode:jp` |
 | `/voice clone_guide` / `clone_submit` / `clone_manage` | 查看克隆教學（公開）、私密上傳音檔與逐字稿申請語音克隆，及管理槽位／審核 | `/voice clone_guide`、`/voice clone_submit` |
 | `/tts <status\|channels\|channel\|bind\|unbind\|ignore\|toggle\|clear\|owner>` | 查看狀態；**管理員**設對象頻道與策略開關；**擁有者**管理進階語音服務（硬體／VRAM 細節於群組私密檢視） | `/tts status`、`/tts owner action:keepalive keepalive_value:on` |
 
@@ -164,9 +174,35 @@
 
 ## ⚙️ 進階玩家：雙實例與本地 F5-TTS 啟動方式
 
-若你已經透過 `.venv` 架好環境，並希望在同一台電腦上同時運作兩個完全隔離的機器人實例（例如一隻日語共學、一隻社群跑團）：
+平常建議用 **背景模式**。在專案根目錄的 PowerShell 執行下列指令，或直接雙擊對應的批次檔。
 
-* **主實例（`.env` ➔ `data/assistant.db`）**：雙擊 **`scripts/start_bot.bat`**
-* **社群實例（`.env.community` ➔ `data/community.db`）**：雙擊 **`scripts/start_community_bot.bat`**
+| 需求 | 指令 | 關閉分頁後 |
+| --- | --- | --- |
+| 啟動 F5、主 Bot 和社群 Bot | `.\scripts\start_background.bat` | 三個服務繼續運作 |
+| 在同一個分頁看三個服務的即時輸出與錯誤 | `.\scripts\watch_logs.bat` | 只停止觀看，也可以按 Ctrl+C |
+| 只看 F5 日誌 | `.\scripts\watch_logs.bat -Service f5` | F5 繼續運作 |
+| 查看這個專案的程序與 PID | `.\scripts\services.ps1 -Action Status` | 不影響服務 |
+| 除錯時在 Windows Terminal 各開一個前景分頁 | `.\scripts\start_terminal.bat` | 關閉服務分頁會中斷對應的程序 |
+
+* 背景模式仍需要電腦保持喚醒和登入。登出或重新開機後需自行再啟動。日誌存放於 `data/service-logs/啟動時間/`，可能含私人資訊。觀看工具會分別選取每個服務最新的背景日誌，包含舊版 `data/releases/` 的記錄。服務重啟後請重新開啟觀看工具。前景模式的輸出直接顯示在各自分頁。
+* 一次啟動全部前請先設定好兩個 Bot 和 F5。可加 `-Service main`、`-Service community` 或 `-Service f5` 指定服務。主實例使用 `.env` 和 `data/assistant.db`，社群實例使用 `.env.community` 和 `data/community.db`。啟動器會略過已偵測到的程序，切換模式前請先結束舊程序。加 `-Preview` 可預覽啟動計畫。
+* 個別前景入口為 `scripts/start_bot.bat`、`scripts/start_community_bot.bat` 和 `scripts/start_f5_tts_server.bat`。使用 Windows Terminal 最近使用的視窗，沒有視窗時建立新視窗。未安裝 Windows Terminal 時可在現有 PowerShell 執行 `.\scripts\services.ps1 -Action Console -Service main`，此模式只執行指定服務。
+* **選配本地 F5-TTS 語音伺服器**整合於 `services/tts_server.py` 與 `data/tts_voices/`。執行 `scripts/setup_f5_tts.bat` 建立 `.venv_tts` 後，單獨啟動任一 Bot 也會以相同模式啟動 F5。若 `127.0.0.1:9880` 已被占用便略過 F5。
 * **選配 OpenAI 相容本地／第三方模型後端**：支援於 `.env` 設定 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` 與 `LLM_PROFILES_FILE`（範本見 `data/llm_profiles.example.json`），即可接入本地 **llama.cpp / Ollama / LM Studio / vLLM** 或相容雲端端點，並透過 `/admin model_use`、`/admin model_profile` 與 `/admin setup` 免重啟熱切換。
-* **選配本地 F5-TTS 語音伺服器**：整合於 `services/tts_server.py` 與 `data/tts_voices/`；若曾執行 `scripts/setup_f5_tts.bat` 建立 `.venv_tts` 且 `127.0.0.1:9880` 尚未啟動，啟動 Bot 時會自動於最小化視窗開啟 `scripts/start_f5_tts_server.bat`，不會重複多開。
+
+### 在 Windows 重啟服務
+
+在專案根目錄開啟 PowerShell。啟動器會略過已執行的服務，請先等目前的工作完成，再停止要重啟的服務。
+
+1. 執行 `.\scripts\services.ps1 -Action Status`，確認服務名稱及當下的 PID。
+2. 前景模式在該服務分頁按 Ctrl+C。背景模式可在工作管理員的「詳細資料」找到剛確認的 PID，按右鍵選「結束處理程序樹」。這會強制停止該服務及子程序。請勿依影像名稱一次結束所有 Python 程序。
+3. 再查一次狀態，確認目標已停止。依下表執行一行，若要改用前景模式，可將 start_background.bat 換成 start_terminal.bat。
+
+| 服務 | 背景啟動指令 |
+| --- | --- |
+| F5 語音服務 | `.\scripts\start_background.bat -Service f5` |
+| 主 Bot | `.\scripts\start_background.bat -Service main` |
+| 社群 Bot | `.\scripts\start_background.bat -Service community` |
+| 全部 | `.\scripts\start_background.bat` |
+
+全部重啟時先停止兩個 Bot，再停止 F5。啟動後用 `.\scripts\watch_logs.bat` 確認 F5 就緒、Bot 成功登入。僅更新 F5 合成邏輯時可以單獨重啟 F5。Bot 重啟後如需回到語音頻道，請使用 `/tts join`。

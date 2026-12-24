@@ -13,7 +13,7 @@ from typing import Any, Optional
 from dotenv import dotenv_values, load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.10.1"
 
 MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 圖片上限 10 MB
 MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024    # 文字設定檔上限 2 MB
@@ -295,6 +295,7 @@ class BotSettings:
     tts_volume_boost: float = 1.25
     tts_max_chars: int = 500
     tts_f5_max_chars: int = 200
+    tts_f5_taiwan_readings: bool = True
     tts_ai_auto_read_jp: bool = True
     tts_ai_auto_read_general: bool = False
     tts_clone_max_per_user: int = 2
@@ -428,6 +429,7 @@ def load_settings(env_file: str = ".env", logger: Optional[logging.Logger] = Non
         tts_volume_boost=max(0.2, min(3.0, _parse_float(getenv("TTS_VOLUME_BOOST"), default=1.25))),
         tts_max_chars=max(30, min(2000, _parse_int(getenv("TTS_MAX_CHARS"), default=500))),
         tts_f5_max_chars=max(20, min(1000, _parse_int(getenv("TTS_F5_MAX_CHARS"), default=200))),
+        tts_f5_taiwan_readings=_parse_bool(getenv("TTS_F5_TAIWAN_READINGS"), default=True),
         tts_ai_auto_read_jp=_parse_bool(getenv("TTS_AI_AUTO_READ_JP"), default=True),
         tts_ai_auto_read_general=_parse_bool(getenv("TTS_AI_AUTO_READ_GENERAL"), default=False),
         tts_clone_max_per_user=max(1, min(5, _parse_int(getenv("TTS_CLONE_MAX_PER_USER"), default=2))),

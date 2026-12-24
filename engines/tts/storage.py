@@ -14,6 +14,7 @@ from engines.tts.catalog import (
     clamp_pitch_hz,
     clamp_rate_pct,
 )
+from engines.tts.effects import normalize_effect, normalize_strength
 
 _initialized_tts_dbs: set[str] = set()
 _tts_db_init_lock = threading.Lock()
@@ -46,8 +47,13 @@ def init_tts_tables() -> None:
             )
             cursor.execute("PRAGMA table_info(tts_user_prefs)")
             existing_user_cols = {r[1] for r in cursor.fetchall()}
-            if "proxy_muted" not in existing_user_cols:
-                cursor.execute("ALTER TABLE tts_user_prefs ADD COLUMN proxy_muted INTEGER NOT NULL DEFAULT 0")
+            for col_name, col_def in (
+                ("proxy_muted", "INTEGER NOT NULL DEFAULT 0"),
+                ("effect", "TEXT NOT NULL DEFAULT 'none'"),
+                ("effect_strength", "INTEGER NOT NULL DEFAULT 100"),
+            ):
+                if col_name not in existing_user_cols:
+                    cursor.execute(f"ALTER TABLE tts_user_prefs ADD COLUMN {col_name} {col_def}")
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tts_guild_settings (
@@ -76,9 +82,13 @@ def init_tts_tables() -> None:
                 ("ai_voice_id", "TEXT NOT NULL DEFAULT ''"),
                 ("ai_rate_pct", "INTEGER NOT NULL DEFAULT 0"),
                 ("ai_pitch_hz", "INTEGER NOT NULL DEFAULT 0"),
+                ("ai_effect", "TEXT NOT NULL DEFAULT 'none'"),
+                ("ai_effect_strength", "INTEGER NOT NULL DEFAULT 100"),
                 ("ai_jp_voice_id", "TEXT NOT NULL DEFAULT ''"),
                 ("ai_jp_rate_pct", "INTEGER NOT NULL DEFAULT 0"),
                 ("ai_jp_pitch_hz", "INTEGER NOT NULL DEFAULT 0"),
+                ("ai_jp_effect", "TEXT NOT NULL DEFAULT 'none'"),
+                ("ai_jp_effect_strength", "INTEGER NOT NULL DEFAULT 100"),
             ):
                 if col_name not in existing_cols:
                     cursor.execute(f"ALTER TABLE tts_guild_settings ADD COLUMN {col_name} {col_def}")
@@ -141,7 +151,7 @@ def get_user_voice_pref(user_id: int, default_voice: str = DEFAULT_EDGE_VOICE) -
     init_tts_tables()
     with assistant_db.get_conn() as conn:
         row = conn.execute(
-            "SELECT user_id, voice_id, rate_pct, pitch_hz, proxy_muted FROM tts_user_prefs WHERE user_id = ?",
+            "SELECT user_id, voice_id, rate_pct, pitch_hz, effect, effect_strength, proxy_muted FROM tts_user_prefs WHERE user_id = ?",
             (int(user_id),),
         ).fetchone()
     if row is None:
@@ -150,6 +160,8 @@ def get_user_voice_pref(user_id: int, default_voice: str = DEFAULT_EDGE_VOICE) -
             "voice_id": default_voice,
             "rate_pct": 0,
             "pitch_hz": 0,
+            "effect": "none",
+            "effect_strength": 100,
             "proxy_muted": False,
             "is_custom": False,
         }
@@ -158,6 +170,8 @@ def get_user_voice_pref(user_id: int, default_voice: str = DEFAULT_EDGE_VOICE) -
         "voice_id": str(row["voice_id"] or default_voice),
         "rate_pct": clamp_rate_pct(int(row["rate_pct"] or 0)),
         "pitch_hz": clamp_pitch_hz(int(row["pitch_hz"] or 0)),
+        "effect": normalize_effect(row["effect"]),
+        "effect_strength": normalize_strength(row["effect_strength"]),
         "proxy_muted": bool(row["proxy_muted"]),
         "is_custom": True,
     }
@@ -169,6 +183,8 @@ def set_user_voice_pref(
     voice_id: Optional[str] = None,
     rate_pct: Optional[int] = None,
     pitch_hz: Optional[int] = None,
+    effect: Optional[str] = None,
+    effect_strength: Optional[int] = None,
     proxy_muted: Optional[bool] = None,
     default_voice: str = DEFAULT_EDGE_VOICE,
 ) -> dict[str, Any]:
@@ -177,7 +193,7 @@ def set_user_voice_pref(
     with assistant_db.get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT voice_id, rate_pct, pitch_hz, proxy_muted FROM tts_user_prefs WHERE user_id = ?",
+            "SELECT voice_id, rate_pct, pitch_hz, effect, effect_strength, proxy_muted FROM tts_user_prefs WHERE user_id = ?",
             (int(user_id),),
         ).fetchone()
         if row is None:
@@ -194,25 +210,33 @@ def set_user_voice_pref(
         new_voice = cur_voice if voice_id is None else (voice_id.strip() or default_voice)
         new_rate = cur_rate if rate_pct is None else clamp_rate_pct(rate_pct)
         new_pitch = cur_pitch if pitch_hz is None else clamp_pitch_hz(pitch_hz)
+        new_effect = normalize_effect(row["effect"] if row is not None and effect is None else effect)
+        new_strength = normalize_strength(
+            row["effect_strength"] if row is not None and effect_strength is None else effect_strength
+        )
         new_muted = cur_muted if proxy_muted is None else bool(proxy_muted)
         conn.execute(
             """
-            INSERT INTO tts_user_prefs (user_id, voice_id, rate_pct, pitch_hz, proxy_muted, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO tts_user_prefs (user_id, voice_id, rate_pct, pitch_hz, effect, effect_strength, proxy_muted, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 voice_id = excluded.voice_id,
                 rate_pct = excluded.rate_pct,
                 pitch_hz = excluded.pitch_hz,
+                effect = excluded.effect,
+                effect_strength = excluded.effect_strength,
                 proxy_muted = excluded.proxy_muted,
                 updated_at = excluded.updated_at
             """,
-            (int(user_id), new_voice, new_rate, new_pitch, 1 if new_muted else 0, now),
+            (int(user_id), new_voice, new_rate, new_pitch, new_effect, new_strength, int(new_muted), now),
         )
     return {
         "user_id": int(user_id),
         "voice_id": new_voice,
         "rate_pct": new_rate,
         "pitch_hz": new_pitch,
+        "effect": new_effect,
+        "effect_strength": new_strength,
         "proxy_muted": new_muted,
         "is_custom": True,
     }
@@ -274,10 +298,14 @@ def _format_guild_tts_settings(
             "ai_voice_id": default_ai_voice,
             "ai_rate_pct": 0,
             "ai_pitch_hz": 0,
+            "ai_effect": "none",
+            "ai_effect_strength": 100,
             "ai_voice_is_custom": False,
             "ai_jp_voice_id": default_ai_jp_voice,
             "ai_jp_rate_pct": 0,
             "ai_jp_pitch_hz": 0,
+            "ai_jp_effect": "none",
+            "ai_jp_effect_strength": 100,
             "ai_jp_voice_is_custom": False,
         }
     raw_ai_voice = str(row["ai_voice_id"] or "").strip()
@@ -297,11 +325,18 @@ def _format_guild_tts_settings(
         "ai_voice_id": raw_ai_voice or default_ai_voice,
         "ai_rate_pct": ai_rate,
         "ai_pitch_hz": ai_pitch,
-        "ai_voice_is_custom": bool(raw_ai_voice) or ai_rate != 0 or ai_pitch != 0,
+        "ai_effect": normalize_effect(row["ai_effect"]),
+        "ai_effect_strength": normalize_strength(row["ai_effect_strength"]),
+        "ai_voice_is_custom": bool(raw_ai_voice) or ai_rate != 0 or ai_pitch != 0 or normalize_effect(row["ai_effect"]) != "none",
         "ai_jp_voice_id": raw_ai_jp_voice or default_ai_jp_voice,
         "ai_jp_rate_pct": ai_jp_rate,
         "ai_jp_pitch_hz": ai_jp_pitch,
-        "ai_jp_voice_is_custom": bool(raw_ai_jp_voice) or ai_jp_rate != 0 or ai_jp_pitch != 0,
+        "ai_jp_effect": normalize_effect(row["ai_jp_effect"]),
+        "ai_jp_effect_strength": normalize_strength(row["ai_jp_effect_strength"]),
+        "ai_jp_voice_is_custom": bool(raw_ai_jp_voice)
+        or ai_jp_rate != 0
+        or ai_jp_pitch != 0
+        or normalize_effect(row["ai_jp_effect"]) != "none",
     }
 
 
@@ -310,7 +345,8 @@ def _fetch_guild_tts_row(conn: Any, guild_id: int) -> Any:
         """
         SELECT guild_id, proxy_enabled, ai_read_jp, ai_read_general, require_in_vc,
                allowed_channels, ignored_channels,
-               ai_voice_id, ai_rate_pct, ai_pitch_hz, ai_jp_voice_id, ai_jp_rate_pct, ai_jp_pitch_hz
+               ai_voice_id, ai_rate_pct, ai_pitch_hz, ai_effect, ai_effect_strength,
+               ai_jp_voice_id, ai_jp_rate_pct, ai_jp_pitch_hz, ai_jp_effect, ai_jp_effect_strength
         FROM tts_guild_settings
         WHERE guild_id = ?
         """,
@@ -351,9 +387,13 @@ def update_guild_tts_settings(
     ai_voice_id: Optional[str] = None,
     ai_rate_pct: Optional[int] = None,
     ai_pitch_hz: Optional[int] = None,
+    ai_effect: Optional[str] = None,
+    ai_effect_strength: Optional[int] = None,
     ai_jp_voice_id: Optional[str] = None,
     ai_jp_rate_pct: Optional[int] = None,
     ai_jp_pitch_hz: Optional[int] = None,
+    ai_jp_effect: Optional[str] = None,
+    ai_jp_effect_strength: Optional[int] = None,
     default_ai_jp: bool = True,
     default_ai_general: bool = False,
     default_ai_voice: str = DEFAULT_EDGE_VOICE,
@@ -400,18 +440,29 @@ def update_guild_tts_settings(
         new_ai_voice = cur_ai_voice if ai_voice_id is None else ai_voice_id.strip()
         new_ai_rate = cur_ai_rate if ai_rate_pct is None else clamp_rate_pct(ai_rate_pct)
         new_ai_pitch = cur_ai_pitch if ai_pitch_hz is None else clamp_pitch_hz(ai_pitch_hz)
+        new_ai_effect = normalize_effect(row["ai_effect"] if row is not None and ai_effect is None else ai_effect)
+        new_ai_strength = normalize_strength(
+            row["ai_effect_strength"] if row is not None and ai_effect_strength is None else ai_effect_strength
+        )
         new_ai_jp_voice = cur_ai_jp_voice if ai_jp_voice_id is None else ai_jp_voice_id.strip()
         new_ai_jp_rate = cur_ai_jp_rate if ai_jp_rate_pct is None else clamp_rate_pct(ai_jp_rate_pct)
         new_ai_jp_pitch = cur_ai_jp_pitch if ai_jp_pitch_hz is None else clamp_pitch_hz(ai_jp_pitch_hz)
+        new_ai_jp_effect = normalize_effect(
+            row["ai_jp_effect"] if row is not None and ai_jp_effect is None else ai_jp_effect
+        )
+        new_ai_jp_strength = normalize_strength(
+            row["ai_jp_effect_strength"] if row is not None and ai_jp_effect_strength is None else ai_jp_effect_strength
+        )
 
         conn.execute(
             """
             INSERT INTO tts_guild_settings (
                 guild_id, proxy_enabled, ai_read_jp, ai_read_general, require_in_vc,
                 allowed_channels, ignored_channels,
-                ai_voice_id, ai_rate_pct, ai_pitch_hz, ai_jp_voice_id, ai_jp_rate_pct, ai_jp_pitch_hz, updated_at
+                ai_voice_id, ai_rate_pct, ai_pitch_hz, ai_effect, ai_effect_strength,
+                ai_jp_voice_id, ai_jp_rate_pct, ai_jp_pitch_hz, ai_jp_effect, ai_jp_effect_strength, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(guild_id) DO UPDATE SET
                 proxy_enabled = excluded.proxy_enabled,
                 ai_read_jp = excluded.ai_read_jp,
@@ -422,9 +473,13 @@ def update_guild_tts_settings(
                 ai_voice_id = excluded.ai_voice_id,
                 ai_rate_pct = excluded.ai_rate_pct,
                 ai_pitch_hz = excluded.ai_pitch_hz,
+                ai_effect = excluded.ai_effect,
+                ai_effect_strength = excluded.ai_effect_strength,
                 ai_jp_voice_id = excluded.ai_jp_voice_id,
                 ai_jp_rate_pct = excluded.ai_jp_rate_pct,
                 ai_jp_pitch_hz = excluded.ai_jp_pitch_hz,
+                ai_jp_effect = excluded.ai_jp_effect,
+                ai_jp_effect_strength = excluded.ai_jp_effect_strength,
                 updated_at = excluded.updated_at
             """,
             (
@@ -438,9 +493,13 @@ def update_guild_tts_settings(
                 new_ai_voice,
                 new_ai_rate,
                 new_ai_pitch,
+                new_ai_effect,
+                new_ai_strength,
                 new_ai_jp_voice,
                 new_ai_jp_rate,
                 new_ai_jp_pitch,
+                new_ai_jp_effect,
+                new_ai_jp_strength,
                 now,
             ),
         )
@@ -473,9 +532,11 @@ def reset_guild_ai_voice(
         "default_ai_jp_voice": default_ai_jp_voice,
     }
     if tgt in ("jp", "all"):
-        kwargs.update(ai_jp_voice_id="", ai_jp_rate_pct=0, ai_jp_pitch_hz=0)
+        kwargs.update(
+            ai_jp_voice_id="", ai_jp_rate_pct=0, ai_jp_pitch_hz=0, ai_jp_effect="none", ai_jp_effect_strength=100
+        )
     if tgt in ("general", "all"):
-        kwargs.update(ai_voice_id="", ai_rate_pct=0, ai_pitch_hz=0)
+        kwargs.update(ai_voice_id="", ai_rate_pct=0, ai_pitch_hz=0, ai_effect="none", ai_effect_strength=100)
     return update_guild_tts_settings(guild_id, **kwargs)
 
 
@@ -560,9 +621,7 @@ def list_pending_clone_requests(user_id: Optional[int] = None) -> list[dict[str,
                 (int(user_id),),
             ).fetchall()
         else:
-            rows = conn.execute(
-                "SELECT * FROM tts_clone_requests WHERE status = 'pending' ORDER BY id ASC"
-            ).fetchall()
+            rows = conn.execute("SELECT * FROM tts_clone_requests WHERE status = 'pending' ORDER BY id ASC").fetchall()
     return [_row_to_clone_request(r) for r in rows]
 
 
@@ -603,9 +662,7 @@ def get_user_last_clone_request_ts(user_id: int) -> Optional[datetime]:
     if row is None or not row["created_at"]:
         return None
     try:
-        return datetime.strptime(str(row["created_at"]), "%Y-%m-%d %H:%M:%S").replace(
-            tzinfo=assistant_db.TZ_TAIPEI
-        )
+        return datetime.strptime(str(row["created_at"]), "%Y-%m-%d %H:%M:%S").replace(tzinfo=assistant_db.TZ_TAIPEI)
     except ValueError:
         return None
 

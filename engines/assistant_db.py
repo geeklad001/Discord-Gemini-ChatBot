@@ -280,6 +280,12 @@ def init_db():
                     updated_at TEXT NOT NULL
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS feedback_diagnostics (
+                    report_id INTEGER PRIMARY KEY REFERENCES feedback_reports(id) ON DELETE CASCADE,
+                    snapshots TEXT NOT NULL
+                )
+            """)
             # 7. 機器人全功能黑名單（guild_id = 0 代表全服封鎖）
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS bot_blacklist (

@@ -204,6 +204,33 @@ class F5TtsClient:
             self._cached_f5_voices.popitem(last=False)
         return list(normalized)
 
+    async def voice_revision(self, raw_id: str, user_id: Optional[int]) -> str:
+        """Only a live, permission-filtered listing can authorize a cached clip."""
+        if not self.is_f5_configured or self.is_f5_in_cooldown():
+            return ""
+        try:
+            status, payload = await self._f5_request(
+                "GET",
+                "/voices",
+                params={"user_id": str(user_id)} if user_id is not None else None,
+                timeout_total=2.0,
+                mark_offline_on_error=False,
+            )
+        except (ConnectionError, ValueError):
+            return ""
+        if status in (401, 403):
+            raise PermissionError("無法驗證 F5 聲線權限")
+        voices = payload.get("voices") if status == 200 and isinstance(payload, dict) else None
+        if not isinstance(voices, list):
+            return ""
+        for item in voices:
+            if isinstance(item, dict) and item.get("id") == raw_id:
+                if user_id is None and item.get("public") is not True:
+                    break
+                return str(item.get("revision") or "")
+        self.invalidate_voice_cache(raw_id)
+        raise PermissionError("此聲線已移除或無權使用")
+
     async def unload_f5_model(self) -> Optional[dict[str, Any]]:
         if not self.is_f5_configured:
             return None
@@ -402,6 +429,7 @@ class F5TtsClient:
         user_id: Optional[int] = None,
         rate_pct: int = 0,
         pitch_hz: int = 0,
+        taiwan_readings: bool = False,
     ) -> tuple[bytes, str]:
         if not self.is_f5_configured:
             raise ConnectionError("未設定 TTS_API_URL，無法呼叫 F5-TTS")
@@ -413,10 +441,12 @@ class F5TtsClient:
             form = aiohttp.FormData()
             form.add_field("tts_text", text)
             form.add_field("voice_id", f5_raw_id)
+            if taiwan_readings:
+                form.add_field("taiwan_readings", "true")
             if user_id is not None:
                 form.add_field("user_id", str(user_id))
             if rate_pct != 0:
-                form.add_field("speed", str(rate_pct_to_f5_speed(rate_pct)))
+                form.add_field("speed_multiplier", str(rate_pct_to_f5_speed(rate_pct)))
 
             try:
                 status, body = await self._f5_request(

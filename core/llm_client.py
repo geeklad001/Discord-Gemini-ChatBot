@@ -713,6 +713,11 @@ async def generate_with_fallback(
                     total_tokens=total_tok,
                     latency_ms=latency_ms,
                 )
+                from core.chat.turn_log import current_turn
+
+                turn = current_turn.get()
+                if turn is not None:
+                    turn.backend = profile.backend
                 return resp
 
             await asyncio.to_thread(

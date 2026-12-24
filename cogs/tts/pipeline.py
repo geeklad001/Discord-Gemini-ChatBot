@@ -113,6 +113,8 @@ class TtsJob:
     local_file_path: Optional[Path] = None
     label: str = "TTS"
     force_japanese: bool = False
+    effect: str = "none"
+    effect_strength: int = 100
 
 
 def _write_bytes_sync(path: Path, data: bytes) -> None:
@@ -227,6 +229,8 @@ class GuildVoicePipeline:
                             user_id=job.user_id,
                             rate_pct=job.rate_pct,
                             pitch_hz=job.pitch_hz,
+                            effect=job.effect,
+                            effect_strength=job.effect_strength,
                             fallback_voice=job.fallback_voice,
                             force_japanese=job.force_japanese,
                         )
@@ -238,6 +242,9 @@ class GuildVoicePipeline:
                             ):
                                 active_voice_id = job.fallback_voice or self.synthesizer.default_voice
                             self.logger.info(f"🔄 [{job.label}] 主聲線暫時異常，已自動改用備援聲線播放")
+                    except (PermissionError, FileNotFoundError):
+                        self.logger.warning("聲線已失效或拒絕存取，略過此次朗讀")
+                        break
                     except Exception as exc:
                         self.logger.error(f"❌ 語音合成失敗 ({job.label}): {exc}")
                         continue

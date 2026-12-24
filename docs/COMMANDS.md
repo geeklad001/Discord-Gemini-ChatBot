@@ -6,7 +6,7 @@
 
 📋 **待辦、提醒與回饋 (`/todo` / `/remind` / `/feedback`)**
 • `/todo list|add|done|del`（私密）｜`/remind add|every|list|del`（原頻道）
-• `/feedback submit|list|view`（私密）｜**管**：`/admin feedback_manage`（`done`/`triage`/`close`/`export`）
+• `/feedback submit|list|view`（私密，回報附本人同頻道近期問答供本機診斷）｜**管**：`/admin feedback_manage`（`done`/`triage`/`close`/`export`）
 
 🧠 **長期記憶 (`/memory`)**
 • `/memory list [scope]` / `add [scope]` / `edit` / `del`（公開，支援共用共識與個人專屬）
@@ -22,7 +22,8 @@
 • `/card shadow`（口說評測）｜`/card add`/`decks`/`set_deck`/`new_deck`/`del_deck`/`import`/`generate`｜`/card quiz`
 
 🔊 **語音朗讀與聲線 (`/tts` / `/voice`)**
-• `/tts join`/`leave`/`say`/`skip`/`status`/`channels`｜`/voice panel|set|rate|pitch|mute|reset|list|bot`
+• `/tts join`/`leave`/`say`/`skip`/`status`/`channels`｜`/voice panel|set|mute|reset|list|bot`
+• `/voice panel` 選聲線與音效，按「語速 / 音高 / 強度」微調，試聽後儲存。選原聲或強度 0 可關閉音效。
 • `/voice clone_guide`（公開教學）/`/voice clone_submit`（私密上傳）/`clone_manage`｜**管**：`/tts channel|bind|unbind|ignore|toggle|clear`｜**主**：`/tts owner`
 
 🎮 **桌遊大廳與 80 億分之 1 (`/play` / `/move` / `/life`)**

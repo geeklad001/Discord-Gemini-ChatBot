@@ -52,6 +52,12 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             default_voice=settings.tts_default_voice,
             jp_voice=settings.tts_jp_voice,
             api_token=settings.tts_api_token,
+            f5_taiwan_readings=settings.tts_f5_taiwan_readings,
+        )
+        self.logger.info(
+            "TTS ready (F5=%s, TW readings=%s)",
+            self.synthesizer.is_f5_configured,
+            self.synthesizer.f5_taiwan_readings,
         )
         self.pipelines: dict[int, GuildVoicePipeline] = {}
         self._enqueue_locks: dict[int, asyncio.Lock] = {}
@@ -341,6 +347,8 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                     user_id=None,
                     rate_pct=rate_pct,
                     pitch_hz=pitch_hz,
+                    effect=g_cfg.get("ai_jp_effect" if is_japanese else "ai_effect", "none"),
+                    effect_strength=g_cfg.get("ai_jp_effect_strength" if is_japanese else "ai_effect_strength", 100),
                     fallback_voice=fallback_voice,
                     label=label,
                     force_japanese=bool(is_japanese),
@@ -381,6 +389,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             rate_pct = g_cfg["ai_jp_rate_pct"]
             pitch_hz = g_cfg["ai_jp_pitch_hz"]
         else:
+            g_cfg = {}
             voice_id = self.settings.tts_jp_voice
             rate_pct = 0
             pitch_hz = 0
@@ -390,6 +399,8 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
             user_id=None,
             rate_pct=rate_pct,
             pitch_hz=pitch_hz,
+            effect=g_cfg.get("ai_jp_effect", "none"),
+            effect_strength=g_cfg.get("ai_jp_effect_strength", 100),
             fallback_voice=self.settings.tts_jp_voice,
             force_japanese=True,
         )
@@ -462,6 +473,8 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                         user_id=message.author.id,
                         rate_pct=pref["rate_pct"],
                         pitch_hz=pref["pitch_hz"],
+                        effect=pref.get("effect", "none"),
+                        effect_strength=pref.get("effect_strength", 100),
                         fallback_voice=(self.settings.tts_jp_voice if is_jp_ch else self.settings.tts_default_voice),
                         label=message.author.display_name,
                         force_japanese=is_jp_ch,
@@ -665,6 +678,8 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                     user_id=ctx.author.id,
                     rate_pct=pref["rate_pct"],
                     pitch_hz=pref["pitch_hz"],
+                    effect=pref.get("effect", "none"),
+                    effect_strength=pref.get("effect_strength", 100),
                     fallback_voice=self.settings.tts_default_voice,
                     label=ctx.author.display_name,
                 )

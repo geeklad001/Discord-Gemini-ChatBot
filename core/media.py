@@ -1,15 +1,18 @@
 """Discord attachment and sticker assembly. Re-export the existing media API."""
 
+import asyncio
 import html
 import logging
 import re
 import urllib.parse
+from dataclasses import replace
 from typing import Optional
 
 import discord
 from google.genai import types
 
 from core.config import MAX_AUDIO_ATTACHMENT_BYTES, MAX_AUDIO_DURATION_SECONDS, MAX_IMAGE_ATTACHMENT_BYTES
+from core.image_status import ImageEvent, ImageTrace, current_image_trace
 from core.media_audio import (
     AUDIO_EXT_MIME_MAP,
     SUPPORTED_AUDIO_EXTENSIONS,
@@ -17,7 +20,7 @@ from core.media_audio import (
     is_audio_attachment,
     load_bounded_audio_attachment,
 )
-from core.media_images import convert_image_or_gif_for_gemini, convert_image_or_gif_for_gemini_async
+from core.media_images import convert_image_or_gif_for_gemini, convert_image_or_gif_for_gemini_async, prepare_image
 from core.media_web import (
     _extract_clean_urls,
     _safe_stream_get,
@@ -30,7 +33,7 @@ from core.media_web import (
 from engines import video_engine, video_frames, youtube_clip
 
 __all__ = [
-    "build_current_message_media_parts",
+    "build_current_message_media_parts", "build_image_attachment_parts", "is_image_attachment",
     "MAX_AUDIO_ATTACHMENT_BYTES", "MAX_AUDIO_DURATION_SECONDS", "MAX_IMAGE_ATTACHMENT_BYTES",
     "AUDIO_EXT_MIME_MAP", "SUPPORTED_AUDIO_EXTENSIONS", "get_audio_mime_type",
     "is_audio_attachment", "load_bounded_audio_attachment", "convert_image_or_gif_for_gemini",
@@ -222,6 +225,65 @@ async def fetch_custom_emojis_stickers_and_gifs(
     return visual_items, text_notes
 
 
+def is_image_attachment(att: discord.Attachment) -> bool:
+    name = (getattr(att, "filename", "") or "").lower()
+    mime = (getattr(att, "content_type", "") or "").lower()
+    return mime.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".apng"))
+
+
+async def build_image_attachment_parts(
+    msg: discord.Message,
+    logger: Optional[logging.Logger] = None,
+) -> list[types.Part]:
+    """Load images from a current message or an already authorized reference. Never follow links."""
+    parts = []
+    trace = current_image_trace.get() or ImageTrace()
+    guild = getattr(getattr(msg, "guild", None), "id", 0)
+    channel = getattr(getattr(msg, "channel", None), "id", None)
+    author = getattr(getattr(msg, "author", None), "id", None)
+    scope = (guild, channel, author) if channel and author else None
+    total_bytes = total_views = 0
+    for att in getattr(msg, "attachments", ()) or ():
+        if not is_image_attachment(att):
+            continue
+        rejected = ImageEvent(width=getattr(att, "width", 0) or 0, height=getattr(att, "height", 0) or 0)
+        size = getattr(att, "size", None)
+        if not isinstance(size, int) or size <= 0 or size > MAX_IMAGE_ATTACHMENT_BYTES:
+            trace.events.append(replace(rejected, reason="單張圖片須在 10 MiB 以內"))
+            continue
+        if total_views >= 10 or total_bytes >= MAX_IMAGE_ATTACHMENT_BYTES:
+            trace.events.append(replace(rejected, reason="本則圖片超過處理預算"))
+            break
+        try:
+            raw = await asyncio.wait_for(att.read(), timeout=15)
+        except Exception as exc:
+            trace.events.append(replace(rejected, reason="圖片下載失敗"))
+            if logger:
+                logger.warning("圖片下載失敗 (%s)", type(exc).__name__)
+            continue
+        image = await asyncio.to_thread(prepare_image, raw, scope)
+        if total_bytes + image.size > MAX_IMAGE_ATTACHMENT_BYTES or total_views + len(image.views) > 10:
+            trace.events.append(replace(image.event, status="failed", reason="本則圖片超過處理預算"))
+            break
+        trace.events.append(image.event)
+        if not image.views:
+            if logger:
+                logger.warning("圖片未載入 (%s)", image.event.reason)
+            continue
+        total_views += len(image.views)
+        total_bytes += image.size
+        if image.event.status == "animated":
+            parts.append(types.Part.from_text(text="動圖縮圖依序標示影格序號與時間。"))
+        elif image.event.status == "tiled":
+            parts.append(types.Part.from_text(
+                text="同一張圖片的全圖及左上、右上、左下、右下四張局部放大圖。分區有重疊，請勿重複計算。"
+            ))
+        parts.extend(types.Part.from_bytes(data=data, mime_type=image.mime) for data in image.views)
+    if trace.failed:
+        parts.append(types.Part.from_text(text=f"{trace.failure_message} 不得猜測未讀取圖片的內容。"))
+    return parts
+
+
 async def build_current_message_media_parts(
     msg: discord.Message,
     context_label: str = "Chat",
@@ -306,41 +368,12 @@ async def build_current_message_media_parts(
         audio_loaded = False
         is_voice_flag = bool(getattr(getattr(msg, "flags", None), "voice", False))
         jp_audio_feedback = True if is_japanese_mode is None else bool(is_japanese_mode)
+        media_parts.extend(await build_image_attachment_parts(msg, logger=logger))
         for att in msg.attachments:
-            fname_l = (att.filename or "").lower()
-            ctype_l = (att.content_type or "").lower()
+            if is_image_attachment(att):
+                continue
             safe_fname_tag = _wrap_untrusted_media_metadata(att.filename)
-            is_img_or_gif = ctype_l.startswith("image/") or fname_l.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".apng"))
-            if is_img_or_gif:
-                if att.size and att.size > MAX_IMAGE_ATTACHMENT_BYTES:
-                    if logger:
-                        logger.warning(f"⚠️ 圖片附件 {att.filename} 超過大小上限 ({att.size} bytes)，已略過。")
-                    continue
-                try:
-                    img_data = await att.read()
-                    if len(img_data) > MAX_IMAGE_ATTACHMENT_BYTES:
-                        if logger:
-                            logger.warning(f"⚠️ 圖片附件 {att.filename} 實際容量超過上限 ({len(img_data)} bytes)，已略過。")
-                        continue
-                    conv_bytes, conv_mime, anim_flag = await convert_image_or_gif_for_gemini_async(
-                        img_data, mime_type=ctype_l, filename=att.filename, logger=logger
-                    )
-                    if conv_bytes:
-                        if anim_flag:
-                            media_parts.append(types.Part.from_text(
-                                text=f"\n(系統提示：使用者上傳了動圖 {safe_fname_tag}，下方是依播放時間排列、標有影格序號與時間的縮圖格，請按順序觀看並自然回應)："
-                            ))
-                        media_parts.append(types.Part.from_bytes(data=conv_bytes, mime_type=conv_mime))
-                        if logger:
-                            logger.info(
-                                f"🖼️ ({context_label}) 成功加載圖片/GIF: {att.filename} "
-                                f"({len(conv_bytes)} bytes, mime={conv_mime}, animated={anim_flag})"
-                            )
-                except Exception as img_err:
-                    if logger:
-                        logger.error(f"❌ 加載圖片/GIF 失敗: {img_err}")
-
-            elif video_engine.is_video_attachment(att):
+            if video_engine.is_video_attachment(att):
                 if video_loaded:
                     if logger:
                         logger.debug(f"⚠️ ({context_label}) 單則訊息最多載入 1 個短影片附件，已略過額外影片: {att.filename}")

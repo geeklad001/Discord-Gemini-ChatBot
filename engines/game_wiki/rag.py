@@ -28,6 +28,7 @@ from engines.game_wiki.pack import (
 from engines.game_wiki.search import (
     _record_wiki_miss_safe,
     extract_focused_entry_body,
+    focused_wiki_entry,
     search_wiki_entries,
     suggest_wiki_entries,
 )
@@ -369,6 +370,25 @@ def _fit_rag_sections(
     return finish()
 
 
+def build_verified_answer(
+    query_text: str, recent_context_text: str = "", ocr_extracted_text: str = "",
+) -> str:
+    """Render a pack-validated answer locally, or defer to normal RAG with an empty result."""
+    verify = getattr(get_active_wiki_hooks(), "verified_answer", None)
+    if not verify:
+        return ""
+    entry = focused_wiki_entry(query_text, recent_context_text, ocr_extracted_text)
+    if entry is None:
+        return ""
+    answer = verify(entry, query_text, recent_context_text, ocr_extracted_text)
+    if not isinstance(answer, str) or not answer.strip():
+        return ""
+    trace = current_evidence.get()
+    if trace is not None:
+        trace.record(entry, "verified", _format_entry_for_rag(entry, max_links=0))
+    return answer.strip()
+
+
 def build_auto_rag_context(
     query_text: str,
     ocr_extracted_text: str = "",
@@ -406,6 +426,7 @@ def build_auto_rag_context(
         focus_lore=True,
         expand_lightrag=True,
         allow_bare_chapter_disambig=in_domain_for_disambig,
+        recent_context_text=recent_context_text,
     )
 
     # 若當前句子未命中任何專有名詞，且屬於代名詞追問/短句追問，才拿最近上下文輔助檢索

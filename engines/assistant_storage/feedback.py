@@ -122,8 +122,15 @@ def add_feedback_report(
                 now_str,
             ),
         )
+        report_id = int(cursor.lastrowid)
+        from core.chat.turn_log import recent_diagnostics
+
+        diagnostics = recent_diagnostics(_db.get_db_path(), channel_id, reporter_id)
+        if diagnostics:
+            cursor.execute("INSERT INTO feedback_diagnostics(report_id, snapshots) VALUES (?, ?)",
+                           (report_id, diagnostics))
         conn.commit()
-        return int(cursor.lastrowid), "created"
+        return report_id, "created"
 
 
 def list_feedback_reports(

@@ -10,7 +10,7 @@ from engines import tts_engine
 
 
 class SlashTtsVoiceMixin:
-    """Slash commands for /tts and /voice (100% parity with !join/!leave/!say/!skip/!tts/!voice/!botvoice/!voiceclone)."""
+    """Slash commands for voice playback and voice settings."""
 
     tts = app_commands.Group(
         name="tts",
@@ -379,7 +379,7 @@ class SlashTtsVoiceMixin:
         )
 
     # ------------------------------------------------------------------
-    # 🎙️ /voice (11 subcommands)
+    # 🎙️ /voice
     # ------------------------------------------------------------------
     async def _autocomplete_edge_voices(
         self,
@@ -405,7 +405,7 @@ class SlashTtsVoiceMixin:
 
     @voice.command(
         name="panel",
-        description=_T("Open personal voice, rate & pitch menu", "開啟個人語音聲線、語速與音高互動選單"),
+        description=_T("Open the personal voice and effects panel", "開啟個人聲線面板，調整語速、音高與音效"),
     )
     async def voice_panel(self, interaction: discord.Interaction) -> None:
         await self._run_cog_command(
@@ -435,40 +435,6 @@ class SlashTtsVoiceMixin:
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await self._autocomplete_edge_voices(interaction, current)
-
-    @voice.command(
-        name="rate",
-        description=_T("Adjust your speaking speed (-50% to +50%)", "調整個人語速百分比（-50 到 +50）"),
-    )
-    @app_commands.describe(percent=_T("Speed percentage (e.g. -15 or 20)", "語速百分比（例如 -15 或 20）"))
-    async def voice_rate(
-        self,
-        interaction: discord.Interaction,
-        percent: app_commands.Range[int, -50, 50],
-    ) -> None:
-        await self._run_cog_command(
-            interaction,
-            "TtsCog",
-            ephemeral=True,
-            runner=lambda cog, ctx: cog.voice_command.callback(cog, ctx, sub="rate", arg=str(percent)),
-        )
-
-    @voice.command(
-        name="pitch",
-        description=_T("Adjust your voice pitch in Hz (-30 to +30)", "調整個人音高微調 Hz（-30 到 +30）"),
-    )
-    @app_commands.describe(hz=_T("Pitch offset in Hz (e.g. -10 or 15)", "音高調整 Hz（例如 -10 或 15）"))
-    async def voice_pitch(
-        self,
-        interaction: discord.Interaction,
-        hz: app_commands.Range[int, -30, 30],
-    ) -> None:
-        await self._run_cog_command(
-            interaction,
-            "TtsCog",
-            ephemeral=True,
-            runner=lambda cog, ctx: cog.voice_command.callback(cog, ctx, sub="pitch", arg=str(hz)),
-        )
 
     @voice.command(
         name="mute",
@@ -508,7 +474,7 @@ class SlashTtsVoiceMixin:
 
     @voice.command(
         name="reset",
-        description=_T("Reset your voice, rate & pitch to defaults", "將個人聲線、語速與音高恢復為系統預設值"),
+        description=_T("Restore your default voice settings", "將個人聲線、語速、音高與音效恢復預設"),
     )
     async def voice_reset(self, interaction: discord.Interaction) -> None:
         await self._run_cog_command(
@@ -533,17 +499,14 @@ class SlashTtsVoiceMixin:
     @voice.command(
         name="bot",
         description=_T(
-            "Configure bot's own AI voice (general / jp)",
-            "設定機器人自己說話的聲線（一般對話／jp 日語共學）",
+            "Configure the bot's AI voice and effects (general / jp)",
+            "設定機器人的 AI 聲線與音效（一般對話／日語共學）",
         ),
     )
     @app_commands.describe(
         mode=_T("Which bot chat voice to configure", "選擇要設定的機器人對話模式"),
         action=_T("Bot voice action", "選擇機器人聲線操作"),
-        value=_T(
-            "Voice name or value for set/rate/pitch",
-            "執行換聲線／語速／音高時填寫數值或聲線名",
-        ),
+        value=_T("Voice name or ID for the set action", "選擇指定聲線時填入聲線名稱或 ID"),
     )
     @app_commands.choices(
         mode=[
@@ -558,7 +521,7 @@ class SlashTtsVoiceMixin:
         ],
         action=[
             app_commands.Choice(
-                name=_T("Panel — Open interactive bot voice UI", "🎛️ 互動面板 — 開啟機器人聲線設定選單"),
+                name=_T("Panel — Adjust voice and effects", "🎛️ 互動面板 — 調整聲線、語速、音高與音效"),
                 value="panel",
             ),
             app_commands.Choice(
@@ -566,20 +529,12 @@ class SlashTtsVoiceMixin:
                 value="list",
             ),
             app_commands.Choice(
-                name=_T("Reset — Restore default bot voice", "🔄 恢復預設 — 重置機器人聲線與語速音高"),
+                name=_T("Reset — Restore default bot voice settings", "🔄 恢復預設 — 重置聲線、語速、音高與音效"),
                 value="reset",
             ),
             app_commands.Choice(
                 name=_T("Set Voice — Assign voice by name or ID", "🎙️ 指定聲線 — 搭配 value 填入聲線名稱"),
                 value="set",
-            ),
-            app_commands.Choice(
-                name=_T("Set Rate — Adjust speed (-50 to +50)", "⏩ 調整語速 — 搭配 value 填入百分比"),
-                value="rate",
-            ),
-            app_commands.Choice(
-                name=_T("Set Pitch — Adjust pitch (-30 to +30)", "🎵 調整音高 — 搭配 value 填入 Hz 數值"),
-                value="pitch",
             ),
         ],
     )
@@ -591,13 +546,15 @@ class SlashTtsVoiceMixin:
         value: str = "",
     ) -> None:
         tokens: list[str] = ["jp"] if mode == "jp" else []
-        clean_val = value.strip()
         if action == "set":
-            tokens.append(clean_val if clean_val else "list")
-        elif action in ("list", "reset", "rate", "pitch"):
+            # The legacy callback also parses commands. A stale adjustment in
+            # the voice name field must not bypass the panel's save button.
+            name = value.strip() or "list"
+            if name.split(maxsplit=1)[0].lower() not in {"rate", "pitch", "speed", "音高", "音調", "語速"}:
+                tokens.append(name)
+        elif action in ("list", "reset"):
             tokens.append(action)
-            if clean_val:
-                tokens.append(clean_val)
+        # Cached rate/pitch actions open the panel for the requested mode.
         arg_str = " ".join(tokens) if tokens else None
         await self._run_cog_command(
             interaction,

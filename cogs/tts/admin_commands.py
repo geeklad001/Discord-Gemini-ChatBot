@@ -12,6 +12,7 @@ from discord.ext import commands
 from core.config import resolve_bot_display_name
 from core.owner_views import send_with_owner_details
 from engines import tts_engine
+from engines.tts.effects import EFFECTS, normalize_effect, normalize_strength
 
 _ON_TOKENS = ("on", "true", "開啟")
 _OFF_TOKENS = ("off", "false", "關閉")
@@ -525,6 +526,11 @@ class TtsAdminMixin:
             self.settings.tts_default_voice,
         )
         user_f5 = await self.synthesizer.fetch_f5_voices(user_id=ctx.author.id)
+        def effect_label(prefs: dict, prefix: str = "") -> str:
+            effect = normalize_effect(prefs.get(prefix + "effect"))
+            strength = normalize_strength(prefs.get(prefix + "effect_strength"))
+            return f"{EFFECTS[effect]} {strength}%" if effect != "none" and strength else "原聲"
+
         user_voice_label = tts_engine.get_voice_display_label(user_pref["voice_id"], user_f5)
         user_mode_note = "已自訂" if user_pref.get("is_custom") else "使用預設聲線"
         embed.add_field(
@@ -532,7 +538,7 @@ class TtsAdminMixin:
             value=(
                 f"• {user_voice_label}（{user_mode_note}）\n"
                 f"• 語速 `{tts_engine.format_edge_rate(user_pref['rate_pct'])}` | "
-                f"音高 `{tts_engine.format_edge_pitch(user_pref['pitch_hz'])}`"
+                f"音高 `{tts_engine.format_edge_pitch(user_pref['pitch_hz'])}` | {effect_label(user_pref)}"
             )[:1024],
             inline=False,
         )
@@ -550,13 +556,13 @@ class TtsAdminMixin:
                 f"{tts_engine.get_voice_display_label(g_cfg['ai_voice_id'], public_f5)} "
                 f"(`{tts_engine.format_edge_rate(g_cfg['ai_rate_pct'])}` / `{tts_engine.format_edge_pitch(g_cfg['ai_pitch_hz'])}`)"
             )
-            bot_voice_lines = [f"• {bot_name} 一般聲線：{ai_gen_str}"]
+            bot_voice_lines = [f"• {bot_name} 一般聲線：{ai_gen_str} · {effect_label(g_cfg, 'ai_')}"]
             if self.settings.enable_japanese_mode:
                 ai_jp_str = (
                     f"{tts_engine.get_voice_display_label(g_cfg['ai_jp_voice_id'], public_f5)} "
                     f"(`{tts_engine.format_edge_rate(g_cfg['ai_jp_rate_pct'])}` / `{tts_engine.format_edge_pitch(g_cfg['ai_jp_pitch_hz'])}`)"
                 )
-                bot_voice_lines.append(f"• {bot_name} 日語聲線：{ai_jp_str}")
+                bot_voice_lines.append(f"• {bot_name} 日語聲線：{ai_jp_str} · {effect_label(g_cfg, 'ai_jp_')}")
             ai_gen_state = (
                 "開啟"
                 if g_cfg["ai_read_general"]

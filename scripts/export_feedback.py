@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=100, help="最多匯出筆數（預設：100）")
     parser.add_argument("--out", default="", help="寫入指定 Markdown 檔案路徑（省略則輸出至標準輸出）")
     parser.add_argument("--include-reporter", action="store_true", help="於匯出檔內含回報者紀錄（預設隱藏）")
+    parser.add_argument("--diagnostics", action="store_true", help="本機除錯用，附上近期問答與圖片處理紀錄，請勿公開")
     args = parser.parse_args()
 
     init_args: list[str] = []
@@ -43,6 +44,18 @@ def main() -> int:
         include_reporter=bool(args.include_reporter),
         title=f"使用者回饋與建議清單（status={args.status}）",
     )
+
+    if args.diagnostics:
+        import json
+
+        with assistant_db.get_conn() as conn:
+            for report in reports:
+                row = conn.execute("SELECT snapshots FROM feedback_diagnostics WHERE report_id = ?",
+                                   (report["id"],)).fetchone()
+                if row:
+                    md += f"\n\n## #{report['id']} 本機診斷\n"
+                    data = json.dumps(json.loads(row["snapshots"]), ensure_ascii=False, indent=2)
+                    md += "\n".join("    " + line for line in data.splitlines()) + "\n"
 
     if args.out:
         out_path = Path(args.out)

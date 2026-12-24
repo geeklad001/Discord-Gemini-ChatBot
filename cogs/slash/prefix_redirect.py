@@ -16,8 +16,8 @@ PREFIX_TO_SLASH_HINT: dict[str, tuple[str, str]] = {
     "wiki": ("/wiki search / /wiki browse / /wiki add", "知識庫條目自動補全與快速投稿"),
     "tourney": ("/tourney start / status / pending / manual / close", "表單式開賽、補登與比賽管理"),
     "rank": ("/rank", "可直接勾選僅看自己隊伍或切換頁碼"),
-    "voice": ("/voice panel / set / rate / pitch / mute / reset / list", "個人聲線設定已改為僅您自己可見，更保護隱私"),
-    "botvoice": ("/voice bot", "透過選單設定機器人一般／日語 AI 聲線"),
+    "voice": ("/voice panel", "個人面板僅您自己可見，可調整聲線、語速、音高與音效"),
+    "botvoice": ("/voice bot", "在面板設定機器人一般對話或日語共學的聲線、語速、音高與音效"),
     "voiceclone": (
         "/voice clone_guide（教學）／/voice clone_submit（私密上傳音檔，其他人看不見）",
         "專屬語音克隆已升級為私密上傳與槽位管理面板",

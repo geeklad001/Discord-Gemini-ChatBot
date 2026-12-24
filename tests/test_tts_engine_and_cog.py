@@ -306,6 +306,7 @@ class TestTtsEngineAndCog(unittest.IsolatedAsyncioTestCase):
             mock_edge.assert_awaited_once()  # second call served from LRU cache
 
         with (
+            patch.object(synth.f5_client, "voice_revision", new=AsyncMock(return_value="v1")),
             patch.object(synth, "synthesize_f5", new=AsyncMock(return_value=(b"F5_WAV", "wav"))) as mock_f5,
             patch.object(synth, "synthesize_edge", new=AsyncMock(return_value=(b"FB_MP3", "mp3"))) as mock_edge,
         ):
@@ -331,6 +332,7 @@ class TestTtsEngineAndCog(unittest.IsolatedAsyncioTestCase):
             raise ConnectionError("offline")
 
         with (
+            patch.object(synth.f5_client, "voice_revision", new=AsyncMock(return_value="v1")),
             patch.object(synth, "synthesize_f5", new=AsyncMock(side_effect=fail_f5)),
             patch.object(synth, "synthesize_edge", new=AsyncMock(return_value=(b"FB_MP3", "mp3"))) as mock_edge,
         ):
@@ -2224,11 +2226,13 @@ finally:
             inter.response = MagicMock()
             inter.response.edit_message = AsyncMock()
             await view.on_toggle_mute(inter)
-            self.assertTrue(tts_engine.get_user_voice_pref(111)["proxy_muted"])
+            self.assertFalse(tts_engine.get_user_voice_pref(111)["proxy_muted"])
             edited_emb = inter.response.edit_message.call_args.kwargs["embed"]
             self.assertIn("已關閉", edited_emb.description)
             btn_labels_after = [getattr(c, "label", "") for c in view.children]
             self.assertTrue(any("恢復朗讀我的文字" in lbl for lbl in btn_labels_after))
+            await view.on_save(inter)
+            self.assertTrue(tts_engine.get_user_voice_pref(111)["proxy_muted"])
         finally:
             await cog.synthesizer.close()
 
@@ -2275,6 +2279,7 @@ finally:
             jp_voice="edge:ja-JP-NanamiNeural",
         )
         with (
+            patch.object(synth.f5_client, "voice_revision", new=AsyncMock(return_value="v1")),
             patch.object(synth, "synthesize_f5", new=AsyncMock(return_value=(b"F5_WAV", "wav"))) as mock_f5,
             patch.object(synth, "synthesize_edge", new=AsyncMock(return_value=(b"JP_MP3", "mp3"))) as mock_edge,
         ):
@@ -2402,8 +2407,9 @@ finally:
             mode="jp",
         )
         select_children = [c for c in jp_view.children if isinstance(c, discord.ui.Select)]
-        self.assertEqual(len(select_children), 1)
+        self.assertEqual(len(select_children), 2)
         self.assertTrue(all(opt.value.startswith("edge:ja-") for opt in select_children[0].options))
+        self.assertIn("radio", [opt.value for opt in select_children[1].options])
         self.assertIn("標準日語聲線", jp_view.build_embed().footer.text)
 
     def test_f5_server_short_utterance_and_standalone_helpers(self):
@@ -2467,6 +2473,29 @@ assert kw["nfe_step"] >= 32
 assert kw["fix_duration"] >= 6.0 + 1.5
 info = sf.info(io.BytesIO(wav_bytes))
 assert 0.9 < info.duration < 1.2, info.duration
+
+# A repeated phrase must use the clipped audio length, not the 6s raw file.
+from unittest.mock import patch
+prompt = "This is a reference in English."
+for text in ("那我起床。", "妖貓妖貓。", "妖貓，妖貓，妖貓。", "妖貓妖貓妖貓嗎？", "哈哈哈哈哈哈哈哈哈。", "abcabcabc."):
+    assert tts_server._repeated_han_duration(prompt, text, 1.0) is None
+assert tts_server._repeated_han_duration("中文。", "哈哈哈！", 1.5) == 1.25
+assert round(tts_server._repeated_han_duration("中文。", "快跑快跑快跑。", 1.0), 3) == 1.8
+processed = ref_path.with_name("processed.wav")
+sf.write(processed, np.full(sr * 5, 0.2, dtype=np.float32), sr)
+utils = MagicMock()
+utils.preprocess_ref_audio_text.return_value = (str(processed), prompt)
+utils.chunk_text.return_value = ["妖貓妖貓妖貓。"]
+utils.infer_batch_process.return_value = iter([(active, sr, None)])
+infer_module = MagicMock(utils_infer=utils)
+with patch.dict(sys.modules, {{"f5_tts.infer": infer_module, "f5_tts.model.utils": MagicMock()}}):
+    mgr.infer_wav_bytes(ref_path, prompt, "妖貓妖貓妖貓", speed=0.82, taiwan_readings=True)
+utils.preprocess_ref_audio_text.assert_called_once()
+assert utils.chunk_text.call_args.args[0] == "妖貓妖貓妖貓。"
+batch = utils.infer_batch_process.call_args
+assert batch.args[3] is fake_engine.ema_model
+assert batch.kwargs["fix_duration"] == 7.295
+assert batch.kwargs["nfe_step"] == 32
 print("SHORT_UTTERANCE_HELPERS_OK")
 """
             res = subprocess.run(

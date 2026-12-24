@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 import discord
 
+from core.chat.discord_format import split_discord_messages
+from core.chat.turn_log import note_sent_message
 from core.config import truncate_embed_text
 from core.llm_client import has_visible_text
 from engines import boardgame_engine, game_wiki_engine, lifesim_engine
@@ -66,47 +68,20 @@ async def send_split_messages(
     reply_to: Any = None,
     view: Optional[discord.ui.View] = None,
 ) -> int:
-    """防止超過 Discord 單則訊息 2000 字元限制，自動切分段落並濾除空白區塊送出。"""
-    cleaned = (text or "").strip()
-    if not has_visible_text(cleaned):
-        raise ValueError("回覆內容為空白，無法發送至 Discord。")
-
-    async def send_chunk(piece, first):
+    """送出相容 Discord 的清單與程式碼，僅第一段附帶回覆、操作按鈕及診斷連結。"""
+    sent_count = 0
+    for piece in split_discord_messages(text or ""):
+        if not has_visible_text(piece):
+            continue
+        first = sent_count == 0
         kwargs = build_reply_send_kwargs(reply_to, destination) if first else {}
         if first and view is not None:
             kwargs["view"] = view
         sent = await asyncio.wait_for(destination.send(piece, **kwargs), timeout=timeout)
-        if first and view is not None:
-            view.message = sent
-
-    max_len = 1900
-    if len(cleaned) <= max_len:
-        await send_chunk(cleaned, True)
-        return 1
-
-    lines = cleaned.split("\n")
-    chunk = ""
-    sent_count = 0
-    for line in lines:
-        if len(chunk) + len(line) + 1 > max_len:
-            piece = chunk.strip()
-            if has_visible_text(piece):
-                await send_chunk(piece, sent_count == 0)
-                sent_count += 1
-            chunk = ""
-            while len(line) > max_len:
-                sub_piece = line[:max_len].strip()
-                if has_visible_text(sub_piece):
-                    await send_chunk(sub_piece, sent_count == 0)
-                    sent_count += 1
-                line = line[max_len:]
-            chunk = line
-        else:
-            chunk = f"{chunk}\n{line}" if chunk else line
-
-    tail = chunk.strip()
-    if has_visible_text(tail):
-        await send_chunk(tail, sent_count == 0)
+        if first:
+            note_sent_message(sent)
+            if view is not None:
+                view.message = sent
         sent_count += 1
 
     if sent_count == 0:

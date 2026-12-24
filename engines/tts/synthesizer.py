@@ -27,6 +27,7 @@ from engines.tts.catalog import (
     format_edge_rate,
     normalize_edge_short_name,
 )
+from engines.tts.effects import apply_effect, normalize_effect, normalize_strength
 from engines.tts.f5_client import F5TtsClient
 from engines.tts.text_processor import contains_japanese_kana, is_latin_dominant, prepare_text_for_f5
 
@@ -46,7 +47,9 @@ class HybridTtsSynthesizer:
         cache: Optional[AudioLRUCache] = None,
         offline_cooldown_seconds: float = 5.0,
         api_token: str = "",
+        f5_taiwan_readings: bool = False,
     ):
+        self.f5_taiwan_readings = f5_taiwan_readings
         self.default_voice = (default_voice or DEFAULT_EDGE_VOICE).strip()
         self.jp_voice = (jp_voice or DEFAULT_JP_EDGE_VOICE).strip()
         self.cache = cache if cache is not None else AudioLRUCache()
@@ -256,6 +259,7 @@ class HybridTtsSynthesizer:
             user_id=user_id,
             rate_pct=rate_pct,
             pitch_hz=pitch_hz,
+            taiwan_readings=self.f5_taiwan_readings,
         )
 
     async def _stream_edge_once(
@@ -388,6 +392,8 @@ class HybridTtsSynthesizer:
         pitch_hz: int = 0,
         fallback_voice: Optional[str] = None,
         force_japanese: bool = False,
+        effect: str = "none",
+        effect_strength: int = 100,
     ) -> tuple[bytes, str, bool]:
         """Synthesize speech and return (audio_bytes, ext, used_fallback)."""
         clean = (text or "").strip()
@@ -397,18 +403,50 @@ class HybridTtsSynthesizer:
         vid = (voice_id or "").strip() or self.default_voice
         cacheable = len(clean) <= 60
         uid_tag = str(user_id) if (vid.startswith("f5:") and user_id is not None) else ""
-        cache_key = (
+        needs_japanese = bool(force_japanese) or contains_japanese_kana(clean)
+        revision = ""
+        if cacheable and vid.startswith("f5:") and not needs_japanese:
+            revision = await self.f5_client.voice_revision(vid[3:], user_id)
+            # Older servers still authorize synthesis, but cannot validate a local hit.
+            cacheable = bool(revision)
+        readings = "tw-v4" if vid.startswith("f5:") and self.f5_taiwan_readings else "default"
+        key = (
             f"{vid}|{uid_tag}|{clamp_rate_pct(rate_pct)}|{clamp_pitch_hz(pitch_hz)}|"
-            f"{int(bool(force_japanese))}|{clean}"
+            f"{int(bool(force_japanese))}|{readings}|{revision}|"
         )
+        fx = normalize_effect(effect)
+        strength = normalize_strength(effect_strength)
+        wet = fx != "none" and strength > 0
+        fx_key = f"{key}fx:{fx}:{strength}|{clean}"
+        if cacheable and wet:
+            cached = self.cache.get(fx_key)
+            if cached is not None:
+                return cached[0], cached[1], False
 
+        audio, ext, fallback = await self._synthesize_dry(
+            clean, vid, user_id, rate_pct, pitch_hz, fallback_voice, needs_japanese,
+            force_japanese, cacheable, f"{key}dry|{clean}",
+        )
+        if wet:
+            try:
+                audio, ext = await apply_effect(audio, ext, fx, strength)
+            except Exception:
+                logger.warning("特效 %s 處理失敗，播放原聲", fx, exc_info=True)
+            else:
+                if cacheable and not fallback:
+                    self.cache.put(fx_key, audio, ext)
+        return audio, ext, fallback
+
+    async def _synthesize_dry(
+        self, clean: str, vid: str, user_id: Optional[int], rate_pct: int, pitch_hz: int,
+        fallback_voice: Optional[str], needs_japanese: bool, force_japanese: bool,
+        cacheable: bool, cache_key: str,
+    ) -> tuple[bytes, str, bool]:
         if cacheable:
             cached = self.cache.get(cache_key)
             if cached is not None:
                 return cached[0], cached[1], False
 
-        # Route Japanese speech before F5-TTS so Kana or forced JP channels always use standard ja-JP Edge voices.
-        needs_japanese = bool(force_japanese) or contains_japanese_kana(clean)
         if needs_japanese:
             if vid.startswith("edge:ja-"):
                 jp_target = normalize_edge_short_name(vid, fallback=self.jp_voice)
@@ -462,6 +500,9 @@ class HybridTtsSynthesizer:
                 if cacheable:
                     self.cache.put(cache_key, audio_bytes, ext)
                 return audio_bytes, ext, False
+            except (PermissionError, FileNotFoundError):
+                self.invalidate_voice_cache(raw_id)
+                raise
             except Exception as exc:
                 logger.warning(f"⚠️ F5-TTS ({raw_id}) 失敗，自動降級為 Edge-TTS: {exc}")
                 fb_short = normalize_edge_short_name(fallback_voice or self.default_voice)

@@ -561,6 +561,22 @@ def _focus_lore_candidates(scored: list[tuple[float, dict]], ctx: dict) -> None:
         scored[index] = pair
 
 
+def focused_wiki_entry(
+    query_text: str, recent_context_text: str = "", ocr_extracted_text: str = "",
+    *, entries: list[dict] | None = None,
+) -> dict | None:
+    """Allow a pack to select a single canonical reference for a narrowly scoped query."""
+    focus = getattr(get_active_wiki_hooks(), "focus_entry_id", None)
+    if not focus:
+        return None
+    uid = focus(query_text, recent_context_text, ocr_extracted_text)
+    if not uid:
+        return None
+    candidates = load_wiki_entries() if entries is None else entries
+    return next((row for row in candidates if row.get("id") == uid
+                 and row.get("category") != "community_contrib" and not row.get("superseded_by")), None)
+
+
 def search_wiki_entries(
     query_text: str,
     max_slang: int = 8,
@@ -568,6 +584,7 @@ def search_wiki_entries(
     expand_lightrag: bool = True,
     allow_bare_chapter_disambig: bool = True,
     focus_lore: bool = False,
+    recent_context_text: str = "",
 ) -> dict:
     """
     混合式精準檢索 + LightRAG 1-hop 實體關聯展開 + CRAG 精準度評分 + 三維座標消歧義：
@@ -596,6 +613,13 @@ def search_wiki_entries(
             "related_hits": [],
             "dynamic_notes": [],
             "max_specific_score": 0.0,
+        }
+
+    focused = focused_wiki_entry(query_text, recent_context_text, entries=entries) if max_lore > 0 else None
+    if focused is not None:
+        return {
+            "slang_hits": [], "lore_hits": [focused], "ranked_hits": [focused],
+            "related_hits": [], "dynamic_notes": [], "max_specific_score": 1.0,
         }
 
     query_ctx = _prepare_search_query(query_text, allow_bare_chapter_disambig)

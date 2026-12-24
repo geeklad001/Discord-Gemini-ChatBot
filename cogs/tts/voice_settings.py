@@ -285,8 +285,8 @@ class VoiceSettingsMixin:
             list_f5_header="\n**🎙️ 特色／專屬聲線**",
             list_color=0x38BDF8,
             list_footer="輸入 /voice panel 開啟選單、/voice mute 開關不讀字，或 /voice clone_guide 了解專屬語音克隆",
-            pitch_invalid_msg="❌ 音高請輸入整數，例如 `/voice pitch hz:10` 或 `/voice pitch hz:-8`（範圍 `-30..+30`）。",
-            rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `/voice rate percent:15` 或 `/voice rate percent:-10`（範圍 `-50..+50`）。",
+            pitch_invalid_msg="❌ 請在 `/voice panel` 的「語速 / 音高 / 強度」輸入整數調整音高（-30 至 +30 Hz）。",
+            rate_invalid_msg="❌ 請在 `/voice panel` 的「語速 / 音高 / 強度」輸入整數調整語速（-50 至 +50%）。",
             pitch_info_prefix="ℹ️ 你目前的音高調整為",
             rate_info_prefix="ℹ️ 你目前的語速調整為",
             pitch_updated_prefix="✅ 已設定你的音高為",
@@ -394,8 +394,8 @@ class VoiceSettingsMixin:
                 if is_jp
                 else "輸入 /voice bot 開啟下拉選單，或 /voice bot action:set value:<關鍵字> 直接切換"
             ),
-            pitch_invalid_msg="❌ 音高請輸入整數，例如 `/voice bot action:pitch value:+8` 或 `/voice bot mode:jp action:pitch value:-5`。",
-            rate_invalid_msg="❌ 語速請輸入整數百分比，例如 `/voice bot action:rate value:+15` 或 `/voice bot mode:jp action:rate value:-15`。",
+            pitch_invalid_msg="❌ 請在 `/voice bot` 的「語速 / 音高 / 強度」輸入整數調整音高（-30 至 +30 Hz）。",
+            rate_invalid_msg="❌ 請在 `/voice bot` 的「語速 / 音高 / 強度」輸入整數調整語速（-50 至 +50%）。",
             pitch_info_prefix=f"ℹ️ {bot_name} **{mode_label}**目前的音高為",
             rate_info_prefix=f"ℹ️ {bot_name} **{mode_label}**目前的語速為",
             pitch_updated_prefix=f"✅ 已設定 {bot_name} **{mode_label}**音高為",

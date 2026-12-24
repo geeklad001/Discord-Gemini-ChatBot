@@ -13,6 +13,7 @@ from cogs.tts.pipeline import TtsJob
 from core.access_control import GuardedView
 from core.config import resolve_bot_display_name
 from engines import tts_engine
+from engines.tts.effects import EFFECTS, normalize_effect, normalize_strength
 
 if TYPE_CHECKING:
     from cogs.tts_cog import TtsCog
@@ -46,6 +47,8 @@ def build_voice_select_options(
     f5_options: list[discord.SelectOption] = []
     if not jp_only:
         for fv in f5_voices[:25]:
+            if f5_public_only and not fv.get("public"):
+                continue
             if f5_public_only:
                 tag = "公開"
                 desc_text = fv.get("description") or "公開特色聲線"
@@ -78,6 +81,8 @@ async def send_voice_preview(
     followup_prefix: str,
     filename_prefix: str,
     log_context: str,
+    effect: str = "none",
+    effect_strength: int = 100,
 ) -> None:
     """Shared preview handler: enqueue into active VC if connected, else return ephemeral audio."""
     vc = cog._get_connected_vc(interaction.guild) if interaction.guild else None
@@ -106,6 +111,8 @@ async def send_voice_preview(
                 pitch_hz=pitch_hz,
                 fallback_voice=fallback_voice,
                 label=job_label,
+                effect=effect,
+                effect_strength=effect_strength,
             )
         )
         msg = vc_queued_msg if ok else "⚠️ 語音佇列已滿，請稍後再試。"
@@ -121,6 +128,8 @@ async def send_voice_preview(
             rate_pct=rate_pct,
             pitch_hz=pitch_hz,
             fallback_voice=fallback_voice,
+            effect=effect,
+            effect_strength=effect_strength,
         )
         fb_note = "\n（特色聲線服務暫時不可用，已自動改用預設聲線試聽）" if used_fb else ""
         await interaction.followup.send(
@@ -142,6 +151,39 @@ def _sample_text_for_voice(voice_id: str, default_text: str, hk_text: str) -> st
     return default_text
 
 
+class VoiceAdjustModal(discord.ui.Modal, title="調整語音"):
+    rate = discord.ui.TextInput(label="語速（-50 至 +50%）", max_length=3)
+    pitch = discord.ui.TextInput(label="音高（-30 至 +30 Hz）", max_length=3)
+    strength = discord.ui.TextInput(label="音效強度（0 至 100%）", max_length=3)
+
+    def __init__(self, view):
+        super().__init__()
+        self.voice_view = view
+        data, prefix = view._current_settings()
+        self.prefix = prefix
+        self.rate.default = str(data[prefix + "rate_pct"])
+        self.pitch.default = str(data[prefix + "pitch_hz"])
+        self.strength.default = str(normalize_strength(data.get(prefix + "effect_strength", 100)))
+
+    async def on_submit(self, interaction):
+        if self.voice_view.is_finished() or self.prefix != self.voice_view._current_settings()[1]:
+            await interaction.response.send_message("此面板已過期或已切換模式，請重新開啟微調。", ephemeral=True)
+            return
+        if not await self.voice_view.interaction_check(interaction):
+            return
+        try:
+            rate, pitch, strength = int(str(self.rate)), int(str(self.pitch)), int(str(self.strength))
+            if not (-50 <= rate <= 50 and -30 <= pitch <= 30 and 0 <= strength <= 100):
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message("❌ 請輸入範圍內的整數。", ephemeral=True)
+            return
+        data, prefix = self.voice_view._current_settings()
+        data.update({prefix + "rate_pct": rate, prefix + "pitch_hz": pitch, prefix + "effect_strength": strength})
+        self.voice_view._rebuild_items()
+        await interaction.response.edit_message(embed=self.voice_view.build_embed(), view=self.voice_view)
+
+
 class _BaseVoiceSelectView(GuardedView):
     """Shared timeout, owner check, and dropdown wiring for voice selection views."""
 
@@ -152,6 +194,7 @@ class _BaseVoiceSelectView(GuardedView):
         self.cog = cog
         self.owner_id = owner_id
         self.message: Optional[discord.Message] = None
+        self.f5_page = 0
 
     async def on_timeout(self) -> None:
         for child in self.children:
@@ -182,9 +225,25 @@ class _BaseVoiceSelectView(GuardedView):
         jp_only: bool = False,
         f5_public_only: bool = False,
     ) -> None:
+        if f5_public_only:
+            f5_voices = [fv for fv in f5_voices if fv.get("public")]
+        else:
+            f5_voices = sorted(f5_voices, key=lambda fv: bool(fv.get("public")))
+        pages = math.ceil(len(f5_voices) / 25)
+        if not jp_only and pages > 1:
+            self.f5_page %= pages
+            page_button = discord.ui.Button(label=f"特色聲線下一頁（{self.f5_page + 1}/{pages}）", row=4)
+
+            async def next_page(interaction):
+                self.f5_page = (self.f5_page + 1) % pages
+                self._rebuild_items()
+                await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+            page_button.callback = next_page
+            self.add_item(page_button)
         edge_options, f5_options = build_voice_select_options(
             current_voice_id,
-            f5_voices,
+            f5_voices[self.f5_page * 25 :][:25],
             prefer_japanese=prefer_japanese,
             jp_only=jp_only,
             f5_public_only=f5_public_only,
@@ -210,14 +269,58 @@ class _BaseVoiceSelectView(GuardedView):
             f5_select.callback = self.on_select_f5
             self.add_item(f5_select)
 
+    def _attach_effect_controls(self) -> None:
+        data, prefix = self._current_settings()
+        current = normalize_effect(data.get(prefix + "effect", "none"))
+        select = discord.ui.Select(
+            placeholder="🎛️ 選擇音效",
+            row=3,
+            options=[
+                discord.SelectOption(label=label[:100], value=key, default=key == current)
+                for key, label in list(EFFECTS.items())[:25]
+            ],
+        )
+
+        async def choose(interaction):
+            data, prefix = self._current_settings()
+            data[prefix + "effect"] = normalize_effect(interaction.data["values"][0])
+            self._rebuild_items()
+            await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+        select.callback = choose
+        self.add_item(select)
+        for label, callback, style in (
+            ("🎚️ 語速 / 音高 / 強度", self.on_adjust, discord.ButtonStyle.secondary),
+            ("💾 儲存", self.on_save, discord.ButtonStyle.success),
+            ("取消", self.on_cancel, discord.ButtonStyle.secondary),
+        ):
+            button = discord.ui.Button(label=label, style=style, row=4)
+            button.callback = callback
+            self.add_item(button)
+
+    async def on_adjust(self, interaction):
+        await interaction.response.send_modal(VoiceAdjustModal(self))
+
+    async def on_cancel(self, interaction):
+        self.stop()
+        await interaction.response.edit_message(content="已取消未儲存的語音設定。", embed=None, view=None)
+
     async def _apply_voice_choice(self, interaction: discord.Interaction, voice_id: str) -> None:
         raise NotImplementedError
 
     async def on_select_edge(self, interaction: discord.Interaction) -> None:
-        await self._apply_voice_choice(interaction, interaction.data["values"][0])
+        vid = interaction.data["values"][0]
+        valid = any(
+            isinstance(item, discord.ui.Select) and item.row in (0, 1) and any(opt.value == vid for opt in item.options)
+            for item in self.children
+        )
+        if not valid:
+            await interaction.response.send_message("此聲線已不在選單中，請重新選擇。", ephemeral=True)
+            return
+        await self._apply_voice_choice(interaction, vid)
 
     async def on_select_f5(self, interaction: discord.Interaction) -> None:
-        await self._apply_voice_choice(interaction, interaction.data["values"][0])
+        await self.on_select_edge(interaction)
 
 
 class VoiceSelectView(_BaseVoiceSelectView):
@@ -232,7 +335,9 @@ class VoiceSelectView(_BaseVoiceSelectView):
         pref: dict,
         f5_voices: list[dict],
     ):
-        self.pref = dict(pref)
+        self.pref = {"effect": "none", "effect_strength": 100, **pref}
+        self.original_pref = self.pref.copy()
+        self.reset_requested = False
         self.f5_voices = list(f5_voices)
         super().__init__(cog, owner_id)
         self._rebuild_items()
@@ -241,12 +346,9 @@ class VoiceSelectView(_BaseVoiceSelectView):
         cur_label = tts_engine.get_voice_display_label(self.pref["voice_id"], self.f5_voices)
         rate_str = tts_engine.format_edge_rate(self.pref["rate_pct"])
         pitch_str = tts_engine.format_edge_pitch(self.pref["pitch_hz"])
+        effect_note = f"{EFFECTS[normalize_effect(self.pref.get('effect', 'none'))]}（{normalize_strength(self.pref.get('effect_strength', 100))}%）"
         mode_note = "自訂設定" if self.pref.get("is_custom") else "預設聲線"
-        mute_note = (
-            "🔇 已關閉（不會朗讀你在文字區打的字）"
-            if self.pref.get("proxy_muted")
-            else "🔊 開啟中"
-        )
+        mute_note = "🔇 已關閉（不會朗讀你在文字區打的字）" if self.pref.get("proxy_muted") else "🔊 開啟中"
         if getattr(self.cog.settings, "enable_user_voice_clone", False):
             if getattr(self.cog.settings, "tts_clone_approval_mode", "auto") == "manual":
                 clone_note = (
@@ -266,16 +368,17 @@ class VoiceSelectView(_BaseVoiceSelectView):
             description=(
                 f"• **目前聲線**：{cur_label}（{mode_note}）\n"
                 f"• **語速 / 音高**：`{rate_str}` / `{pitch_str}`\n"
+                f"• **音效 / 強度**：{effect_note}\n"
                 f"• **自動代說朗讀**：{mute_note}\n"
                 f"• **專屬語音克隆**：{clone_note}\n"
-                "• **微調指令**：`/voice rate <-50..+50>`、`/voice pitch <-30..+30>`、`/voice mute`（`off`/`on`）、`/voice reset`"
+                "• 按「語速 / 音高 / 強度」調整數值，可先試聽再儲存。"
             ),
             color=0x38BDF8,
         )
         if self.f5_voices:
             embed.set_footer(text=f"⚡ 上排為內建標準聲線；下排為目前開放的 {len(self.f5_voices)} 組特色聲線")
         else:
-            embed.set_footer(text="⚡ 內建多國標準聲線，點選即刻生效")
+            embed.set_footer(text="⚡ 選擇聲線與音效後，按儲存套用")
         return embed
 
     def _rebuild_items(self) -> None:
@@ -286,6 +389,8 @@ class VoiceSelectView(_BaseVoiceSelectView):
             edge_placeholder="⚡ 選擇內建標準聲線",
             f5_placeholder="🎙️ 選擇特色／專屬聲線",
         )
+
+        self._attach_effect_controls()
 
         btn_reset = discord.ui.Button(
             label="🔄 恢復預設聲線",
@@ -312,35 +417,47 @@ class VoiceSelectView(_BaseVoiceSelectView):
         btn_toggle_mute.callback = self.on_toggle_mute
         self.add_item(btn_toggle_mute)
 
+    def _current_settings(self):
+        return self.pref, ""
+
     async def on_toggle_mute(self, interaction: discord.Interaction) -> None:
-        self.pref = await asyncio.to_thread(
-            tts_engine.set_user_voice_pref,
-            self.owner_id,
-            proxy_muted=not bool(self.pref.get("proxy_muted")),
-            default_voice=self.cog.settings.tts_default_voice,
-        )
+        self.pref["proxy_muted"] = not bool(self.pref.get("proxy_muted"))
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def _apply_voice_choice(self, interaction: discord.Interaction, voice_id: str) -> None:
-        self.pref = await asyncio.to_thread(
-            tts_engine.set_user_voice_pref,
-            self.owner_id,
-            voice_id=voice_id,
-            default_voice=self.cog.settings.tts_default_voice,
-        )
+        self.pref["voice_id"] = voice_id
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_reset(self, interaction: discord.Interaction) -> None:
-        await asyncio.to_thread(tts_engine.reset_user_voice_pref, self.owner_id)
-        self.pref = await asyncio.to_thread(
-            tts_engine.get_user_voice_pref,
-            self.owner_id,
-            self.cog.settings.tts_default_voice,
+        self.reset_requested = True
+        self.pref.update(
+            voice_id=self.cog.settings.tts_default_voice,
+            rate_pct=0,
+            pitch_hz=0,
+            effect="none",
+            effect_strength=100,
+            proxy_muted=False,
         )
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def on_save(self, interaction: discord.Interaction) -> None:
+        fields = {
+            key: self.pref[key]
+            for key in ("voice_id", "rate_pct", "pitch_hz", "proxy_muted", "effect", "effect_strength")
+            if self.reset_requested or self.pref[key] != self.original_pref.get(key)
+        }
+        if fields:
+            await asyncio.to_thread(
+                tts_engine.set_user_voice_pref,
+                self.owner_id,
+                default_voice=self.cog.settings.tts_default_voice,
+                **fields,
+            )
+        self.stop()
+        await interaction.response.edit_message(content="✅ 已儲存語音設定。", embed=None, view=None)
 
     async def on_preview(self, interaction: discord.Interaction) -> None:
         vid = self.pref["voice_id"]
@@ -364,6 +481,8 @@ class VoiceSelectView(_BaseVoiceSelectView):
             followup_prefix=f"🔊 **{label_str}** 試聽：",
             filename_prefix="voice_preview",
             log_context=f"個人聲線 (user={self.owner_id}) ",
+            effect=normalize_effect(self.pref.get("effect")),
+            effect_strength=normalize_strength(self.pref.get("effect_strength", 100)),
         )
 
 
@@ -384,6 +503,8 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
     ):
         self.guild_id = guild_id
         self.g_cfg = dict(g_cfg)
+        self.original_cfg = dict(g_cfg)
+        self.reset_modes: set[str] = set()
         self.public_f5_voices = [fv for fv in public_f5_voices if fv.get("public")]
         self.mode = "jp" if mode == "jp" else "general"
         guild_obj = cog.bot.get_guild(guild_id) if hasattr(getattr(cog, "bot", None), "get_guild") else None
@@ -419,8 +540,12 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
                 f"• **🌸 日語共學聲線**{jp_mark}：{jp_label}｜語速 `{jp_rate}` / 音高 `{jp_pitch}`（自動朗讀：**{jp_on}**）"
             )
 
+        data, prefix = self._current_settings()
         lines.append(
-            "• **微調指令**：`/voice bot action:rate`、`/voice bot action:pitch`、`/voice bot mode:jp`、`/voice bot action:reset`"
+            f"• **音效 / 強度**：{EFFECTS[normalize_effect(data.get(prefix + 'effect'))]} / {normalize_strength(data.get(prefix + 'effect_strength', 100))}%（按「儲存」後套用）"
+        )
+        lines.append(
+            "• 按「語速 / 音高 / 強度」調整目前模式，可先試聽再儲存。"
         )
         embed = discord.Embed(
             title=f"🤖 {self.bot_name} 的語音聲線設定"[:250],
@@ -428,9 +553,7 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
             color=0xA855F7,
         )
         if self.mode == "jp":
-            embed.set_footer(
-                text="🌸 日語共學模式僅使用標準日語聲線（不使用克隆或非日語聲線）"
-            )
+            embed.set_footer(text="🌸 日語共學模式僅使用標準日語聲線（不使用克隆或非日語聲線）")
         elif self.public_f5_voices:
             embed.set_footer(
                 text=f"⚡ 上排為內建標準聲線；下排為 {len(self.public_f5_voices)} 組公開特色聲線（不包含私人聲線）"
@@ -467,6 +590,8 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
             btn_toggle.callback = self.on_toggle_mode
             self.add_item(btn_toggle)
 
+        self._attach_effect_controls()
+
         btn_reset = discord.ui.Button(
             label="🔄 恢復預設",
             style=discord.ButtonStyle.secondary,
@@ -483,9 +608,11 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
         btn_preview.callback = self.on_preview
         self.add_item(btn_preview)
 
+    def _current_settings(self):
+        return self.g_cfg, "ai_jp_" if self.mode == "jp" else "ai_"
+
     async def _apply_voice_choice(self, interaction: discord.Interaction, voice_id: str) -> None:
-        field = "ai_jp_voice_id" if self.mode == "jp" else "ai_voice_id"
-        self.g_cfg = await self.cog._update_guild_settings(self.guild_id, **{field: voice_id})
+        self.g_cfg[("ai_jp_" if self.mode == "jp" else "ai_") + "voice_id"] = voice_id
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
@@ -495,17 +622,45 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def on_reset(self, interaction: discord.Interaction) -> None:
-        self.g_cfg = await asyncio.to_thread(
-            tts_engine.reset_guild_ai_voice,
-            self.guild_id,
-            target=self.mode,
-            default_ai_jp=self.cog.settings.tts_ai_auto_read_jp,
-            default_ai_general=self.cog.settings.tts_ai_auto_read_general,
-            default_ai_voice=self.cog.settings.tts_default_voice,
-            default_ai_jp_voice=self.cog.settings.tts_jp_voice,
+        data, prefix = self._current_settings()
+        self.reset_modes.add(prefix)
+        data.update(
+            {
+                prefix + "voice_id": self.cog.settings.tts_jp_voice
+                if self.mode == "jp"
+                else self.cog.settings.tts_default_voice,
+                prefix + "rate_pct": 0,
+                prefix + "pitch_hz": 0,
+                prefix + "effect": "none",
+                prefix + "effect_strength": 100,
+            }
         )
         self._rebuild_items()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def on_save(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or interaction.guild.id != self.guild_id:
+            await interaction.response.send_message("❌ 此設定僅能在原伺服器儲存。", ephemeral=True)
+            return
+        fields = {}
+        for prefix in ("ai_", "ai_jp_"):
+            for key in ("voice_id", "rate_pct", "pitch_hz"):
+                fields[prefix + key] = self.g_cfg[prefix + key]
+            fields[prefix + "effect"] = normalize_effect(self.g_cfg.get(prefix + "effect"))
+            fields[prefix + "effect_strength"] = normalize_strength(self.g_cfg.get(prefix + "effect_strength", 100))
+        fields = {
+            key: value
+            for key, value in fields.items()
+            if value != self.original_cfg.get(key, "none" if key.endswith("effect") else 100)
+        }
+        for prefix in self.reset_modes:
+            default = self.cog.settings.tts_jp_voice if prefix == "ai_jp_" else self.cog.settings.tts_default_voice
+            if self.g_cfg[prefix + "voice_id"] == default:
+                fields[prefix + "voice_id"] = ""
+        if fields:
+            await self.cog._update_guild_settings(self.guild_id, **fields)
+        self.stop()
+        await interaction.response.edit_message(content="✅ 已儲存語音設定。", embed=None, view=None)
 
     async def on_preview(self, interaction: discord.Interaction) -> None:
         if self.mode == "jp":
@@ -540,6 +695,10 @@ class BotVoiceSelectView(_BaseVoiceSelectView):
             followup_prefix=f"🔊 {self.bot_name} 目前聲線（**{label_str}**）試聽：",
             filename_prefix="bot_voice_preview",
             log_context=f"機器人聲線 (guild={self.guild_id}) ",
+            effect=normalize_effect(self.g_cfg.get(("ai_jp_" if self.mode == "jp" else "ai_") + "effect")),
+            effect_strength=normalize_strength(
+                self.g_cfg.get(("ai_jp_" if self.mode == "jp" else "ai_") + "effect_strength", 100)
+            ),
         )
 
 

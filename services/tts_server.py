@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import hashlib
 import hmac
 import io
 import json
 import math
 import os
+import random
 import re
 import shutil
 import sys
@@ -18,7 +20,7 @@ import time
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -83,6 +85,11 @@ import torch
 import uvicorn
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
+
+if __package__:
+    from .f5_pronunciation import WORDS, PronunciationModel
+else:
+    from f5_pronunciation import WORDS, PronunciationModel
 
 try:
     from huggingface_hub import try_to_load_from_cache
@@ -447,6 +454,17 @@ def _normalize_f5_chinese_numbers(text: str) -> str:
     return s
 
 
+def _repeated_han_duration(ref_text: str, gen_text: str, speed: float) -> Optional[float]:
+    """Budget only the generated audio for a short, uninterrupted chant."""
+    text = _F5_TERMINAL_PUNCT_RE.sub("", gen_text)
+    if not 3 <= len(text) <= 8 or not re.fullmatch(r"([\u4E00-\u9FFF]{1,2})\1{2,}", text):
+        return None
+    # Long pauses let F5 repeat the end of its reference or skip a repetition.
+    # Keep a small transition allowance when switching from a Latin prompt.
+    transition = 0.10 if _f5_is_latin_dominant(ref_text) else 0.0
+    return max(1.25, len(text) * 0.30 / speed + transition)
+
+
 def _compute_short_utterance_inference_params(
     ref_path: Path,
     ref_text: str,
@@ -531,7 +549,7 @@ class VoiceCatalog:
         self._lock = threading.Lock()
         self._voices: dict[str, dict[str, Any]] = {}
         self._source_path: Optional[Path] = None
-        self._last_mtime: Optional[float] = None
+        self._last_mtime: Optional[int] = None
         self.reload()
 
     def _resolve_safe_audio_path(self, raw_path: str) -> Optional[Path]:
@@ -561,7 +579,7 @@ class VoiceCatalog:
             return
 
         try:
-            mtime = src.stat().st_mtime
+            mtime = src.stat().st_mtime_ns
             with open(src, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except Exception as exc:
@@ -597,7 +615,11 @@ class VoiceCatalog:
                     seed = int(raw_seed) if raw_seed is not None else None
                 except (TypeError, ValueError):
                     seed = 1234
+                steps = entry.get("nfe_step")
+                if type(steps) is not int or not 8 <= steps <= 64:
+                    steps = None
                 parsed[voice_key] = {
+                    "nfe_step": steps,
                     "id": voice_key,
                     "name": str(entry.get("name") or voice_key),
                     "description": str(entry.get("description") or ""),
@@ -618,7 +640,7 @@ class VoiceCatalog:
     def _load_if_stale_unlocked(self) -> None:
         src = self._pick_source_file()
         try:
-            mtime = src.stat().st_mtime if src else None
+            mtime = src.stat().st_mtime_ns if src else None
         except OSError:
             mtime = None
         if src != self._source_path or mtime != self._last_mtime:
@@ -646,6 +668,8 @@ class VoiceCatalog:
                 "public": bool(entry.get("public", False)),
                 "allowed_users": list(entry.get("allowed_users") or []),
             }
+            if entry.get("nfe_step") is not None:
+                item["nfe_step"] = entry["nfe_step"]
             if entry.get("owner_user_id"):
                 item["owner_user_id"] = str(entry["owner_user_id"])
             if entry.get("managed"):
@@ -671,7 +695,7 @@ class VoiceCatalog:
                 tmp_path.unlink(missing_ok=True)
         self._source_path = self.voices_file
         try:
-            self._last_mtime = self.voices_file.stat().st_mtime
+            self._last_mtime = self.voices_file.stat().st_mtime_ns
         except OSError:
             self._last_mtime = None
 
@@ -776,6 +800,7 @@ class VoiceCatalog:
                     "prompt_audio_path": target_wav,
                     "prompt_text": clean_prompt,
                     "speed": 1.0,
+                    "nfe_step": existing.get("nfe_step") if existing else None,
                     "seed": (int(uid) % 100000) + slot_num,
                     "public": bool(public),
                     "allowed_users": [] if public else [uid],
@@ -907,8 +932,16 @@ class VoiceCatalog:
             for entry in self._voices.values():
                 if not is_voice_allowed(entry, user_id):
                     continue
+                try:
+                    stat = entry["prompt_audio_path"].stat()
+                    stamp = f"repeat-v1:{self._last_mtime}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
+                    revision = hashlib.sha256(stamp.encode()).hexdigest()
+                except OSError:
+                    revision = ""
                 result.append(
                     {
+                        "revision": revision,
+                        "nfe_step": entry.get("nfe_step"),
                         "id": entry["id"],
                         "name": entry["name"],
                         "description": entry["description"],
@@ -926,6 +959,41 @@ class VoiceCatalog:
         with self._lock:
             entry = self._voices.get(key)
             return dict(entry) if entry else None
+
+
+def _infer_preprocessed(engine: Any, *, use_tw: bool, repeat_seconds: Optional[float], **params: Any):
+    """Use the processed reference for timing and optional Taiwan readings."""
+    from f5_tts.infer import utils_infer
+    from f5_tts.model.utils import seed_everything
+
+    seed = params["seed"]
+    seed_everything(seed if seed is not None else random.randint(0, sys.maxsize))
+    audio_file, prompt = utils_infer.preprocess_ref_audio_text(
+        params["ref_file"], params["ref_text"], show_info=params["show_info"]
+    )
+    pcm, sr = sf.read(audio_file, dtype="float32", always_2d=True)
+    audio = torch.from_numpy(pcm.T.copy())
+    # Match infer_process and infer_batch_process in F5-TTS. Tokenize against
+    # the exact prompt, including F5's extra separator after ASCII punctuation.
+    seconds = audio.shape[-1] / sr
+    if repeat_seconds is not None:
+        # F5 fix_duration includes the reference after silence removal and clipping.
+        params["fix_duration"] = round(seconds + repeat_seconds, 3)
+    max_bytes = int(len(prompt.encode()) / seconds * (22 - seconds) * params["speed"])
+    chunks = utils_infer.chunk_text(params["gen_text"], max_chars=max_bytes)
+    model = engine.ema_model
+    if use_tw:
+        prefix = prompt + " " if prompt[-1].isascii() else prompt
+        model = PronunciationModel(model, prefix, chunks, utils_infer.convert_char_to_pinyin)
+    return next(utils_infer.infer_batch_process(
+        (audio, sr), prompt, chunks, model, engine.vocoder,
+        mel_spec_type=engine.mel_spec_type,
+        progress=params["progress"],
+        nfe_step=params["nfe_step"],
+        speed=params["speed"],
+        fix_duration=params.get("fix_duration"),
+        device=engine.device,
+    ))
 
 
 class F5ModelManager:
@@ -1150,18 +1218,19 @@ class F5ModelManager:
         speed: float = 1.0,
         seed: Optional[int] = 1234,
         nfe_step: Optional[int] = None,
+        taiwan_readings: bool = False,
     ) -> bytes:
         effective_speed = max(0.7, min(1.5, float(speed)))
         steps = max(8, min(64, int(nfe_step if nfe_step is not None else self.default_nfe_step)))
         safe_ref_text = _ensure_f5_sentence_punctuation(ref_text)
         safe_gen_text = _ensure_f5_sentence_punctuation(_normalize_f5_chinese_numbers(gen_text))
-        fix_dur, effective_steps = _compute_short_utterance_inference_params(
-            ref_path,
-            safe_ref_text,
-            safe_gen_text,
-            effective_speed,
-            steps,
-        )
+        repeat_seconds = _repeated_han_duration(safe_ref_text, safe_gen_text, effective_speed)
+        if repeat_seconds is None:
+            fix_dur, effective_steps = _compute_short_utterance_inference_params(
+                ref_path, safe_ref_text, safe_gen_text, effective_speed, steps,
+            )
+        else:
+            fix_dur, effective_steps = None, max(steps, 32)
         infer_kwargs: dict[str, Any] = {
             "ref_file": str(ref_path),
             "ref_text": safe_ref_text,
@@ -1178,7 +1247,13 @@ class F5ModelManager:
         try:
             with self._lock:
                 self._ensure_loaded_unlocked()
-                wav, sr, _ = self._engine.infer(**infer_kwargs)
+                use_tw = taiwan_readings and bool(WORDS.search(safe_gen_text))
+                if use_tw or repeat_seconds is not None:
+                    wav, sr, _ = _infer_preprocessed(
+                        self._engine, use_tw=use_tw, repeat_seconds=repeat_seconds, **infer_kwargs
+                    )
+                else:
+                    wav, sr, _ = self._engine.infer(**infer_kwargs)
                 self._last_used = time.monotonic()
                 if self.device == "cuda":
                     self._last_vram_gb = round(torch.cuda.memory_allocated() / 1024**3, 2)
@@ -1197,7 +1272,7 @@ class F5ModelManager:
                     self._last_vram_gb = 0.0
             raise HTTPException(status_code=503, detail="GPU 記憶體不足，請稍後再試或縮短文字") from exc
 
-        if fix_dur is not None:
+        if fix_dur is not None or repeat_seconds is not None:
             wav = _trim_excess_trailing_silence(wav, sr)
         buf = io.BytesIO()
         sf.write(buf, wav, sr, format="WAV")
@@ -1298,7 +1373,9 @@ async def tts_by_voice(
     user_id: Optional[str] = Form(default=None),
     speed: Optional[float] = Form(default=None),
     nfe_step: Optional[int] = Form(default=None),
+    taiwan_readings: bool = Form(default=False),
     x_tts_admin_token: Optional[str] = Header(default=None),
+    speed_multiplier: Annotated[Optional[float], Form()] = None,
 ) -> Response:
     _verify_admin_token(x_tts_admin_token)
     clean_text = tts_text.strip()
@@ -1307,6 +1384,11 @@ async def tts_by_voice(
     if len(clean_text) > MAX_TTS_TEXT_CHARS:
         raise HTTPException(status_code=400, detail=f"tts_text 長度不可超過 {MAX_TTS_TEXT_CHARS} 字元")
 
+    if speed_multiplier is not None:
+        if speed is not None:
+            raise HTTPException(status_code=400, detail="speed 與 speed_multiplier 只能擇一")
+        if not 0.7 <= speed_multiplier <= 1.5:
+            raise HTTPException(status_code=400, detail="speed_multiplier 必須介於 0.7 與 1.5")
     raw_speed = speed
     if raw_speed is not None:
         try:
@@ -1332,6 +1414,8 @@ async def tts_by_voice(
     use_speed = float(entry["speed"]) if parsed_speed is None else parsed_speed
     if not math.isfinite(use_speed):
         raise HTTPException(status_code=400, detail="語速參數必須為有限數值")
+    if speed_multiplier is not None:
+        use_speed = max(0.7, min(1.5, use_speed * speed_multiplier))
 
     sem = _get_infer_semaphore()
     try:
@@ -1349,7 +1433,8 @@ async def tts_by_voice(
             gen_text=clean_text,
             speed=use_speed,
             seed=entry.get("seed", 1234),
-            nfe_step=nfe_step,
+            nfe_step=nfe_step if nfe_step is not None else entry.get("nfe_step"),
+            taiwan_readings=taiwan_readings,
         )
         print(f"✅ [F5-TTS] 完成 聲線={entry['id']} ({len(wav_bytes)}B, {time.monotonic() - t0:.2f}s)")
         return Response(content=wav_bytes, media_type="audio/wav")

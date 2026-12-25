@@ -1,7 +1,8 @@
 """Discord UI Modals for Wiki entry proposals and admin review actions."""
 
 import asyncio
-from typing import TYPE_CHECKING, Optional
+import inspect
+from typing import TYPE_CHECKING, Any, Optional
 
 import discord
 
@@ -10,13 +11,71 @@ from cogs.wiki.embeds import (
     _get_game_wiki_engine,
     build_wiki_pending_submitted_embed,
 )
+from core.access_control import reject_if_blacklisted_interaction
 from engines import safety_guardrail
 
 if TYPE_CHECKING:
     from cogs.wiki.review_views import WikiPendingReviewView
 
 
-class WikiEditProposalModal(discord.ui.Modal):
+async def _defer_ephemeral(interaction: discord.Interaction) -> bool:
+    """Defer interaction ephemerally before blocking DB/disk work."""
+    response = getattr(interaction, "response", None)
+    if response is not None and not response.is_done():
+        await response.defer(ephemeral=True)
+        return True
+    return False
+
+
+async def _send_modal_reply(
+    interaction: discord.Interaction,
+    content: Optional[str] = None,
+    *,
+    deferred: bool = False,
+    embed: Optional[discord.Embed] = None,
+    ephemeral: bool = True,
+    allowed_mentions: Optional[discord.AllowedMentions] = None,
+) -> None:
+    kwargs: dict[str, Any] = {"ephemeral": ephemeral}
+    if content is not None:
+        kwargs["content"] = content
+    if embed is not None:
+        kwargs["embed"] = embed
+    if allowed_mentions is not None:
+        kwargs["allowed_mentions"] = allowed_mentions
+    if deferred:
+        await interaction.followup.send(**kwargs)
+    else:
+        await interaction.response.send_message(**kwargs)
+
+
+async def _check_reviewer_permission(parent_view: Any, interaction: discord.Interaction) -> bool:
+    reviewer_fn = getattr(parent_view, "is_reviewer_fn", None)
+    if not callable(reviewer_fn):
+        allowed = False
+    else:
+        allowed_res = reviewer_fn(interaction)
+        allowed = bool(await allowed_res) if inspect.isawaitable(allowed_res) else bool(allowed_res)
+    if not allowed:
+        response = getattr(interaction, "response", None)
+        if response is not None and not response.is_done():
+            _, pack_title = _active_pack_display()
+            await response.send_message(
+                f"🔒 僅限伺服器管理員或 Bot 擁有者可操作【{pack_title}】審核提案。",
+                ephemeral=True,
+            )
+        return False
+    return True
+
+
+class _GuardedWikiModal(discord.ui.Modal):
+    """Base Wiki Modal enforcing blacklist checks before submit callbacks."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return not await reject_if_blacklisted_interaction(interaction)
+
+
+class WikiEditProposalModal(_GuardedWikiModal):
     """對既有知識庫條目提出勘誤／補充修改的 Discord 表單。"""
 
     def __init__(
@@ -49,6 +108,8 @@ class WikiEditProposalModal(discord.ui.Modal):
         self.add_item(self.reason_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if await reject_if_blacklisted_interaction(interaction):
+            return
         new_body = str(self.body_input.value or "").strip()
         reason = str(self.reason_input.value or "").strip()
         if not new_body:
@@ -70,6 +131,7 @@ class WikiEditProposalModal(discord.ui.Modal):
                 )
                 return
 
+        deferred = await _defer_ephemeral(interaction)
         submitter_name = getattr(interaction.user, "display_name", str(interaction.user))
         submitter_id = getattr(interaction.user, "id", 0) or 0
         channel_id = getattr(interaction.channel, "id", 0) or 0
@@ -87,16 +149,19 @@ class WikiEditProposalModal(discord.ui.Modal):
                 message_jump_url=jump_url,
             )
         except ValueError as exc:
-            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            await _send_modal_reply(interaction, f"⚠️ {exc}", deferred=deferred, ephemeral=True)
             return
 
-        await interaction.response.send_message(
+        await _send_modal_reply(
+            interaction,
+            deferred=deferred,
             embed=build_wiki_pending_submitted_embed(sub),
+            ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
-class WikiNewEntryModal(discord.ui.Modal):
+class WikiNewEntryModal(_GuardedWikiModal):
     """投稿全新知識庫詞條的 Discord 表單。"""
 
     def __init__(
@@ -143,6 +208,8 @@ class WikiNewEntryModal(discord.ui.Modal):
         self.add_item(self.source_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if await reject_if_blacklisted_interaction(interaction):
+            return
         title = str(self.title_input.value or "").strip()
         keywords = str(self.keywords_input.value or "").strip()
         body = str(self.body_input.value or "").strip()
@@ -163,6 +230,7 @@ class WikiNewEntryModal(discord.ui.Modal):
                 )
                 return
 
+        deferred = await _defer_ephemeral(interaction)
         submitter_name = getattr(interaction.user, "display_name", str(interaction.user))
         submitter_id = getattr(interaction.user, "id", 0) or 0
         channel_id = getattr(interaction.channel, "id", 0) or 0
@@ -181,16 +249,19 @@ class WikiNewEntryModal(discord.ui.Modal):
                 message_jump_url=jump_url,
             )
         except ValueError as exc:
-            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            await _send_modal_reply(interaction, f"⚠️ {exc}", deferred=deferred, ephemeral=True)
             return
 
-        await interaction.response.send_message(
+        await _send_modal_reply(
+            interaction,
+            deferred=deferred,
             embed=build_wiki_pending_submitted_embed(sub),
+            ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
-class WikiApproveEditModal(discord.ui.Modal):
+class WikiApproveEditModal(_GuardedWikiModal):
     """管理員於審核前微調標題、關鍵字或內文並立即核准生效的表單。"""
 
     def __init__(self, submission: dict, parent_view: "WikiPendingReviewView"):
@@ -236,6 +307,11 @@ class WikiApproveEditModal(discord.ui.Modal):
         self.add_item(self.note_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if await reject_if_blacklisted_interaction(interaction):
+            return
+        if not await _check_reviewer_permission(self.parent_view, interaction):
+            return
+        deferred = await _defer_ephemeral(interaction)
         final_body = str(self.body_input.value or "").strip()
         final_title = str(self.title_input.value or "").strip() if self.title_input else None
         final_keywords = str(self.keywords_input.value or "").strip() if self.keywords_input else None
@@ -243,18 +319,32 @@ class WikiApproveEditModal(discord.ui.Modal):
         reviewer_name = getattr(interaction.user, "display_name", str(interaction.user))
         reviewer_id = getattr(interaction.user, "id", 0) or 0
 
-        res = await asyncio.to_thread(
-            _get_game_wiki_engine().approve_wiki_pending_submission,
-            int(self.submission["id"]),
-            reviewer_id=reviewer_id,
-            reviewer_name=reviewer_name,
-            review_note=note,
-            override_body=final_body,
-            override_title=final_title,
-            override_keywords=final_keywords,
-        )
+        try:
+            res = await asyncio.to_thread(
+                _get_game_wiki_engine().approve_wiki_pending_submission,
+                int(self.submission["id"]),
+                reviewer_id=reviewer_id,
+                reviewer_name=reviewer_name,
+                review_note=note,
+                override_body=final_body,
+                override_title=final_title,
+                override_keywords=final_keywords,
+            )
+        except Exception as exc:
+            await _send_modal_reply(
+                interaction,
+                f"⚠️ 寫入知識庫失敗：{exc}",
+                deferred=deferred,
+                ephemeral=True,
+            )
+            return
         if not res.get("success"):
-            await interaction.response.send_message(f"⚠️ {res.get('error', '核准失敗。')}", ephemeral=True)
+            await _send_modal_reply(
+                interaction,
+                f"⚠️ {res.get('error', '核准失敗。')}",
+                deferred=deferred,
+                ephemeral=True,
+            )
             return
 
         applied = res.get("applied_entries") or []
@@ -265,13 +355,15 @@ class WikiApproveEditModal(discord.ui.Modal):
                 await self.parent_view.message.edit(embed=self.parent_view.build_embed(), view=self.parent_view)
             except Exception:
                 pass
-        await interaction.response.send_message(
+        await _send_modal_reply(
+            interaction,
             f"✅ 已微調並核准提案 `#{self.submission['id']}`，寫入並熱重載生效：{ids_text}",
+            deferred=deferred,
             ephemeral=True,
         )
 
 
-class WikiRejectReasonModal(discord.ui.Modal):
+class WikiRejectReasonModal(_GuardedWikiModal):
     """管理員退回待審提案並填寫退回原因的確認表單。"""
 
     def __init__(self, submission: dict, parent_view: "WikiPendingReviewView"):
@@ -288,6 +380,11 @@ class WikiRejectReasonModal(discord.ui.Modal):
         self.add_item(self.reason_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if await reject_if_blacklisted_interaction(interaction):
+            return
+        if not await _check_reviewer_permission(self.parent_view, interaction):
+            return
+        deferred = await _defer_ephemeral(interaction)
         note = str(self.reason_input.value or "").strip()
         reviewer_name = getattr(interaction.user, "display_name", str(interaction.user))
         reviewer_id = getattr(interaction.user, "id", 0) or 0
@@ -300,7 +397,12 @@ class WikiRejectReasonModal(discord.ui.Modal):
             review_note=note,
         )
         if updated is None:
-            await interaction.response.send_message("⚠️ 找不到此提案，可能已被其他人處理。", ephemeral=True)
+            await _send_modal_reply(
+                interaction,
+                "⚠️ 找不到此提案，可能已被其他人處理。",
+                deferred=deferred,
+                ephemeral=True,
+            )
             return
 
         await self.parent_view.reload_from_db()
@@ -310,7 +412,9 @@ class WikiRejectReasonModal(discord.ui.Modal):
             except Exception:
                 pass
         note_suffix = f"（備註：{note}）" if note else ""
-        await interaction.response.send_message(
+        await _send_modal_reply(
+            interaction,
             f"❌ 已退回提案 `#{self.submission['id']}`{note_suffix}",
+            deferred=deferred,
             ephemeral=True,
         )

@@ -21,6 +21,7 @@ from cogs.boardgame_views import (
 )
 from cogs.boardgame_views import _disable_view_on_timeout as _disable_view_on_timeout
 from cogs.lifesim_cog import LifeSimSetupView, build_atlas_embed
+from core.chat.turn_log import note_sent_message
 from core.chat_pipeline import build_reply_send_kwargs, is_target_channel
 from core.config import BotSettings, resolve_bot_display_name
 from core.llm_client import generate_with_fallback, get_safety_settings
@@ -40,17 +41,37 @@ class BoardGameCog(commands.Cog):
         self._active_views: dict[int, discord.ui.View] = {}
 
     def _get_game_lock(self, game_id: int) -> asyncio.Lock:
+        if len(self._game_locks) > 128:
+            stale_ids = [
+                gid for gid, lk in self._game_locks.items()
+                if gid != game_id and gid not in self._active_views and not lk.locked()
+            ]
+            for gid in stale_ids:
+                self._game_locks.pop(gid, None)
         lock = self._game_locks.get(game_id)
         if lock is None:
             lock = asyncio.Lock()
             self._game_locks[game_id] = lock
         return lock
 
+    def _release_game_cache(self, game_id: int) -> None:
+        """Evict finished game's tracked view and unlocked lock entry to prevent unbounded growth."""
+        prev = self._active_views.pop(game_id, None)
+        if prev is not None and not isinstance(prev, FinishedBoardView):
+            prev.message = None
+            prev.stop()
+        lock = self._game_locks.get(game_id)
+        if lock is not None and not lock.locked():
+            self._game_locks.pop(game_id, None)
+
     def _track_view(self, game_id: int, view: discord.ui.View) -> None:
         prev = self._active_views.get(game_id)
         if prev is not None and prev is not view:
             prev.message = None
             prev.stop()
+        if isinstance(view, FinishedBoardView):
+            self._active_views.pop(game_id, None)
+            return
         self._active_views[game_id] = view
 
     def _resolve_bot_name(self, *, guild=None, channel=None) -> str:
@@ -87,10 +108,12 @@ class BoardGameCog(commands.Cog):
         reply_kw = build_reply_send_kwargs(reply_to, channel)
         if game["status"] == "waiting":
             sent = await channel.send(content=clean_content, embed=embed, view=view, **reply_kw)
+            note_sent_message(sent)
             view.message = sent
             return sent
         board_file = await _render_board_file(game, highlight_from=selected_sq)
         sent = await channel.send(content=clean_content, file=board_file, embed=embed, view=view, **reply_kw)
+        note_sent_message(sent)
         view.message = sent
         return sent
 
@@ -215,6 +238,7 @@ class BoardGameCog(commands.Cog):
                 ephemeral=True,
             )
             return
+        finished_game = False
         async with lock:
             try:
                 game, note = await asyncio.to_thread(bg.apply_move, game_id, interaction.user.id, move_str)
@@ -224,6 +248,7 @@ class BoardGameCog(commands.Cog):
 
             await interaction.response.defer()
             game, card_note, llm_msg = await self._run_pve_turn_if_needed(game, note)
+            finished_game = game.get("status") not in ("waiting", "active")
             await self.retire_and_send_game_card(
                 interaction,
                 game,
@@ -231,6 +256,8 @@ class BoardGameCog(commands.Cog):
                 content_text=llm_msg,
                 old_view=old_view,
             )
+        if finished_game:
+            self._release_game_cache(game_id)
 
     async def show_lobby_from_interaction(self, interaction: discord.Interaction, edit: bool = True) -> None:
         """從其他按鈕互動返回或開啟遊戲大廳。"""
@@ -307,13 +334,17 @@ class BoardGameCog(commands.Cog):
             if not active:
                 await ctx.send("ℹ️ 目前沒有進行中的棋局。")
                 return
+            resigned = False
             async with self._get_game_lock(active["id"]):
                 try:
                     updated = await asyncio.to_thread(bg.resign_game, active["id"], ctx.author.id)
                 except ValueError as e:
                     await ctx.send(f"⚠️ {e}")
                     return
+                resigned = updated.get("status") not in ("waiting", "active")
                 await self.send_game_card(ctx.channel, updated, last_note=f"{ctx.author.display_name} 選擇投降。")
+            if resigned:
+                self._release_game_cache(active["id"])
             return
         if low in ("undo", "悔棋", "上一步"):
             active = await asyncio.to_thread(bg.get_active_game, ctx.channel.id)
@@ -428,6 +459,7 @@ class BoardGameCog(commands.Cog):
         if not active or active["status"] != "active":
             await ctx.send("🎲 目前此頻道沒有進行中的棋局（輸入 `/play` 或說「我想下棋」即可開局）。")
             return
+        finished_game = False
         async with self._get_game_lock(active["id"]):
             try:
                 game, note = await asyncio.to_thread(bg.apply_move, active["id"], ctx.author.id, move_text.strip())
@@ -437,4 +469,7 @@ class BoardGameCog(commands.Cog):
 
             async with ctx.channel.typing():
                 game, card_note, llm_msg = await self._run_pve_turn_if_needed(game, note)
+            finished_game = game.get("status") not in ("waiting", "active")
             await self.send_game_card(ctx.channel, game, last_note=card_note, content_text=llm_msg)
+        if finished_game:
+            self._release_game_cache(active["id"])

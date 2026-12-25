@@ -11,6 +11,7 @@ import discord
 from discord.ext import commands
 
 from cogs.rpg_views import RpgRollCheckView
+from core.chat.turn_log import note_sent_message
 from core.chat_pipeline import (
     build_reply_send_kwargs,
     get_channel_chat_lock,
@@ -18,6 +19,7 @@ from core.chat_pipeline import (
     resolve_lock_channel_id,
 )
 from core.config import MAX_TEXT_ATTACHMENT_BYTES, BotSettings, is_bot_owner, truncate_embed_text
+from core.llm_client import has_llm_backend
 from engines import assistant_db, rpg_engine, rpg_renderer, safety_guardrail
 
 
@@ -577,6 +579,7 @@ class RpgCog(commands.Cog):
         msg_content = clean_content if clean_content else None
         reply_kw = build_reply_send_kwargs(active_reply, channel)
         sent = await channel.send(content=msg_content, embed=embed, view=view, **reply_kw)
+        note_sent_message(sent)
         view.message = sent
         return sent
 
@@ -587,7 +590,7 @@ class RpgCog(commands.Cog):
         result_dict: dict,
     ) -> None:
         """Option A：玩家點擊按鈕擲骰後，依頻道鎖自動呼叫 DM 續寫後續劇情。"""
-        if self.gemini_client is None or channel is None:
+        if not has_llm_backend(self.gemini_client, self.settings) or channel is None:
             return
         channel_id = getattr(channel, "id", 0)
         lock_cid = resolve_lock_channel_id(channel, self.settings)

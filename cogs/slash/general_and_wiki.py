@@ -61,7 +61,7 @@ class SlashGeneralWikiMixin:
                     12,
                 )
                 for item in suggestions:
-                    title = str(item.get("title") or "").strip()[:100]
+                    title = str(item.get("name_zh") or item.get("title") or item.get("id") or "").strip()[:100]
                     if title and title not in seen:
                         seen.add(title)
                         choices.append(app_commands.Choice(name=title, value=title))
@@ -71,7 +71,7 @@ class SlashGeneralWikiMixin:
                     seen.add("目錄")
                 entries = await asyncio.to_thread(game_wiki_engine.load_wiki_entries)
                 for entry in entries:
-                    title = str(entry.get("title") or "").strip()[:100]
+                    title = str(entry.get("name_zh") or entry.get("title") or entry.get("id") or "").strip()[:100]
                     if title and title not in seen:
                         seen.add(title)
                         choices.append(app_commands.Choice(name=title, value=title))

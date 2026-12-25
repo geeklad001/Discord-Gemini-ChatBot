@@ -148,6 +148,7 @@ def _render_effect(audio: bytes, audio_format: str, graph: str, deadline: float)
         capture_output=True,
         timeout=timeout,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", errors="replace").strip()[:240]

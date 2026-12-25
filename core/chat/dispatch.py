@@ -37,7 +37,7 @@ from core.chat.turn_log import TurnLog, current_turn, note_sent_message, remembe
 from core.chat.video import handle_local_video
 from core.config import BotSettings, truncate_embed_text
 from core.image_status import ImageTrace, current_image_trace
-from core.llm_client import has_visible_text
+from core.llm_client import has_llm_backend, has_visible_text
 from core.media import is_audio_attachment
 from engines import (
     assistant_db,
@@ -45,9 +45,27 @@ from engines import (
     game_wiki_engine,
     lifesim_engine,
     rpg_engine,
+    tts_engine,
     video_engine,
 )
 from engines.game_wiki.evidence import Evidence, current_evidence
+
+_CHINESE_ONLY_TOOL_RE = re.compile(
+    r"(?:已(?:幫你|經)?(?:新增|更新|記錄|紀錄|刪除|完成|修改|建立|匯入|儲存|切換|開啟|結算|擲出)|"
+    r"最新權威狀態|工具|待辦清單|單字卡|角色卡|中文翻譯|重點單字|翻譯如下|以下是)"
+)
+
+
+def _extract_safe_jp_without_zh_tag(reply_text: str) -> str:
+    """Extract safe pure Japanese text when [ZH] is absent; never pass raw Chinese tool summaries to TTS."""
+    raw_clean = _strip_hallucinated_board_card_echo(reply_text.replace("[JP]", "").strip())
+    if not has_visible_text(raw_clean):
+        return ""
+    if "[JP]" in reply_text:
+        return format_discord_text(raw_clean)
+    if tts_engine.contains_japanese_kana(raw_clean) and not _CHINESE_ONLY_TOOL_RE.search(raw_clean):
+        return format_discord_text(raw_clean)
+    return ""
 
 
 def _resolve_facade(name: str, fallback):
@@ -191,6 +209,15 @@ async def handle_general_chat(
         try:
             async def send_video(text: str, *, view=None):
                 await split_fn(message.channel, text, reply_to=message, **({"view": view} if view else {}))
+                if view is None and has_visible_text(text):
+                    tts_cog = tts_cog_fn(bot, settings)
+                    if tts_cog and message.guild and allows_voice(message.channel):
+                        await tts_cog.enqueue_ai_speech(
+                            message.guild,
+                            text,
+                            is_japanese=False,
+                            channel=message.channel,
+                        )
                 return getattr(view, "message", None)
 
             if await handle_local_video(message, settings, send_video):
@@ -460,42 +487,45 @@ async def handle_japanese_learning_chat(
             is_tts_origin = bool(
                 route.paired and message.channel.id == settings.tts_channel_id
             )
+            target_main_channel = main_channel or message.channel
             main_reply_target = mirror_msg if is_tts_origin else message
             flush_reply_target = None if is_tts_origin else message
 
             if (pending_cards or pending_life or pending_rpg_checks) and (trace.entries or trace.missed or trace.dynamic):
                 await sync_send_fn(bot, settings, message.channel, reply_text, logger=logger,
                                    view=save_view, reply_to=main_reply_target)
-                await flush_fn(bot, message.channel, pending_cards, pending_life,
+                await flush_fn(bot, target_main_channel, pending_cards, pending_life,
                                reply_text="", logger=logger, pending_rpg_checks=pending_rpg_checks)
             elif pending_cards or pending_life or pending_rpg_checks:
                 if "[ZH]" in reply_text:
                     jp_raw, zh_raw = reply_text.split("[ZH]", 1)
                     jp_clean = format_discord_text(_strip_hallucinated_board_card_echo(jp_raw.replace("[JP]", "").strip()))
                     zh_clean = _strip_hallucinated_board_card_echo(zh_raw.strip())
-                    if jp_clean and tts_channel and tts_channel.id != message.channel.id:
-                        try:
-                            if discord_length(jp_clean) <= 1900:
-                                await tts_channel.send(content=jp_clean)
-                            else:
-                                await split_fn(tts_channel, jp_clean)
-                        except (discord.HTTPException, ValueError):
-                            pass
-                    if jp_clean:
-                        tts_cog = tts_cog_fn(bot, settings)
-                        if tts_cog and message.guild and allows_voice(message.channel):
-                            await tts_cog.enqueue_ai_speech(
-                                message.guild,
-                                jp_clean,
-                                is_japanese=True,
-                                channel=message.channel,
-                            )
                     merged_reply = "\n".join(p for p in (jp_clean, zh_clean) if p)
                 else:
+                    jp_clean = _extract_safe_jp_without_zh_tag(reply_text)
                     merged_reply = _strip_hallucinated_board_card_echo(reply_text.replace("[JP]", "").strip())
+                if jp_clean and tts_channel and tts_channel.id != target_main_channel.id:
+                    try:
+                        if discord_length(jp_clean) <= 1900:
+                            await tts_channel.send(content=jp_clean)
+                        else:
+                            await split_fn(tts_channel, jp_clean)
+                    except (discord.HTTPException, ValueError):
+                        pass
+                if jp_clean:
+                    tts_cog = tts_cog_fn(bot, settings)
+                    guild = getattr(target_main_channel, "guild", None) or getattr(message, "guild", None)
+                    if tts_cog and guild and allows_voice(target_main_channel):
+                        await tts_cog.enqueue_ai_speech(
+                            guild,
+                            jp_clean,
+                            is_japanese=True,
+                            channel=target_main_channel,
+                        )
                 sent_with_any = await flush_fn(
                     bot,
-                    message.channel,
+                    target_main_channel,
                     pending_cards,
                     pending_life,
                     reply_text=merged_reply,
@@ -566,8 +596,8 @@ async def continue_rpg_after_dice_roll(
     result_dict: dict,
     logger: Optional[logging.Logger] = None,
 ) -> None:
-    """Option A：玩家點擊 TRPG 擲骰檢定按鈕完成本地真隨機判定後，自動喚醒 DM 續寫後續劇情。"""
-    if gemini_client is None or channel is None:
+    """Option A：玩家點擊按鈕進行 TRPG 擲骰檢定完成本地真隨機判定後，自動喚醒 DM 續寫後續劇情。"""
+    if not has_llm_backend(gemini_client, settings) or channel is None:
         return
 
     get_reset_fn = _resolve_facade("get_effective_reset_timestamp", get_effective_reset_timestamp)
@@ -670,13 +700,19 @@ async def continue_rpg_after_dice_roll(
             )
 
         evidence_view = attach_evidence(trace)
+        target_main_channel = route.main or channel
         if pending_rpg_checks and evidence_view is None:
-            if is_jp_channel and "[ZH]" in reply_text:
-                jp_raw, zh_raw = reply_text.split("[ZH]", 1)
-                jp_clean = format_discord_text(_strip_hallucinated_board_card_echo(jp_raw.replace("[JP]", "").strip()))
-                zh_clean = _strip_hallucinated_board_card_echo(zh_raw.strip())
+            if is_jp_channel:
+                if "[ZH]" in reply_text:
+                    jp_raw, zh_raw = reply_text.split("[ZH]", 1)
+                    jp_clean = format_discord_text(_strip_hallucinated_board_card_echo(jp_raw.replace("[JP]", "").strip()))
+                    zh_clean = _strip_hallucinated_board_card_echo(zh_raw.strip())
+                    merged_reply = "\n".join(p for p in (jp_clean, zh_clean) if p)
+                else:
+                    jp_clean = _extract_safe_jp_without_zh_tag(reply_text)
+                    merged_reply = _strip_hallucinated_board_card_echo(reply_text.replace("[JP]", "").strip())
                 tts_channel = route.tts
-                if jp_clean and tts_channel and tts_channel.id != channel_id:
+                if jp_clean and tts_channel and tts_channel.id != target_main_channel.id:
                     try:
                         if discord_length(jp_clean) <= 1900:
                             await tts_channel.send(content=jp_clean)
@@ -686,14 +722,13 @@ async def continue_rpg_after_dice_roll(
                         pass
                 if jp_clean:
                     tts_cog = tts_cog_fn(bot, settings)
-                    guild = getattr(channel, "guild", None)
-                    if tts_cog and guild and allows_voice(channel):
-                        await tts_cog.enqueue_ai_speech(guild, jp_clean, is_japanese=True, channel=channel)
-                merged_reply = "\n".join(p for p in (jp_clean, zh_clean) if p)
+                    guild = getattr(target_main_channel, "guild", None) or getattr(channel, "guild", None)
+                    if tts_cog and guild and allows_voice(target_main_channel):
+                        await tts_cog.enqueue_ai_speech(guild, jp_clean, is_japanese=True, channel=target_main_channel)
             else:
-                merged_reply = _strip_hallucinated_board_card_echo(reply_text.replace("[JP]", "").strip()) if is_jp_channel else reply_text
+                merged_reply = reply_text
             sent_check = await flush_rpg_fn(
-                bot, channel, pending_rpg_checks, reply_text=merged_reply, logger=logger
+                bot, target_main_channel if is_jp_channel else channel, pending_rpg_checks, reply_text=merged_reply, logger=logger
             )
             if sent_check:
                 return
@@ -710,7 +745,7 @@ async def continue_rpg_after_dice_roll(
             if tts_cog and guild and allows_voice(channel) and has_visible_text(final_reply):
                 await tts_cog.enqueue_ai_speech(guild, final_reply, is_japanese=False, channel=channel)
         if pending_rpg_checks and evidence_view is not None:
-            await flush_rpg_fn(bot, channel, pending_rpg_checks, reply_text="", logger=logger)
+            await flush_rpg_fn(bot, target_main_channel if is_jp_channel else channel, pending_rpg_checks, reply_text="", logger=logger)
     finally:
         current_evidence.reset(evidence_token)
         rpg_engine.pending_rpg_check_requests.reset(rpg_token)

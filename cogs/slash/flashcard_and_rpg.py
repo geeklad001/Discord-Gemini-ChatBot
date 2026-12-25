@@ -224,7 +224,7 @@ class SlashFlashcardRpgMixin:
             elif clean_text.lower().endswith((".apkg", ".txt", ".tsv", ".csv")) and not clean_deck:
                 arg_str = clean_text
             else:
-                arg_str = f"{clean_deck or '預設單字收集箱'}\n{clean_text}"
+                arg_str = f"{clean_deck or flashcard_engine.get_default_inbox_deck_name()}\n{clean_text}"
         else:
             arg_str = clean_deck or None
 

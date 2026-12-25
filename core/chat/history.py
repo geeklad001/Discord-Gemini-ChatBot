@@ -385,8 +385,9 @@ async def build_chat_history_contents(
             and getattr(msg, "author", None) == bot_user
             and msg_embeds
             and (
-                ((msg_embeds[0].footer.text or "") if msg_embeds[0].footer else "").startswith("棋局 #")
+                ((msg_embeds[0].footer.text or "") if msg_embeds[0].footer else "").startswith(("棋局 #", "人生 #"))
                 or "桌遊與棋盤大廳" in (msg_embeds[0].title or "")
+                or "Discord 遊戲大廳" in (msg_embeds[0].title or "")
             )
         )
         if not has_board_embed:
@@ -523,12 +524,16 @@ async def build_chat_history_contents(
         if eligible:
             should_append = same_channel
             if not same_channel:
-                expected_prefix = f"[{current_message.author.display_name}]:"
+                curr_clean = (getattr(current_message, "clean_content", None) or curr_content).strip()
+                expected_exact = f"[{current_message.author.display_name}]: {curr_clean}" if curr_clean else ""
                 last_turn = turns[-1] if turns else None
                 last_first_text = ""
                 if last_turn and last_turn.role == "user" and last_turn.parts:
-                    last_first_text = getattr(last_turn.parts[0], "text", "") or ""
-                if not last_first_text.startswith(expected_prefix):
+                    last_first_text = (getattr(last_turn.parts[0], "text", "") or "").strip()
+                if not (
+                    expected_exact
+                    and (last_first_text == expected_exact or last_first_text.startswith(expected_exact + "\n"))
+                ):
                     should_append = True
 
             if should_append:

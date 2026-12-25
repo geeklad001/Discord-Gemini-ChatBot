@@ -39,6 +39,7 @@ MAX_PENDING_SUBMISSIONS = 200
 
 _initialized_staging_dbs: set[str] = set()
 _staging_lock = threading.Lock()
+_APPROVE_LOCK = threading.Lock()
 
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[。！？；])\s*")
 _KW_SPLIT_RE = re.compile(r"[,，/、|｜;；]+")
@@ -413,12 +414,13 @@ def update_wiki_pending_status(
 
     with assistant_db.get_conn() as conn:
         cursor = conn.cursor()
+        where_clause = "WHERE id = ? AND status = 'pending'" if st == "rejected" else "WHERE id = ?"
         cursor.execute(
-            """
+            f"""
             UPDATE wiki_pending_submissions
             SET status = ?, reviewer_id = ?, reviewer_name = ?,
                 review_note = ?, applied_entry_ids = ?, updated_at = ?
-            WHERE id = ?
+            {where_clause}
             """,
             (st, rev_id, clean_reviewer_name, clean_note, clean_applied_ids, now_str, int(sub_id)),
         )
@@ -438,87 +440,137 @@ def approve_wiki_pending_submission(
     override_keywords: Optional[str] = None,
 ) -> dict:
     """核准待審提案並套用至 `community_contributions.md`（自動觸發熱重載），同時更新 SQLite 狀態。"""
-    sub = get_wiki_pending_submission(sub_id)
-    if sub is None:
-        return {"success": False, "error": f"找不到待審提案 #{sub_id}。"}
-    if sub.get("status") != "pending":
-        return {"success": False, "error": f"提案 #{sub_id} 目前狀態為「{sub.get('status')}」，無法重複核准。"}
+    def _restore_pending() -> None:
+        try:
+            rb_now = datetime.now(assistant_db.TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
+            with assistant_db.get_conn() as conn:
+                conn.execute(
+                    """
+                    UPDATE wiki_pending_submissions
+                    SET status = 'pending', updated_at = ?
+                    WHERE id = ? AND status = 'approving'
+                    """,
+                    (rb_now, int(sub_id)),
+                )
+        except Exception as rb_exc:
+            logger.error(f"回滾 Wiki 提案 #{sub_id} 狀態失敗: {rb_exc}", exc_info=True)
 
-    final_body = (override_body if override_body is not None else sub.get("proposed_body") or "").strip()
-    final_title = (override_title if override_title is not None else sub.get("proposed_title") or "").strip()
-    final_keywords = (override_keywords if override_keywords is not None else sub.get("proposed_keywords") or "").strip()
-    if not final_body:
-        return {"success": False, "error": "提案內容不可為空。"}
+    with _APPROVE_LOCK:
+        init_wiki_staging_tables()
+        sub = get_wiki_pending_submission(sub_id)
+        if sub is None:
+            return {"success": False, "error": f"找不到待審提案 #{sub_id}。"}
+        if sub.get("status") != "pending":
+            return {"success": False, "error": f"提案 #{sub_id} 目前狀態為「{sub.get('status')}」，無法重複核准。"}
 
-    author_tag = sub.get("submitter_name") or "群友"
-    act = sub.get("action_type")
+        final_body = (override_body if override_body is not None else sub.get("proposed_body") or "").strip()
+        final_title = (override_title if override_title is not None else sub.get("proposed_title") or "").strip()
+        final_keywords = (override_keywords if override_keywords is not None else sub.get("proposed_keywords") or "").strip()
+        if not final_body:
+            return {"success": False, "error": "提案內容不可為空。"}
 
-    try:
-        if act == "replace":
-            res = replace_wiki_entry_with_community_hotfix(
-                sub["target_entry_id"],
-                final_body,
-                author_name=author_tag,
+        claim_now = datetime.now(assistant_db.TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
+        with assistant_db.get_conn() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE wiki_pending_submissions
+                SET status = 'approving', updated_at = ?
+                WHERE id = ? AND status = 'pending'
+                """,
+                (claim_now, int(sub_id)),
             )
-            if not res.get("success"):
-                return {"success": False, "error": res.get("error", "套用知識庫勘誤失敗。")}
-            applied_entries = [res["new_entry"]]
-        else:
-            if final_title and "【" not in final_body:
-                main_title, title_kws = _split_keywords_from_title(final_title)
-                kw_list: list[str] = []
-                seen_kw: set[str] = set()
-                for kw in _split_keywords(final_keywords) + title_kws + _extract_auto_keywords_from_text(
-                    final_body, max_kws=25
-                ):
-                    kl = kw.lower()
-                    if kl not in seen_kw:
-                        seen_kw.add(kl)
-                        kw_list.append(kw)
-                entry_dict: dict = {
-                    "name_zh": main_title,
-                    "keywords": kw_list or [main_title],
-                    "body": final_body,
-                }
-                if sub.get("reason_or_source"):
-                    entry_dict["source"] = f"群友補充 ({author_tag})｜{sub['reason_or_source']}"
-                entries_to_add = [entry_dict]
+            if cursor.rowcount != 1:
+                row = conn.execute(
+                    "SELECT status FROM wiki_pending_submissions WHERE id = ?",
+                    (int(sub_id),),
+                ).fetchone()
+                cur_status = row["status"] if row else "unknown"
+                return {"success": False, "error": f"提案 #{sub_id} 目前狀態為「{cur_status}」，無法重複核准。"}
+
+        author_tag = sub.get("submitter_name") or "群友"
+        act = sub.get("action_type")
+
+        try:
+            if act == "replace":
+                res = replace_wiki_entry_with_community_hotfix(
+                    sub["target_entry_id"],
+                    final_body,
+                    author_name=author_tag,
+                )
+                if not res.get("success"):
+                    _restore_pending()
+                    return {"success": False, "error": res.get("error", "套用知識庫勘誤失敗。")}
+                applied_entries = [res["new_entry"]]
             else:
-                entries_to_add = parse_community_wiki_blocks(final_body, default_title=final_title)
-                if not entries_to_add:
-                    return {"success": False, "error": "無法解析提案內容為有效的知識庫條目。"}
-                extra_kws = _split_keywords(final_keywords)
-                if extra_kws:
-                    for item in entries_to_add:
-                        cur_kws = list(item.get("keywords") or [])
-                        seen_l = {k.lower() for k in cur_kws}
-                        for ek in extra_kws:
-                            if ek.lower() not in seen_l:
-                                seen_l.add(ek.lower())
-                                cur_kws.append(ek)
-                        item["keywords"] = cur_kws
+                if final_title and "【" not in final_body:
+                    main_title, title_kws = _split_keywords_from_title(final_title)
+                    kw_list: list[str] = []
+                    seen_kw: set[str] = set()
+                    for kw in _split_keywords(final_keywords) + title_kws + _extract_auto_keywords_from_text(
+                        final_body, max_kws=25
+                    ):
+                        kl = kw.lower()
+                        if kl not in seen_kw:
+                            seen_kw.add(kl)
+                            kw_list.append(kw)
+                    entry_dict: dict = {
+                        "name_zh": main_title,
+                        "keywords": kw_list or [main_title],
+                        "body": final_body,
+                    }
+                    if sub.get("reason_or_source"):
+                        entry_dict["source"] = f"群友補充 ({author_tag})｜{sub['reason_or_source']}"
+                    entries_to_add = [entry_dict]
+                else:
+                    entries_to_add = parse_community_wiki_blocks(final_body, default_title=final_title)
+                    if not entries_to_add:
+                        _restore_pending()
+                        return {"success": False, "error": "無法解析提案內容為有效的知識庫條目。"}
+                    extra_kws = _split_keywords(final_keywords)
+                    if extra_kws:
+                        for item in entries_to_add:
+                            cur_kws = list(item.get("keywords") or [])
+                            seen_l = {k.lower() for k in cur_kws}
+                            for ek in extra_kws:
+                                if ek.lower() not in seen_l:
+                                    seen_l.add(ek.lower())
+                                    cur_kws.append(ek)
+                            item["keywords"] = cur_kws
 
-            applied_entries = add_community_wiki_entries(entries_to_add, author_name=author_tag)
-    except ValueError as exc:
-        return {"success": False, "error": str(exc)}
-    except Exception as exc:
-        logger.error(f"核准 Wiki 提案 #{sub_id} 寫入失敗: {exc}", exc_info=True)
-        return {"success": False, "error": f"寫入知識庫失敗：{exc}"}
+                applied_entries = add_community_wiki_entries(entries_to_add, author_name=author_tag)
 
-    applied_ids_str = ",".join(str(e["id"]) for e in applied_entries if e.get("id"))
-    updated = update_wiki_pending_status(
-        sub_id,
-        "approved",
-        reviewer_id=reviewer_id,
-        reviewer_name=reviewer_name,
-        review_note=review_note,
-        applied_entry_ids=applied_ids_str,
-    )
-    return {
-        "success": True,
-        "submission": updated,
-        "applied_entries": applied_entries,
-    }
+            applied_ids_str = ",".join(str(e["id"]) for e in applied_entries if e.get("id"))
+            done_now = datetime.now(assistant_db.TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
+            clean_reviewer_name = " ".join(str(reviewer_name or "").split()).strip()[:80]
+            clean_note = str(review_note or "").strip()[:500]
+            clean_applied_ids = str(applied_ids_str or "").strip()[:300]
+            rev_id = int(reviewer_id) if reviewer_id is not None else None
+            with assistant_db.get_conn() as conn:
+                upd_cur = conn.execute(
+                    """
+                    UPDATE wiki_pending_submissions
+                    SET status = 'approved', reviewer_id = ?, reviewer_name = ?,
+                        review_note = ?, applied_entry_ids = ?, updated_at = ?
+                    WHERE id = ? AND status = 'approving'
+                    """,
+                    (rev_id, clean_reviewer_name, clean_note, clean_applied_ids, done_now, int(sub_id)),
+                )
+                if upd_cur.rowcount != 1:
+                    raise RuntimeError(f"無法將提案 #{sub_id} 更新為 approved。")
+            updated = get_wiki_pending_submission(sub_id)
+        except ValueError as exc:
+            _restore_pending()
+            return {"success": False, "error": str(exc)}
+        except Exception as exc:
+            logger.error(f"核准 Wiki 提案 #{sub_id} 寫入失敗: {exc}", exc_info=True)
+            _restore_pending()
+            raise
+
+        return {
+            "success": True,
+            "submission": updated,
+            "applied_entries": applied_entries,
+        }
 
 
 def _safe_markdown_fence(text: str, lang: str = "") -> str:

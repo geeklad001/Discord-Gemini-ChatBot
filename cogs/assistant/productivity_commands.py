@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import time
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -14,6 +15,8 @@ from engines import assistant_tools
 from engines.assistant_storage.reminders import mark_reminder_failed
 
 from ._deps import get_assistant_db, get_chat_pipeline
+
+_REMINDER_DELIVERY_GUARD_TTL_SECONDS = 1800.0
 
 _DIRECT_RECURRENCE_PREFIXES = frozenset({
     "daily",
@@ -170,9 +173,26 @@ class AssistantProductivityMixin:
     async def _run_reminder_check_loop(self):
         """背景定時排程：每 10 秒檢查是否有到期的提醒事項並推播至 Discord。"""
         assistant_db = get_assistant_db()
+        guard = getattr(self, "_delivered_reminder_guard", None)
+        if guard is None:
+            guard = {}
+            self._delivered_reminder_guard = guard
+        now_mono = time.monotonic()
+        for key, expires_at in list(guard.items()):
+            if expires_at <= now_mono:
+                guard.pop(key, None)
+
         due_items = await asyncio.to_thread(assistant_db.get_pending_due_reminders)
         for rem in due_items:
-            rem_id = rem["id"]
+            rem_id = int(rem["id"])
+            target_iso = str(rem.get("remind_at") or "")
+            guard_key = (rem_id, target_iso)
+            if guard_key in guard:
+                try:
+                    await asyncio.to_thread(assistant_db.advance_or_complete_reminder, rem_id)
+                except Exception:
+                    self.logger.exception(f"❌ 提醒已送達，重試更新排程仍失敗 (ID: {rem_id})")
+                continue
             try:
                 channel = self.bot.get_channel(rem["channel_id"])
                 if channel is None:
@@ -210,15 +230,23 @@ class AssistantProductivityMixin:
                     bot=self.bot,
                 )
                 sent_msg = await channel.send(content=user_ping, embed=embed, view=view)
+                guard[guard_key] = time.monotonic() + _REMINDER_DELIVERY_GUARD_TTL_SECONDS
                 view.message = sent_msg
                 self.logger.info(f"⏰ 已成功發送定時提醒給 {rem['user_name']} (ID: {rem_id}): {rem['content']}")
             except Exception as exc:
+                if guard_key in guard:
+                    self._reminder_fail_counts.pop(rem_id, None)
+                    self.logger.exception(f"❌ 提醒已送達，後續處理失敗 (ID: {rem_id})")
+                    continue
                 status = getattr(exc, "status", None)
                 fails = self._reminder_fail_counts.get(rem_id, 0) + 1
                 self.logger.error(f"❌ 發送定時提醒失敗 (ID: {rem_id}, status={status}, 次數={fails}): {exc}")
                 if status in (400, 403, 404) or fails >= 3:
                     self.logger.warning(f"⚠️ 定時提醒 (ID: {rem_id}) 未送達，停用原排程。")
-                    await asyncio.to_thread(mark_reminder_failed, rem_id, rem["remind_at"])
+                    try:
+                        await asyncio.to_thread(mark_reminder_failed, rem_id, rem["remind_at"])
+                    except Exception:
+                        self.logger.exception(f"❌ 停用未送達提醒排程失敗 (ID: {rem_id})")
                     self._reminder_fail_counts.pop(rem_id, None)
                 else:
                     self._reminder_fail_counts[rem_id] = fails

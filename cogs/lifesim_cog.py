@@ -14,6 +14,7 @@ from google.genai import types
 
 from core import zh_converter
 from core.access_control import GuardedView
+from core.chat.turn_log import note_sent_message
 from core.chat_pipeline import build_reply_send_kwargs, is_target_channel
 from core.config import BotSettings, resolve_bot_display_name, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
@@ -959,6 +960,7 @@ class LifeSimCog(commands.Cog):
             sent = await channel.send(content=clean_content, files=files, embed=embed, view=view, **reply_kw)
         else:
             sent = await channel.send(content=clean_content, embed=embed, view=view, **reply_kw)
+        note_sent_message(sent)
         view.message = sent
         return sent
 

@@ -323,14 +323,6 @@ async def on_message(message: discord.Message):
         await bot.process_commands(message)
         return
 
-    if settings.enable_voice_tts:
-        tts_cog = bot.get_cog("TtsCog")
-        if tts_cog:
-            try:
-                await tts_cog.handle_proxy_message(message)
-            except Exception as exc:
-                logger.error(f"❌ 語音代說處理失敗: {exc}", exc_info=True)
-
     tourney_cog = bot.get_cog("TournamentCog")
     if isinstance(tourney_cog, TournamentCog):
         try:
@@ -339,27 +331,15 @@ async def on_message(message: discord.Message):
         except Exception as exc:
             logger.error(f"❌ 比賽投稿處理失敗: {exc}", exc_info=True)
 
-    policy = resolve_channel_policy(message.channel, settings)
-    if not policy["is_target"]:
-        return
-    if not policy["auto_reply"] and not _is_bot_mentioned_or_replied(bot, message):
-        return
-
     flashcard_cog = bot.get_cog("FlashcardCog")
     if flashcard_cog and message.channel.id in getattr(flashcard_cog, "active_quiz_channels", ()):
         return
 
-    if flashcard_cog and message.attachments:
-        try:
-            if await flashcard_cog.handle_shadowing_audio_message(message):
-                return
-        except Exception as exc:
-            logger.error(f"❌ 日語跟讀音訊處理失敗: {exc}", exc_info=True)
-
-    if not message.content.strip() and not message.attachments and not getattr(message, "stickers", None):
+    policy = resolve_channel_policy(message.channel, settings)
+    if policy["mode"] == "disabled":
         return
 
-    async def _run_safety_check(target_msg: discord.Message) -> bool:
+    async def _run_safety_check(target_msg: discord.Message, *, send_reply: bool = True) -> bool:
         if not settings.enable_safety_guardrail:
             return True
         in_rpg = is_rpg_context(target_msg.channel, target_msg.clean_content)
@@ -374,12 +354,43 @@ async def on_message(message: discord.Message):
                 f"🛡️ [SafetyGuardrail] 攔截來自 [{target_msg.author.display_name}] 的請求 "
                 f"(類別: {safety_res.category}): {target_msg.clean_content[:100]}"
             )
-            if safety_res.should_send_reply and safety_res.reply:
+            if send_reply and safety_res.should_send_reply and safety_res.reply:
                 await target_msg.channel.send(safety_res.reply)
             return False
         return True
 
-    if not await _run_safety_check(message):
+    will_route_to_chat = bool(
+        policy["is_target"]
+        and (policy["auto_reply"] or _is_bot_mentioned_or_replied(bot, message))
+    )
+    safety_checked_ok = None
+    if settings.enable_voice_tts:
+        tts_cog = bot.get_cog("TtsCog")
+        if tts_cog:
+            if settings.enable_safety_guardrail:
+                safety_checked_ok = await _run_safety_check(message, send_reply=will_route_to_chat)
+            if safety_checked_ok is not False:
+                try:
+                    await tts_cog.handle_proxy_message(message)
+                except Exception as exc:
+                    logger.error(f"❌ 語音代說處理失敗: {exc}", exc_info=True)
+
+    if safety_checked_ok is False:
+        return
+    if not will_route_to_chat:
+        return
+
+    if flashcard_cog and message.attachments:
+        try:
+            if await flashcard_cog.handle_shadowing_audio_message(message):
+                return
+        except Exception as exc:
+            logger.error(f"❌ 日語跟讀音訊處理失敗: {exc}", exc_info=True)
+
+    if not message.content.strip() and not message.attachments and not getattr(message, "stickers", None):
+        return
+
+    if safety_checked_ok is None and not await _run_safety_check(message):
         return
 
     lock_cid = resolve_lock_channel_id(message.channel, settings)

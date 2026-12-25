@@ -9,6 +9,7 @@ import discord
 from cogs.flashcard_views import build_daily_lesson_embed
 from core.access_control import GuardedView, reject_if_blacklisted_interaction
 from engines import flashcard_learning as learning
+from engines.jp_romaji import kana_to_romaji
 
 _CATEGORIES = {"new": "新詞", "review": "回顧", "grammar": "文法"}
 
@@ -17,7 +18,10 @@ def build_learning_post(day, lessons):
     embed = discord.Embed(title="日語主動學習", description=f"{day}（台灣時間）", color=0xFF77A9)
     for lesson in lessons:
         name = f"{_CATEGORIES[lesson['category']]} · {lesson['level']} · {lesson['front']}"
-        details = [f"**{lesson['reading']}**　{lesson['meaning']}"]
+        reading = lesson.get("reading") or ""
+        romaji = kana_to_romaji(reading)
+        reading_disp = f"**{reading}** `{romaji}`" if romaji else f"**{reading}**"
+        details = [f"{reading_disp}　{lesson['meaning']}"]
         if lesson.get("example_jp"):
             details.append(lesson["example_jp"])
         if lesson.get("example_zh"):

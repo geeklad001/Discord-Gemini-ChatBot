@@ -240,6 +240,7 @@ def _shift_wav_pitch_sync(wav_bytes: bytes, pitch_hz: int) -> bytes:
             capture_output=True,
             timeout=10,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode != 0 or not proc.stdout:
             return wav_bytes

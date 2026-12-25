@@ -352,9 +352,9 @@ def list_channel_configs(guild_id: Optional[int] = None) -> list[dict]:
 
     _db.init_db()
     with _db.get_conn() as conn:
-        if guild_id is not None and int(guild_id) > 0:
+        if guild_id is not None:
             rows = conn.execute(
-                "SELECT * FROM channel_configs WHERE guild_id = ? OR guild_id = 0 ORDER BY channel_id ASC",
+                "SELECT * FROM channel_configs WHERE guild_id = ? ORDER BY channel_id ASC",
                 (int(guild_id),),
             ).fetchall()
         else:

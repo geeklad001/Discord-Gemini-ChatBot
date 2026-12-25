@@ -550,9 +550,12 @@ def approve_submission(
             conn.rollback()
             return {"ok": False, "error": "not_found"}
         sub = _hydrate_submission_row(sub_row)
-        if sub["status"] == "approved":
+        if sub["status"] != "pending":
             conn.rollback()
-            return {"ok": False, "error": "already_approved"}
+            return {
+                "ok": False,
+                "error": "already_approved" if sub["status"] == "approved" else "not_pending",
+            }
 
         tourney = conn.execute(
             "SELECT * FROM tournaments WHERE id = ?",
@@ -649,15 +652,18 @@ def approve_submission(
                 (tid, int(uid), team_id),
             )
 
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE tournament_submissions
             SET team_id = ?, team_name = COALESCE(NULLIF(?, ''), team_name), final_score = ?, status = 'approved',
                 reviewer_id = ?, review_note = ?, reviewed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status = 'pending'
             """,
             (team_id, clean_team_name, score_val, int(reviewer_id or 0), str(review_note or "")[:300], now, int(submission_id)),
         )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return {"ok": False, "error": "not_pending"}
         best_score, _, _, is_qual = _recompute_team_best(conn, tid, team_id, baseline)
         conn.commit()
 
@@ -687,22 +693,31 @@ def reject_submission(
     init_tournament_tables()
     now = _now_str()
     with assistant_db.get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         sub_row = conn.execute(
             "SELECT * FROM tournament_submissions WHERE id = ?",
             (int(submission_id),),
         ).fetchone()
         if not sub_row:
+            conn.rollback()
             return {"ok": False, "error": "not_found"}
-        if sub_row["status"] == "approved":
-            return {"ok": False, "error": "already_approved"}
-        conn.execute(
+        if sub_row["status"] != "pending":
+            conn.rollback()
+            return {
+                "ok": False,
+                "error": "already_approved" if sub_row["status"] == "approved" else "not_pending",
+            }
+        cursor = conn.execute(
             """
             UPDATE tournament_submissions
             SET status = 'rejected', reviewer_id = ?, review_note = ?, reviewed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status = 'pending'
             """,
             (int(reviewer_id or 0), str(review_note or "")[:300], now, int(submission_id)),
         )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return {"ok": False, "error": "not_pending"}
         conn.commit()
         updated = _hydrate_submission_row(
             conn.execute("SELECT * FROM tournament_submissions WHERE id = ?", (int(submission_id),)).fetchone()

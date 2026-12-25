@@ -1,5 +1,6 @@
 """Voice channel playback (/tts) and personal/bot/clone voice settings (/voice) Slash Commands."""
 
+import inspect
 from typing import Optional
 
 import discord
@@ -604,21 +605,34 @@ class SlashTtsVoiceMixin:
         slot: Optional[app_commands.Range[int, 1, 5]] = None,
         request_public: bool = False,
     ) -> None:
-        parts: list[str] = []
-        if request_public:
-            parts.append("public")
-        if slot is not None:
-            parts.append(str(slot))
-        clean_name = name.strip()
-        clean_text = transcript.strip()
-        parts.append(f"{clean_name} | {clean_text}" if clean_name else clean_text)
-        arg_str = " ".join(parts)
+        async def _runner(cog, ctx):
+            structured = getattr(cog, "_handle_voiceclone_structured", None)
+            if inspect.iscoroutinefunction(structured):
+                await structured(
+                    ctx,
+                    transcript=transcript,
+                    name=name,
+                    slot=slot,
+                    request_public=request_public,
+                )
+                return
+            parts: list[str] = []
+            if request_public:
+                parts.append("public")
+            if slot is not None:
+                parts.append(str(slot))
+            clean_name = name.strip()
+            clean_text = transcript.strip()
+            parts.append(f"{clean_name} | {clean_text}" if clean_name else clean_text)
+            arg_str = " ".join(parts)
+            await cog.voiceclone_command.callback(cog, ctx, _arg=arg_str)
+
         await self._run_cog_command(
             interaction,
             "TtsCog",
             ephemeral=True,
             attachments=[audio],
-            runner=lambda cog, ctx: cog.voiceclone_command.callback(cog, ctx, _arg=arg_str),
+            runner=_runner,
         )
 
     @voice.command(

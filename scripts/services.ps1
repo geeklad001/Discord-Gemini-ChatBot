@@ -60,16 +60,57 @@ function Watch-ServiceLogs {
 
 function Test-F5Port {
     $client = [Net.Sockets.TcpClient]::new()
+    $request = $null
     try {
         $request = $client.BeginConnect('127.0.0.1', 9880, $null, $null)
-        return ($request.AsyncWaitHandle.WaitOne(500) -and $client.Connected)
-    } finally { $client.Dispose() }
+        return ($request.AsyncWaitHandle.WaitOne(150) -and $client.Connected)
+    } finally {
+        if ($null -ne $request -and $null -ne $request.AsyncWaitHandle) {
+            $request.AsyncWaitHandle.Close()
+        }
+        $client.Dispose()
+    }
+}
+
+function Get-ListeningPidsOnPort {
+    param([int]$Port = 9880)
+    $pids = New-Object 'System.Collections.Generic.HashSet[int]'
+    $netstat = Join-Path $env:SystemRoot 'System32\netstat.exe'
+    foreach ($proto in 'TCP', 'TCPv6') {
+        $lines = & $netstat -ano -p $proto 2>$null
+        foreach ($line in $lines) {
+            $parts = $line.Trim() -split '\s+'
+            if ($parts.Count -lt 5 -or $parts[0] -ne 'TCP') { continue }
+            $local = $parts[1]
+            $remote = $parts[2]
+            $state = $parts[3]
+            $pidText = $parts[$parts.Count - 1]
+            if ($local -notin @("127.0.0.1:$Port", "0.0.0.0:$Port", "[::]:$Port", "[::1]:$Port")) { continue }
+            $isListening = ($state -eq 'LISTENING') -or ($remote -in @('0.0.0.0:0', '[::]:0'))
+            if (!$isListening) { continue }
+            $procId = 0
+            if ([int]::TryParse($pidText, [ref]$procId) -and $procId -gt 0) {
+                [void]$pids.Add($procId)
+            }
+        }
+    }
+    return @($pids)
+}
+
+function Get-PythonProcessSnapshot {
+    return @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue)
 }
 
 function Get-ProjectProcesses {
+    param(
+        [object[]]$Snapshot,
+        [switch]$AllowDuplicates,
+        [hashtable]$Duplicates
+    )
     # The venv launcher remains alive while its system Python child runs.
+    if ($null -eq $Snapshot) { $Snapshot = Get-PythonProcessSnapshot }
     $running = @{}
-    foreach ($proc in Get-CimInstance Win32_Process -Filter "Name='python.exe'") {
+    foreach ($proc in $Snapshot) {
         if ($proc.ExecutablePath -notin @($botPython, $ttsPython)) { continue }
         if ($proc.CommandLine -match '(?:^|[\\/\s"])tts_server\.py"?(?:\s|$)') {
             $key = 'f5'
@@ -80,35 +121,87 @@ function Get-ProjectProcesses {
                 $key = 'main'
             } else { continue }
         } else { continue }
-        if ($Action -in 'Restart', 'Stop' -and $key -in $names -and $running.ContainsKey($key)) {
-            throw "[$key] Multiple launchers detected. Resolve duplicates before continuing."
+        if ($running.ContainsKey($key)) {
+            if ($Action -in 'Restart', 'Stop' -and $key -in $names -and !$AllowDuplicates) {
+                throw "[$key] Multiple launchers detected. Resolve duplicates before continuing."
+            }
+            if ($null -ne $Duplicates) { $Duplicates[$key] = $true }
+            if ($AllowDuplicates) { continue }
         }
         $running[$key] = $proc
     }
     return $running
 }
 
-function Stop-ProjectLauncher {
-    param($Name, $Launcher)
-    $processId = $Launcher.ProcessId
-    if ($Preview) { Write-Host "[$Name] would stop tree (PID $processId)"; return }
-    # Revalidate the process immediately before targeting its tree. The venv
-    # launcher alone is not the Python worker that owns the Discord session.
-    $current = Get-CimInstance Win32_Process -Filter "ProcessId=$processId"
-    if (!$current -or $current.CreationDate -ne $Launcher.CreationDate -or
-        $current.ExecutablePath -ne $Launcher.ExecutablePath -or
-        $current.CommandLine -cne $Launcher.CommandLine) {
-        throw "[$Name] Launcher changed. Check Status and retry."
+function Stop-ProjectLaunchers {
+    param([object[]]$Targets, [object[]]$Snapshot)
+    if (!$Targets.Count) { return $false }
+    $byPid = @{}
+    foreach ($proc in $Snapshot) { $byPid[[int]$proc.ProcessId] = $proc }
+    $validated = @()
+    foreach ($target in $Targets) {
+        $name = $target.Name
+        $launcher = $target.Launcher
+        $processId = [int]$launcher.ProcessId
+        if ($Preview) {
+            Write-Host "[$name] would stop tree (PID $processId)"
+            continue
+        }
+        # Revalidate each process against the cached snapshot and live PID before
+        # targeting its tree. The venv launcher owns the worker subtree.
+        $current = $byPid[$processId]
+        $live = Get-Process -Id $processId -ErrorAction SilentlyContinue
+        if (!$current -or !$live -or
+            $current.CreationDate -ne $launcher.CreationDate -or
+            $current.ExecutablePath -ne $launcher.ExecutablePath -or
+            $current.CommandLine -cne $launcher.CommandLine) {
+            throw "[$name] Launcher changed. Check Status and retry."
+        }
+        $validated += $target
     }
-    & "$env:SystemRoot\System32\taskkill.exe" /PID $processId /T /F | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "[$Name] Could not stop PID $processId." }
-    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
-        Wait-Process -Id $processId -Timeout 10 -ErrorAction SilentlyContinue
+    if ($Preview -or !$validated.Count) { return $false }
+    $taskkill = "$env:SystemRoot\System32\taskkill.exe"
+    $helpers = @()
+    try {
+        foreach ($target in $validated) {
+            $processId = [int]$target.Launcher.ProcessId
+            $helper = Start-Process -FilePath $taskkill -ArgumentList '/PID', $processId, '/T', '/F' -WindowStyle Hidden -PassThru
+            try { [void]$helper.Handle } catch {}
+            $helpers += [pscustomobject]@{ Name = $target.Name; ProcessId = $processId; Helper = $helper }
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        foreach ($entry in $helpers) {
+            $remainingMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+            if (!$entry.Helper.WaitForExit($remainingMs)) {
+                try { $entry.Helper.Kill() } catch {}
+                throw "[$($entry.Name)] Timed out stopping PID $($entry.ProcessId)."
+            }
+            if ($null -ne $entry.Helper.ExitCode -and $entry.Helper.ExitCode -ne 0 -and
+                (Get-Process -Id $entry.ProcessId -ErrorAction SilentlyContinue)) {
+                throw "[$($entry.Name)] Could not stop PID $($entry.ProcessId)."
+            }
+        }
+        while ($true) {
+            $alive = @()
+            foreach ($entry in $helpers) {
+                if (Get-Process -Id $entry.ProcessId -ErrorAction SilentlyContinue) { $alive += $entry }
+            }
+            if (!$alive.Count) { break }
+            if ([DateTime]::UtcNow -ge $deadline) {
+                $first = $alive[0]
+                throw "[$($first.Name)] PID $($first.ProcessId) is still running."
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        foreach ($entry in $helpers) {
+            Write-Host "[$($entry.Name)] stopped (PID $($entry.ProcessId))"
+        }
+    } finally {
+        foreach ($entry in $helpers) {
+            if ($null -ne $entry.Helper) { $entry.Helper.Dispose() }
+        }
     }
-    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
-        throw "[$Name] PID $processId is still running."
-    }
-    Write-Host "[$Name] stopped (PID $processId)"
+    return $true
 }
 
 if ($Action -eq 'Logs') { Watch-ServiceLogs; return }
@@ -131,10 +224,14 @@ try {
     try { $locked = $mutex.WaitOne(5000) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { throw 'Another launcher is busy. Try again shortly.' }
-    $running = Get-ProjectProcesses
+    $snapshot = Get-PythonProcessSnapshot
+    $duplicates = @{}
+    $allowDuplicates = ($Action -eq 'Status' -and $PassThru)
+    $running = Get-ProjectProcesses -Snapshot $snapshot -AllowDuplicates:$allowDuplicates -Duplicates $duplicates
     foreach ($name in $names) {
         if ($Action -eq 'Status' -and $PassThru) {
-            $state = if ($running[$name]) { 'running' }
+            $state = if ($duplicates[$name]) { 'duplicate' }
+                elseif ($running[$name]) { 'running' }
                 elseif ($name -eq 'f5' -and (Test-F5Port)) { 'occupied' }
                 elseif ($name -eq 'f5' -and !$hasTts) { 'optional' }
                 elseif ($name -ne 'f5' -and !(Test-Path -LiteralPath $botPython)) { 'install' }
@@ -182,32 +279,36 @@ try {
         # Validate the entire plan before interrupting any service.
         if ('f5' -in $names -and $running.f5 -and (Test-F5Port)) {
             $launcherId = $running.f5.ProcessId
-            $allowed = @($launcherId) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$launcherId AND Name='python.exe'" |
+            $allowed = @($launcherId) + @($snapshot | Where-Object { $_.ParentProcessId -eq $launcherId } |
                 Select-Object -ExpandProperty ProcessId)
-            $listeners = Get-NetTCPConnection -State Listen -LocalPort 9880
-            foreach ($listener in $listeners) {
-                if ($listener.LocalAddress -in '127.0.0.1', '0.0.0.0', '::' -and $listener.OwningProcess -notin $allowed) {
+            $listenerPids = Get-ListeningPidsOnPort -Port 9880
+            foreach ($listenerPid in $listenerPids) {
+                if ($listenerPid -notin $allowed) {
                     throw '[f5] Port 9880 belongs to another process. No services stopped.'
                 }
             }
         }
         if (!$Preview -and $Action -eq 'Restart') { [void][IO.Directory]::CreateDirectory((Join-Path $logRoot $stamp)) }
+        $stopTargets = @()
         foreach ($name in 'main', 'community', 'f5') {
             if ($name -in $names -and $running[$name]) {
-                Stop-ProjectLauncher -Name $name -Launcher $running[$name]
+                $stopTargets += [pscustomobject]@{ Name = $name; Launcher = $running[$name] }
             }
         }
+        $didStop = Stop-ProjectLaunchers -Targets $stopTargets -Snapshot $snapshot
         if ($Action -eq 'Stop') { return }
         if (!$Preview) {
-            $remaining = Get-ProjectProcesses
-            foreach ($name in $names) {
-                if ($remaining[$name]) { throw "[$name] Another launcher is running. Check Status." }
+            if ($didStop) {
+                $remaining = Get-ProjectProcesses
+                foreach ($name in $names) {
+                    if ($remaining[$name]) { throw "[$name] Another launcher is running. Check Status." }
+                }
             }
-            if ('f5' -in $names) {
+            if ('f5' -in $names -and $running.f5) {
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
                 while (Test-F5Port) {
                     if ([DateTime]::UtcNow -ge $deadline) { throw '[f5] Port 9880 did not become available.' }
-                    Start-Sleep -Milliseconds 200
+                    Start-Sleep -Milliseconds 100
                 }
             }
         }

@@ -446,13 +446,18 @@ class WikiCog(commands.Cog):
         reviewer_id = getattr(ctx.author, "id", 0) or 0
 
         if sub_action in ("approve", "核准", "通過"):
-            res = await asyncio.to_thread(
-                game_wiki_engine.approve_wiki_pending_submission,
-                sub_id,
-                reviewer_id=reviewer_id,
-                reviewer_name=reviewer_name,
-                review_note=note,
-            )
+            try:
+                res = await asyncio.to_thread(
+                    game_wiki_engine.approve_wiki_pending_submission,
+                    sub_id,
+                    reviewer_id=reviewer_id,
+                    reviewer_name=reviewer_name,
+                    review_note=note,
+                )
+            except Exception as exc:
+                self.logger.error(f"❌ 核准 Wiki 提案 #{sub_id} 寫入失敗: {exc}", exc_info=True)
+                await ctx.reply(f"⚠️ 核准提案 **`#{sub_id}`** 時寫入失敗，狀態已保留為待審，請稍後再試。", mention_author=False)
+                return
             if not res.get("success"):
                 await ctx.reply(f"⚠️ {res.get('error', '核准失敗。')}", mention_author=False)
                 return

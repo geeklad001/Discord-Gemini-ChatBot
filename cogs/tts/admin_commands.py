@@ -563,6 +563,18 @@ class TtsAdminMixin:
                     f"(`{tts_engine.format_edge_rate(g_cfg['ai_jp_rate_pct'])}` / `{tts_engine.format_edge_pitch(g_cfg['ai_jp_pitch_hz'])}`)"
                 )
                 bot_voice_lines.append(f"• {bot_name} 日語聲線：{ai_jp_str} · {effect_label(g_cfg, 'ai_jp_')}")
+            jp_bound = bool(
+                self.settings.enable_japanese_mode
+                and any(
+                    cid and cid in g_cfg["allowed_channels"]
+                    for cid in (self.settings.target_channel_id, self.settings.tts_channel_id)
+                )
+            )
+            ai_jp_state = (
+                "開啟"
+                if g_cfg["ai_read_jp"]
+                else ("僅限綁定對象頻道" if jp_bound else "關閉")
+            )
             ai_gen_state = (
                 "開啟"
                 if g_cfg["ai_read_general"]
@@ -574,7 +586,7 @@ class TtsAdminMixin:
                 value=(
                     f"• 真人代說：**{'開啟' if g_cfg['proxy_enabled'] else '關閉'}** | "
                     f"同語音房限制：**{vconly_state}**\n"
-                    f"• AI 日語朗讀：**{'開啟' if g_cfg['ai_read_jp'] else '關閉'}** | "
+                    f"• AI 日語朗讀：**{ai_jp_state}** | "
                     f"AI 一般對話朗讀：**{ai_gen_state}**\n"
                     + "\n".join(bot_voice_lines)
                     + f"\n• 代說對象頻道：{target_str}\n"

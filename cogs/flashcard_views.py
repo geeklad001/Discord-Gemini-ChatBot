@@ -16,6 +16,7 @@ from core.access_control import GuardedView, reject_if_blacklisted_interaction
 from core.config import BotSettings, truncate_embed_text
 from core.llm_client import generate_with_fallback, get_safety_settings
 from engines import flashcard_daily, flashcard_engine, shadowing_engine, tts_engine
+from engines.jp_romaji import kana_to_romaji
 
 
 def build_shadowing_prompt_embed(session: dict, *, is_retry: bool = False) -> discord.Embed:
@@ -29,12 +30,14 @@ def build_shadowing_prompt_embed(session: dict, *, is_retry: bool = False) -> di
     title = "🔁 再跟讀練習一次！" if is_retry else "🎙️ 日語跟讀發音練習已啟動！"
     lines = [f"# {target_jp}"]
 
+    romaji = kana_to_romaji(reading) if reading else ""
+    romaji_suffix = f" `{romaji}`" if romaji else ""
     if example_jp and target_jp == example_jp:
         if reading:
-            lines.append(f"**單字讀音**：【{reading}】" + (f" *(音調：{pitch})*" if pitch else ""))
+            lines.append(f"**單字讀音**：【{reading}】{romaji_suffix}" + (f" *(音調：{pitch})*" if pitch else ""))
     else:
         if reading:
-            lines.append(f"**假名讀音**：【{reading}】" + (f" *(音調：{pitch})*" if pitch else ""))
+            lines.append(f"**假名讀音**：【{reading}】{romaji_suffix}" + (f" *(音調：{pitch})*" if pitch else ""))
         elif pitch:
             lines.append(f"**音調**：{pitch}")
 
@@ -208,7 +211,12 @@ class FlashcardStudyView(GuardedView):
                 )
         else:
             desc = f"# {self.card['front']}\n\n"
-            reading_line = f"**讀音**：{('【' + self.card['reading'] + '】') if self.card.get('reading') else '（無）'}"
+            reading_val = str(self.card.get("reading") or "")
+            romaji = kana_to_romaji(reading_val) if reading_val else ""
+            if reading_val:
+                reading_line = f"**讀音**：【{reading_val}】" + (f" `{romaji}`" if romaji else "")
+            else:
+                reading_line = "**讀音**：（無）"
             if self.card.get("pitch"):
                 reading_line += f"  *(音調：{self.card['pitch']})*"
             desc += reading_line + "\n"
@@ -638,8 +646,12 @@ def build_daily_lesson_embed(
     tip = str(lesson.get("tip") or "").strip()
 
     desc_lines = [f"**【{kind}・JLPT {level}】**", f"# {front}"]
-    if reading and reading != front:
-        desc_lines.append(f"**讀音**：【{reading}】")
+    if reading:
+        romaji = kana_to_romaji(reading)
+        if reading != front:
+            desc_lines.append(f"**讀音**：【{reading}】" + (f" `{romaji}`" if romaji else ""))
+        elif romaji:
+            desc_lines.append(f"**讀音**：【{reading}】 `{romaji}`")
     if pattern:
         desc_lines.append(f"**接續／詞性**：{pattern}")
     if meaning:

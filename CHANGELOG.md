@@ -4,6 +4,13 @@
 
 ---
 
+## [v2.11.1] - 2026-12-25
+
+- **語音連線自癒與聲線容錯**　自動偵測並清理斷線殘留 `VoiceClient`，於原頻道仍有成員且非主動離線時進行冷卻重連；F5 聲線失效或無權限時自動降級至安全 Edge 備援聲線續播；修正 `/tts status` 日語朗讀顯示、`/voice clone_submit` 結構化參數與 `F5_TTS_DATA_DIR` 讀取、`services/tts_server.py` 邊界防護及 Windows FFmpeg 無黑窗旗標。
+- **Windows 控制台重啟加速與日誌修正**　改用單次 WMI 快照、`netstat` 取代慢速 `Get-NetTCPConnection`、平行停止多個 launcher，並移除固定 2 秒盲等與 UI 執行緒卡頓；修正即時監控 UTF-8 截斷亂碼與目錄重掃負擔。
+- **安全、自動補全與核心管線修正**　修復 `/wiki` 自動補全（改讀 `name_zh`）、比賽跨服隔離與原子審核狀態轉換、Wiki Modals 黑名單／權限二次驗證／`defer` 與審核寫檔競態鎖；調整 `on_message` 順序，補齊本地影片與日語雙頻道卡片 TTS 路由、純 OpenAI-compatible 續寫與摘要支援、收緊 404/429 誤觸冷卻，並修復迴圈防飢餓、提醒防洗頻與跨服個人記憶／頻道隔離。
+- **日語羅馬拼音支援（主實例 Feedback #13）**　新增純標準庫確定性假名轉羅馬拼音引擎 `engines/jp_romaji.py`，套用至每日主動學習推播、每日精選小卡、單字卡翻面、跟讀提示與 `prompts/system_prompt.txt` `[ZH]` 詞彙註記規範，並完成雙實例 Feedback 對帳。
+
 ## [v2.11.0] - 2026-12-24
 
 - **Windows 控制台**　雙擊 `開啟機器人控制台.pyw` 可查看、啟動、重啟或停止主 Bot、社群 Bot 與 F5。關閉控制台後，背景服務會繼續執行。除錯入口移至 `scripts/控制台除錯.bat`，並固定批次檔的 Windows 換行格式，修正部分電腦啟動時閃退的問題。

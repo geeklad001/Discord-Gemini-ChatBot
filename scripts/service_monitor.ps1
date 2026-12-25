@@ -1,5 +1,17 @@
 ﻿# Read only the selected background logs. Never send input to the workers.
-$monitor = @{ Window=$null; Readers=@{}; Buffer=[char[]]::new(8192) }
+$monitor = @{ Window=$null; Readers=@{}; Buffer=[char[]]::new(8192); DirStamp='' }
+
+function Get-LogDirStamp {
+    $parts = foreach ($base in 'data\service-logs','data\releases') {
+        $dir = Join-Path $root $base
+        if ([IO.Directory]::Exists($dir)) {
+            "$base=" + [IO.Directory]::GetLastWriteTimeUtc($dir).Ticks
+        } else {
+            "$base=missing"
+        }
+    }
+    return ($parts -join ';')
+}
 
 function Close-LogReaders {
     foreach ($source in $monitor.Readers.Values) { $source.Reader.Dispose() }
@@ -39,7 +51,10 @@ function Find-PanelLogs {
             $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
             $reader = [IO.StreamReader]::new($file, [Text.Encoding]::UTF8)
             $monitor.Readers[$key] = @{Reader=$reader; Path=$path}
-            if ($file.Length -gt 8192) { [void]$file.Seek(-8192, 'End') }
+            if ($file.Length -gt 8192) {
+                [void]$file.Seek(-8192, 'End')
+                [void]$reader.ReadLine()
+            }
         }
     }
 }
@@ -48,7 +63,22 @@ function Update-LogMonitor {
     if (!$monitor.Window -or $monitor.Pause.IsChecked) { return }
     try {
         if ([DateTime]::Now -ge $monitor.Rescan) {
-            Find-PanelLogs
+            $force = ($monitor.Rescan -eq [DateTime]::MinValue)
+            $stamp = Get-LogDirStamp
+            $readersOk = $monitor.Readers.Count -gt 0
+            if ($readersOk) {
+                foreach ($source in $monitor.Readers.Values) {
+                    $stream = $source.Reader.BaseStream
+                    if ($stream.Length -lt $stream.Position -or ![IO.File]::Exists($source.Path)) {
+                        $readersOk = $false
+                        break
+                    }
+                }
+            }
+            if ($force -or $stamp -ne $monitor.DirStamp -or !$readersOk) {
+                Find-PanelLogs
+                $monitor.DirStamp = $stamp
+            }
             $monitor.Rescan = [DateTime]::Now.AddSeconds(3)
         }
         $box = $monitor.Box
@@ -119,6 +149,7 @@ function New-LogMonitor {
         Update-LogMonitor
     })
     $monitor.Rescan = [DateTime]::MinValue
+    $monitor.DirStamp = ''
     $monitor.Timer = [Windows.Threading.DispatcherTimer]::new()
     $monitor.Timer.Interval = [TimeSpan]::FromMilliseconds(600)
     $monitor.Timer.Add_Tick({ Update-LogMonitor })
@@ -127,6 +158,7 @@ function New-LogMonitor {
         Close-LogReaders
         $monitor.Window = $null
         $monitor.Timer = $null
+        $monitor.DirStamp = ''
         foreach ($key in 'Picker','Box','Follow','Pause','Info') { $monitor.Remove($key) }
     })
 }

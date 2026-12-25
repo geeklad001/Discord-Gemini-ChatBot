@@ -109,7 +109,32 @@ def _is_part_like(item: Any) -> bool:
     return False
 
 
-def _extract_part_items(part: Any, text_buf: list[str], media_blocks: list[dict[str, Any]]) -> None:
+_AUDIO_MIME_FORMAT_MAP = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/ogg": "ogg",
+    "audio/opus": "ogg",
+    "audio/flac": "flac",
+    "audio/x-flac": "flac",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/webm": "webm",
+}
+
+
+def _extract_part_items(
+    part: Any,
+    text_buf: list[str],
+    media_blocks: list[dict[str, Any]],
+    *,
+    supports_audio: bool = False,
+    supports_video: bool = False,
+) -> None:
     if part is None:
         return
     if isinstance(part, str):
@@ -150,6 +175,24 @@ def _extract_part_items(part: Any, text_buf: list[str], media_blocks: list[dict[
                     "image_url": {"url": f"data:{mime};base64,{b64}"},
                 }
             )
+        elif mime.startswith("audio/"):
+            if supports_audio and raw_data:
+                if isinstance(raw_data, (bytes, bytearray)):
+                    b64 = base64.b64encode(bytes(raw_data)).decode("ascii")
+                else:
+                    b64 = str(raw_data)
+                fmt = _AUDIO_MIME_FORMAT_MAP.get(mime, mime.split("/", 1)[-1] or "wav")
+                media_blocks.append(
+                    {
+                        "type": "input_audio",
+                        "input_audio": {"data": b64, "format": fmt},
+                    }
+                )
+            else:
+                text_buf.append(f"[使用者附加了音訊檔（{mime}），目前模型不支援直接解析]")
+        elif mime.startswith("video/"):
+            if not supports_video:
+                text_buf.append(f"[使用者附加了影片檔（{mime}），目前模型不支援直接解析]")
 
     if file_data is not None:
         if isinstance(file_data, dict):
@@ -169,11 +212,23 @@ def _extract_part_items(part: Any, text_buf: list[str], media_blocks: list[dict[
             text_buf.append(f"[附件: {uri}]")
 
 
-def _build_openai_message(role: str, parts: list[Any]) -> Optional[dict[str, Any]]:
+def _build_openai_message(
+    role: str,
+    parts: list[Any],
+    *,
+    supports_audio: bool = False,
+    supports_video: bool = False,
+) -> Optional[dict[str, Any]]:
     text_buf: list[str] = []
     media_blocks: list[dict[str, Any]] = []
     for p in parts:
-        _extract_part_items(p, text_buf, media_blocks)
+        _extract_part_items(
+            p,
+            text_buf,
+            media_blocks,
+            supports_audio=supports_audio,
+            supports_video=supports_video,
+        )
 
     text_joined = "\n".join(t for t in text_buf if t).strip()
     if media_blocks:
@@ -192,6 +247,9 @@ def convert_gemini_contents_to_openai_messages(
     contents: Any,
     system_instruction: Any = None,
     system_role: str = "system",
+    *,
+    supports_audio: bool = False,
+    supports_video: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert Gemini contents (`str`, `Content`, `dict`, `list[Part]`, `list[Content]`) into OpenAI messages."""
     messages: list[dict[str, Any]] = []
@@ -215,7 +273,12 @@ def convert_gemini_contents_to_openai_messages(
         items = [contents]
     elif isinstance(contents, (list, tuple)):
         if contents and all(_is_part_like(item) for item in contents):
-            msg = _build_openai_message("user", list(contents))
+            msg = _build_openai_message(
+                "user",
+                list(contents),
+                supports_audio=supports_audio,
+                supports_video=supports_video,
+            )
             if msg is not None:
                 messages.append(msg)
             return messages
@@ -231,7 +294,12 @@ def convert_gemini_contents_to_openai_messages(
                 messages.append({"role": "user", "content": item})
             continue
         if _is_part_like(item):
-            msg = _build_openai_message("user", [item])
+            msg = _build_openai_message(
+                "user",
+                [item],
+                supports_audio=supports_audio,
+                supports_video=supports_video,
+            )
             if msg is not None:
                 messages.append(msg)
             continue
@@ -249,7 +317,12 @@ def convert_gemini_contents_to_openai_messages(
             parts = list(getattr(item, "parts", None) or [])
 
         openai_role = "assistant" if raw_role == "model" else ("system" if raw_role == "system" else "user")
-        msg = _build_openai_message(openai_role, parts)
+        msg = _build_openai_message(
+            openai_role,
+            parts,
+            supports_audio=supports_audio,
+            supports_video=supports_video,
+        )
         if msg is not None:
             messages.append(msg)
 
@@ -536,6 +609,8 @@ async def generate_openai_compat(
         contents,
         system_instruction=getattr(config, "system_instruction", None),
         system_role=profile.system_role,
+        supports_audio=bool(profile.supports_audio),
+        supports_video=bool(profile.supports_video),
     )
 
     tool_map: dict[str, Any] = {}

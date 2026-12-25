@@ -242,9 +242,39 @@ class GuildVoicePipeline:
                             ):
                                 active_voice_id = job.fallback_voice or self.synthesizer.default_voice
                             self.logger.info(f"🔄 [{job.label}] 主聲線暫時異常，已自動改用備援聲線播放")
-                    except (PermissionError, FileNotFoundError):
-                        self.logger.warning("聲線已失效或拒絕存取，略過此次朗讀")
-                        break
+                    except (PermissionError, FileNotFoundError) as exc:
+                        self.logger.warning(
+                            f"⚠️ 聲線已失效或拒絕存取 (guild={self.guild_id}, label={job.label}, voice={active_voice_id}): {exc}"
+                        )
+                        if active_voice_id.startswith("f5:"):
+                            fb = (job.fallback_voice or self.synthesizer.default_voice or "").strip()
+                            if not fb or fb.startswith("f5:"):
+                                fb = tts_engine.DEFAULT_EDGE_VOICE
+                            active_voice_id = fb
+                            if job_gen != self._generation or not self._get_connected_vc():
+                                break
+                            try:
+                                audio_bytes, ext, _ = await self.synthesizer.synthesize(
+                                    chunk,
+                                    fb,
+                                    user_id=job.user_id,
+                                    rate_pct=job.rate_pct,
+                                    pitch_hz=job.pitch_hz,
+                                    effect=job.effect,
+                                    effect_strength=job.effect_strength,
+                                    fallback_voice=tts_engine.DEFAULT_EDGE_VOICE,
+                                    force_japanese=job.force_japanese,
+                                )
+                                self.logger.info(
+                                    f"🔄 [{job.label}] 原 F5 聲線已失效，已自動切換為安全備援聲線 ({fb}) 播放"
+                                )
+                            except Exception as fb_exc:
+                                self.logger.error(
+                                    f"❌ 安全備援聲線合成失敗 (guild={self.guild_id}, label={job.label}, fallback={fb}): {fb_exc}"
+                                )
+                                continue
+                        else:
+                            break
                     except Exception as exc:
                         self.logger.error(f"❌ 語音合成失敗 ({job.label}): {exc}")
                         continue

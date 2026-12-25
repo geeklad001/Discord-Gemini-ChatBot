@@ -223,7 +223,7 @@ def to_traditional_tw(text: str, *, is_japanese_dual_mode: bool = False) -> str:
         prefix, zh_part = text.split("[ZH]", 1)
         return f"{prefix}[ZH]{_convert_mixed_markdown(zh_part)}"
 
-    if is_japanese_dual_mode and ("[JP]" in text or _KANA_RE.search(text)):
+    if is_japanese_dual_mode and "[JP]" in text:
         return text
 
     return _convert_mixed_markdown(text)

@@ -1004,14 +1004,24 @@ def _infer_preprocessed(engine: Any, *, use_tw: bool, repeat_seconds: Optional[f
     # Match infer_process and infer_batch_process in F5-TTS. Tokenize against
     # the exact prompt, including F5's extra separator after ASCII punctuation.
     seconds = audio.shape[-1] / sr
+    if seconds <= 0:
+        raise ValueError("參考音檔有效長度為 0 秒")
     if repeat_seconds is not None:
         # F5 fix_duration includes the reference after silence removal and clipping.
         params["fix_duration"] = round(seconds + repeat_seconds, 3)
-    max_bytes = int(len(prompt.encode()) / seconds * (22 - seconds) * params["speed"])
+    max_bytes = max(
+        24,
+        int(
+            len(prompt.encode())
+            / max(seconds, 0.1)
+            * max(22.0 - seconds, 1.0)
+            * max(float(params["speed"]), 0.25)
+        ),
+    )
     chunks = utils_infer.chunk_text(params["gen_text"], max_chars=max_bytes)
     model = engine.ema_model
     if use_tw:
-        prefix = prompt + " " if prompt[-1].isascii() else prompt
+        prefix = (prompt + " ") if (prompt and prompt[-1].isascii()) else prompt
         model = PronunciationModel(model, prefix, chunks, utils_infer.convert_char_to_pinyin)
     return next(utils_infer.infer_batch_process(
         (audio, sr), prompt, chunks, model, engine.vocoder,

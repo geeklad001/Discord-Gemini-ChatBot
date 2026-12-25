@@ -49,6 +49,7 @@ def get_memory_by_id(memory_id: int) -> Optional[dict]:
         row = conn.execute(
             """
             SELECT id, user_name, COALESCE(user_id, 0) AS user_id,
+                   COALESCE(guild_id, 0) AS guild_id,
                    COALESCE(scope, 'shared') AS scope, content, created_at, updated_at
             FROM memories WHERE id = ?
             """,
@@ -64,6 +65,7 @@ def get_all_memories(scope: Optional[str] = None, user_id: Optional[int] = None)
     _db.init_db()
     query = (
         "SELECT id, user_name, COALESCE(user_id, 0) AS user_id, "
+        "COALESCE(guild_id, 0) AS guild_id, "
         "COALESCE(scope, 'shared') AS scope, content, created_at, updated_at "
         "FROM memories"
     )
@@ -90,9 +92,12 @@ def save_memory(
     *,
     user_name: str = "共同",
     user_id: int = 0,
+    guild_id: int = 0,
     scope: str = "shared",
     replace_id: Optional[int] = None,
     is_admin_or_owner: bool = False,
+    requester_guild_id: Optional[int] = None,
+    is_bot_owner: bool = False,
     enable_japanese_mode: bool = False,
 ) -> dict:
     """新增、去重或覆寫長期記憶（含分級配額與權限檢查），回傳統一結果字典。"""
@@ -136,8 +141,20 @@ def save_memory(
 
         row_scope = row["scope"] or _db.MEMORY_SCOPE_SHARED
         row_uid = int(row["user_id"] or 0)
+        row_guild_id = int(row.get("guild_id") or 0)
         if row_scope == _db.MEMORY_SCOPE_PERSONAL:
-            allowed = is_admin_or_owner or (uid > 0 and row_uid == uid)
+            allowed = (
+                bool(is_bot_owner)
+                or (uid > 0 and row_uid == uid)
+                or (
+                    bool(is_admin_or_owner)
+                    and (
+                        row_guild_id == 0
+                        or requester_guild_id is None
+                        or row_guild_id == int(requester_guild_id)
+                    )
+                )
+            )
         else:
             allowed = True
         if not allowed:
@@ -215,10 +232,10 @@ def save_memory(
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT INTO memories (user_name, user_id, scope, content, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO memories (user_name, user_id, guild_id, scope, content, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (effective_user_name, uid, norm_scope, clean_content, now_str, now_str),
+            (effective_user_name, uid, int(guild_id or 0), norm_scope, clean_content, now_str, now_str),
         )
         new_id = cursor.lastrowid
     scope_label = "個人" if norm_scope == _db.MEMORY_SCOPE_PERSONAL else "共用"
@@ -264,6 +281,8 @@ def delete_memory_with_permission(
     requester_id: int = 0,
     requester_name: str = "",
     is_admin_or_owner: bool = False,
+    requester_guild_id: Optional[int] = None,
+    is_bot_owner: bool = False,
     enable_japanese_mode: bool = False,
 ) -> tuple[bool, str, Optional[dict]]:
     """依範圍與建立者權限刪除長期記憶，回傳 (成功與否, 訊息, 原紀錄)。"""
@@ -275,11 +294,18 @@ def delete_memory_with_permission(
 
     row_scope = row["scope"] or _db.MEMORY_SCOPE_SHARED
     row_uid = int(row["user_id"] or 0)
+    row_guild_id = int(row.get("guild_id") or 0)
     req_id = int(requester_id or 0)
 
-    if is_admin_or_owner or row_scope != _db.MEMORY_SCOPE_PERSONAL:
+    if row_scope != _db.MEMORY_SCOPE_PERSONAL:
         allowed = True
-    elif req_id > 0 and row_uid == req_id:
+    elif bool(is_bot_owner) or (req_id > 0 and row_uid == req_id):
+        allowed = True
+    elif bool(is_admin_or_owner) and (
+        row_guild_id == 0
+        or requester_guild_id is None
+        or row_guild_id == int(requester_guild_id)
+    ):
         allowed = True
     else:
         return False, "權限不足：此筆為其他成員的個人長期記憶，僅限本人或管理員刪除。", row

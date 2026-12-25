@@ -138,6 +138,7 @@ def init_db():
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_name TEXT,
                     user_id INTEGER DEFAULT 0,
+                    guild_id INTEGER NOT NULL DEFAULT 0,
                     scope TEXT NOT NULL DEFAULT 'shared',
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
@@ -151,6 +152,8 @@ def init_db():
             }
             if "user_id" not in existing_mem_cols:
                 cursor.execute("ALTER TABLE memories ADD COLUMN user_id INTEGER DEFAULT 0")
+            if "guild_id" not in existing_mem_cols:
+                cursor.execute("ALTER TABLE memories ADD COLUMN guild_id INTEGER NOT NULL DEFAULT 0")
             if "scope" not in existing_mem_cols:
                 cursor.execute("ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'")
             if "updated_at" not in existing_mem_cols:

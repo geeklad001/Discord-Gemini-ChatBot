@@ -85,10 +85,10 @@ $allButton = $window.FindName('All')
 $notice = $window.FindName('Notice')
 $refresh = $window.FindName('Refresh')
 $updated = $window.FindName('Updated')
-$state = @{ Job=$null; Pending=$null; Next=[DateTime]::Now; Confirming=$false }
+$state = @{ Job=$null; Pending=$null; PendingRetries=0; QueuedAction=$null; Next=[DateTime]::Now; Confirming=$false; Initialized=$false }
 $states = @{
     running='●  執行中'; stopped='○  已停止'; occupied='連接埠佔用'
-    optional='未安裝'; install='待安裝'; configure='未設定'
+    duplicate='偵測到重複程序'; optional='未安裝'; install='待安裝'; configure='未設定'
 }
 
 function Set-PanelStatus($Items) {
@@ -103,6 +103,7 @@ function Set-PanelStatus($Items) {
             'install' { '請先完成新手教學的套件安裝' }
             'configure' { if ($entry.Name -eq 'main') { '請先完成新手教學的金鑰設定' } else { '沒有第二個 Bot 可略過' } }
             'occupied' { '其他程式正在使用 9880' }
+            'duplicate' { '請先關閉重複的啟動視窗後再重啟' }
             default { $helpText[$entry.Name] }
         }
         $row.Start.IsEnabled = $entry.State -in 'running', 'stopped'
@@ -117,6 +118,17 @@ function Set-PanelStatus($Items) {
     $updated.Text = '上次更新  ' + (Get-Date -Format 'HH:mm:ss')
 }
 
+function Get-ActionProgressText($Action, $Target) {
+    if ($Action -eq 'Restart') {
+        switch ($Target) {
+            'f5' { return '正在重啟 F5 語音（背景載入模型約需 20～30 秒）…' }
+            'all' { return '正在重啟全部服務，請稍候…' }
+            default { return "正在重啟$($labels[$Target])，請稍候…" }
+        }
+    }
+    return "正在處理$($labels[$Target])，請稍候…"
+}
+
 # Keep process queries and shutdown waits off the WPF dispatcher.
 function Start-PanelJob($Action, $Target) {
     if ($state.Job) { return }
@@ -124,17 +136,17 @@ function Start-PanelJob($Action, $Target) {
     [void]$ps.AddCommand($launcher).AddParameter('Action', $Action).AddParameter('Service', $Target)
     if ($Action -eq 'Status') { [void]$ps.AddParameter('PassThru') }
     if ($Action -eq 'Background') { [void]$ps.AddParameter('NoAutoF5') }
-    $state.Job = @{Shell=$ps; Handle=$ps.BeginInvoke(); Action=$Action; Target=$Target}
+    $state.Job = @{Shell=$ps; Handle=$ps.BeginInvoke(); Action=$Action; Target=$Target; Cancelled=$false}
     $refresh.IsEnabled = $false
     if ($Action -ne 'Status') {
         $window.FindName('Rows').IsEnabled = $false
         $allButton.IsEnabled = $false
-        $notice.Text = "正在處理$($labels[$Target])，請稍候…"
+        $notice.Text = Get-ActionProgressText $Action $Target
     }
 }
 
 function Invoke-PanelAction($Target, $Action) {
-    if ($state.Job -and $state.Job.Action -ne 'Status') { return }
+    if (($state.Job -and $state.Job.Action -ne 'Status') -or $state.QueuedAction) { return }
     $state.Confirming = $true
     try {
         if ($Action -ne 'Background') {
@@ -149,9 +161,14 @@ function Invoke-PanelAction($Target, $Action) {
             if ($answer -ne 'Yes') { return }
         }
         if ($state.Job) {
-            $state.Job.Shell.Stop()
-            $state.Job.Shell.Dispose()
-            $state.Job = $null
+            $state.QueuedAction = @{ Action = $Action; Target = $Target }
+            $state.Job.Cancelled = $true
+            $window.FindName('Rows').IsEnabled = $false
+            $allButton.IsEnabled = $false
+            $refresh.IsEnabled = $false
+            $notice.Text = Get-ActionProgressText $Action $Target
+            [void]$state.Job.Shell.BeginStop($null, $null)
+            return
         }
         Start-PanelJob $Action $Target
     } finally { $state.Confirming = $false }
@@ -190,18 +207,32 @@ function Update-Panel {
     if ($state.Confirming) { return }
     $job = $state.Job
     if (!$job) {
+        if ($state.QueuedAction) {
+            $queued = $state.QueuedAction
+            $state.QueuedAction = $null
+            Start-PanelJob $queued.Action $queued.Target
+            return
+        }
         if ([DateTime]::Now -ge $state.Next) { Start-PanelJob 'Status' 'all' }
         return
     }
     if (!$job.Handle.IsCompleted) { return }
     $state.Job = $null
+    if ($job.Cancelled -or $state.QueuedAction) {
+        try { $job.Shell.Dispose() } catch {}
+        $queued = $state.QueuedAction
+        $state.QueuedAction = $null
+        if ($queued) { Start-PanelJob $queued.Action $queued.Target }
+        return
+    }
     $state.Next = [DateTime]::Now.AddSeconds(8)
     try {
         $result = $job.Shell.EndInvoke($job.Handle)
         if ($job.Shell.HadErrors) { throw $job.Shell.Streams.Error[0] }
         if ($job.Action -ne 'Status') {
             $state.Pending = $job
-            $state.Next = [DateTime]::Now.AddSeconds(2)
+            $state.PendingRetries = 0
+            $state.Next = [DateTime]::Now.AddMilliseconds(350)
             $notice.Text = '正在確認服務狀態…'
             return
         }
@@ -212,27 +243,44 @@ function Update-Panel {
         if ($state.Pending) {
             $target = $state.Pending.Target
             $expected = if ($state.Pending.Action -eq 'Stop') { 'stopped' } else { 'running' }
-            $failed = $result | Where-Object { ($target -eq 'all' -or $target -eq $_.Name) -and $_.State -ne $expected }
-            if ($failed) { $notice.Text = '服務未如預期執行。請查看最新的紀錄，確認設定後再試。' }
+            $failed = @($result | Where-Object { ($target -eq 'all' -or $target -eq $_.Name) -and $_.State -ne $expected })
+            if ($failed.Count -and $state.PendingRetries -lt 2) {
+                $state.PendingRetries++
+                $state.Next = [DateTime]::Now.AddMilliseconds(600)
+                $notice.Text = '正在確認服務狀態…'
+                return
+            }
+            if ($failed.Count) { $notice.Text = '服務未如預期執行。請查看最新的紀錄，確認設定後再試。' }
             elseif ($expected -eq 'stopped') { $notice.Text = "$($labels[$target])已停止。" }
             else { $notice.Text = "$($labels[$target])程序已啟動。Bot 連線狀態請到 Discord 確認。" }
             $state.Pending = $null
+            $state.PendingRetries = 0
         } elseif (!$state.Initialized) {
             $notice.Text = '「執行中」表示程式在這台電腦上運作。請到 Discord 確認 Bot 是否上線。'
         }
         $state.Initialized = $true
     } catch {
-        $notice.Text = switch -Regex ($_.Exception.Message) {
+        $msg = $_.Exception.Message
+        $isFatal = $msg -match 'Unrecognized|Multiple launchers|9880|Missing'
+        $notice.Text = switch -Regex ($msg) {
             'Unrecognized|Multiple launchers' { '偵測到其他啟動方式。請先關閉原本的機器人黑色視窗，再更新狀態。'; break }
             '9880' { '語音服務的連接埠被占用。請先確認是否已開啟其他 F5 程式。'; break }
             'Missing' { '找不到必要檔案，請依照新手教學完成設定與安裝。'; break }
-            default { '暫時無法完成操作，請稍後更新狀態並查看紀錄。' }
+            default {
+                if ($state.Initialized -and $job.Action -eq 'Status') { '狀態更新暫時逾時，稍後會自動重試。' }
+                else { '暫時無法完成操作，請稍後更新狀態並查看紀錄。' }
+            }
+        }
+        $refresh.IsEnabled = $true
+        if ($state.Initialized -and $job.Action -eq 'Status' -and !$isFatal) {
+            $window.FindName('Rows').IsEnabled = $true
+        } else {
+            $state.Pending = $null
+            $state.PendingRetries = 0
+            $allButton.IsEnabled = $false
+            $window.FindName('Rows').IsEnabled = $false
         }
         $state.Initialized = $true
-        $state.Pending = $null
-        $refresh.IsEnabled = $true
-        $allButton.IsEnabled = $false
-        $window.FindName('Rows').IsEnabled = $false
         if ($job.Action -ne 'Status') { $state.Next = [DateTime]::Now }
     } finally { $job.Shell.Dispose() }
 }
@@ -240,7 +288,7 @@ $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(200)
 $timer.Add_Tick({ Update-Panel })
 $window.Add_Closing({
-    if ($state.Job -and $state.Job.Action -ne 'Status') {
+    if (($state.Job -and $state.Job.Action -ne 'Status') -or $state.QueuedAction) {
         $_.Cancel = $true
         $notice.Text = '正在處理服務，請等操作結束再關閉。'
     }

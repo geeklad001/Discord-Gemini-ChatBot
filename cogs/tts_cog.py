@@ -62,6 +62,9 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
         self.pipelines: dict[int, GuildVoicePipeline] = {}
         self._enqueue_locks: dict[int, asyncio.Lock] = {}
         self._vc_connect_locks: dict[int, asyncio.Lock] = {}
+        self._last_vc_channel_id: dict[int, int] = {}
+        self._intentional_disconnect_guilds: set[int] = set()
+        self._vc_reconnect_cooldowns: dict[int, float] = {}
         self._clone_user_locks: dict[int, asyncio.Lock] = {}
         self._clone_review_locks: dict[int, asyncio.Lock] = {}
         self._clone_global_lock: Optional[asyncio.Lock] = None
@@ -85,9 +88,38 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
 
     _sweep_orphaned_temp_files = staticmethod(sweep_orphaned_temp_files)
 
+    _VC_RECONNECT_COOLDOWN_SEC: float = 15.0
+
+    def _get_last_vc_channel_map(self) -> dict[int, int]:
+        mapping = getattr(self, "_last_vc_channel_id", None)
+        if mapping is None:
+            mapping = {}
+            self._last_vc_channel_id = mapping
+        return mapping
+
+    def _get_intentional_disconnects(self) -> set[int]:
+        guilds = getattr(self, "_intentional_disconnect_guilds", None)
+        if guilds is None:
+            guilds = set()
+            self._intentional_disconnect_guilds = guilds
+        return guilds
+
+    def _get_vc_reconnect_cooldowns(self) -> dict[int, float]:
+        cooldowns = getattr(self, "_vc_reconnect_cooldowns", None)
+        if cooldowns is None:
+            cooldowns = {}
+            self._vc_reconnect_cooldowns = cooldowns
+        return cooldowns
+
     async def cog_unload(self) -> None:
-        for guild_id in list(self.pipelines.keys()):
+        intentional = self._get_intentional_disconnects()
+        last_map = self._get_last_vc_channel_map()
+        guild_ids = list(dict.fromkeys([*self.pipelines.keys(), *last_map.keys()]))
+        for guild_id in guild_ids:
+            intentional.add(guild_id)
+            last_map.pop(guild_id, None)
             await self._cleanup_guild_pipeline(guild_id)
+        self._get_vc_reconnect_cooldowns().clear()
         await self.synthesizer.close()
 
     # -------------------------------------------------------------
@@ -147,6 +179,85 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                 self.logger.warning(f"⚠️ 清理斷線殘留 VoiceClient 失敗 (guild={guild.id}): {exc}")
             return None
         return raw_vc
+
+    async def _ensure_connected_vc(self, guild: Optional[discord.Guild]) -> Optional[discord.VoiceClient]:
+        if not guild:
+            return None
+        vc = self._get_connected_vc(guild)
+        if vc is not None:
+            return vc
+        raw_vc = self._get_raw_vc(guild)
+        if raw_vc is None:
+            return None
+
+        async with self._get_vc_connect_lock(guild.id):
+            vc = self._get_connected_vc(guild)
+            if vc is not None:
+                return vc
+            raw_vc = self._get_raw_vc(guild)
+            if raw_vc is None:
+                return None
+
+            last_map = self._get_last_vc_channel_map()
+            intentional = self._get_intentional_disconnects()
+            cooldowns = self._get_vc_reconnect_cooldowns()
+            last_cid = last_map.get(guild.id)
+            target_ch = getattr(raw_vc, "channel", None) or (
+                guild.get_channel(last_cid) if last_cid else None
+            )
+            self.logger.warning(
+                f"⚠️ 偵測到殘留/僵屍 VoiceClient (guild={guild.id}, "
+                f"channel={getattr(target_ch, 'id', last_cid)})，正在清理並嘗試自動重連..."
+            )
+            await self._cleanup_stale_vc(guild)
+
+            if guild.id in intentional or target_ch is None:
+                return None
+            if self._count_non_bot_users_in_vc(guild, target_ch) <= 0:
+                last_map.pop(guild.id, None)
+                self.logger.info(
+                    f"ℹ️ 語音頻道 #{getattr(target_ch, 'name', getattr(target_ch, 'id', '?'))} "
+                    f"已無成員，略過自動重連 (guild={guild.id})。"
+                )
+                return None
+
+            now = time.monotonic()
+            cooldown_until = cooldowns.get(guild.id, 0.0)
+            if now < cooldown_until:
+                self.logger.debug(
+                    f"⏳ 語音自動重連冷卻中 (guild={guild.id}, 剩餘 {cooldown_until - now:.1f}s)"
+                )
+                return None
+
+            try:
+                new_vc = await target_ch.connect(timeout=15.0, reconnect=True)
+            except Exception as exc:
+                cooldowns[guild.id] = time.monotonic() + self._VC_RECONNECT_COOLDOWN_SEC
+                self.logger.warning(
+                    f"⚠️ 僵屍 VoiceClient 自動重連失敗 (guild={guild.id}, "
+                    f"vc={getattr(target_ch, 'id', '?')}): {exc}"
+                )
+                return None
+
+            if new_vc is None:
+                new_vc = self._get_connected_vc(guild)
+            if new_vc is None or (hasattr(new_vc, "is_connected") and not new_vc.is_connected()):
+                cooldowns[guild.id] = time.monotonic() + self._VC_RECONNECT_COOLDOWN_SEC
+                self.logger.warning(
+                    f"⚠️ 僵屍 VoiceClient 自動重連後仍未連線 (guild={guild.id}, "
+                    f"vc={getattr(target_ch, 'id', '?')})"
+                )
+                return None
+
+            last_map[guild.id] = target_ch.id
+            intentional.discard(guild.id)
+            cooldowns.pop(guild.id, None)
+            self._get_or_create_pipeline(guild.id).ensure_started()
+            self.logger.info(
+                f"✅ 語音連線已自動恢復 (guild={guild.id}, "
+                f"vc=#{getattr(target_ch, 'name', getattr(target_ch, 'id', '?'))})"
+            )
+            return new_vc
 
     def _get_keyed_lock(self, attr_name: str, key: int) -> asyncio.Lock:
         locks = getattr(self, attr_name, None)
@@ -304,6 +415,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
     ) -> bool:
         if not guild:
             return False
+        await self._ensure_connected_vc(guild)
         async with self._get_enqueue_lock(guild.id):
             if not self.is_connected_in_guild(guild.id):
                 return False
@@ -411,6 +523,7 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
         if message.author.bot or not message.guild:
             return False
 
+        await self._ensure_connected_vc(message.guild)
         async with self._get_enqueue_lock(message.guild.id):
             vc = self._get_connected_vc(message.guild)
             if not vc or not vc.channel:
@@ -507,12 +620,18 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
         if self.bot.user and member.id == self.bot.user.id:
             if before.channel is not None and after.channel is None:
                 await self._cleanup_guild_pipeline(guild.id)
+                raw_vc = self._get_raw_vc(guild)
+                if raw_vc is not None and not raw_vc.is_connected():
+                    await self._cleanup_stale_vc(guild)
             return
 
         vc = self._get_connected_vc(guild)
         if not vc or not vc.channel:
             return
         if self._count_non_bot_users_in_vc(guild, vc.channel) <= 0:
+            self._get_intentional_disconnects().add(guild.id)
+            self._get_last_vc_channel_map().pop(guild.id, None)
+            self._get_vc_reconnect_cooldowns().pop(guild.id, None)
             await self._cleanup_guild_pipeline(guild.id)
             try:
                 await vc.disconnect()
@@ -556,11 +675,17 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                         )
                         await ctx.send("❌ 無法移動至該語音頻道，請確認機器人權限後再試。")
                         return
+                    self._get_last_vc_channel_map()[ctx.guild.id] = target_vc.id
+                    self._get_intentional_disconnects().discard(ctx.guild.id)
+                    self._get_vc_reconnect_cooldowns().pop(ctx.guild.id, None)
                     self._get_or_create_pipeline(ctx.guild.id).ensure_started()
                     await ctx.send(
                         self._clip_reply(f"🔄 已移動至語音頻道 **{str(target_vc.name)[:80]}**，語音朗讀已就緒！")
                     )
                 else:
+                    self._get_last_vc_channel_map()[ctx.guild.id] = target_vc.id
+                    self._get_intentional_disconnects().discard(ctx.guild.id)
+                    self._get_vc_reconnect_cooldowns().pop(ctx.guild.id, None)
                     await ctx.send(self._clip_reply(f"✅ 我已經在 **{str(target_vc.name)[:80]}** 裡了！"))
                 return
 
@@ -573,6 +698,9 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                 )
                 await ctx.send("❌ 無法加入語音頻道，請確認機器人擁有連線與說話權限後再試。")
                 return
+            self._get_last_vc_channel_map()[ctx.guild.id] = target_vc.id
+            self._get_intentional_disconnects().discard(ctx.guild.id)
+            self._get_vc_reconnect_cooldowns().pop(ctx.guild.id, None)
 
         self._get_or_create_pipeline(ctx.guild.id).ensure_started()
         g_cfg = await asyncio.to_thread(self._get_guild_settings, ctx.guild.id)
@@ -598,6 +726,9 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                 await ctx.send("❌ 目前我不在任何語音頻道中。")
                 return
             if not raw_vc.is_connected():
+                self._get_intentional_disconnects().add(ctx.guild.id)
+                self._get_last_vc_channel_map().pop(ctx.guild.id, None)
+                self._get_vc_reconnect_cooldowns().pop(ctx.guild.id, None)
                 await self._cleanup_guild_pipeline(ctx.guild.id)
                 try:
                     await raw_vc.disconnect(force=True)
@@ -611,6 +742,9 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                 await ctx.send(err_msg)
                 return
 
+            self._get_intentional_disconnects().add(ctx.guild.id)
+            self._get_last_vc_channel_map().pop(ctx.guild.id, None)
+            self._get_vc_reconnect_cooldowns().pop(ctx.guild.id, None)
             await self._cleanup_guild_pipeline(ctx.guild.id)
             try:
                 await raw_vc.disconnect()
@@ -649,6 +783,9 @@ class TtsCog(VoiceSettingsMixin, CloneServiceMixin, TtsAdminMixin, commands.Cog)
                         )
                         await ctx.send("❌ 無法加入語音頻道，請確認機器人擁有連線與說話權限後再試。")
                         return
+                    self._get_last_vc_channel_map()[ctx.guild.id] = author_ch.id
+                    self._get_intentional_disconnects().discard(ctx.guild.id)
+                    self._get_vc_reconnect_cooldowns().pop(ctx.guild.id, None)
 
         async with self._get_enqueue_lock(ctx.guild.id):
             vc = self._get_connected_vc(ctx.guild)

@@ -96,6 +96,15 @@ $next = [IO.Directory]::CreateDirectory("$root\data\service-logs\second").FullNa
 $monitor.Rescan = [DateTime]::MinValue
 Update-LogMonitor
 if ($monitor.Box.Text -notmatch 'new-log') { throw 'Rotation failed' }
+$utf8dir = [IO.Directory]::CreateDirectory("$root\data\service-logs\third").FullName
+$prefix = ('中' * 4000) + "`n" + ('尾端中文訊息測試' + "`n")
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
+[IO.File]::WriteAllText("$utf8dir\main.out.log", $prefix, $utf8NoBom)
+$monitor.Box.Clear()
+$monitor.Rescan = [DateTime]::MinValue
+Update-LogMonitor
+if ($monitor.Box.Text -notmatch '尾端中文訊息測試') { throw 'UTF-8 tail missing' }
+if ($monitor.Box.Text.Contains([char]0xFFFD)) { throw 'UTF-8 mojibake detected' }
 $monitor.Window.Close()
 if ($monitor.Window -or $monitor.Readers.Count) { throw 'Cleanup failed' }
 """, encoding="utf-8-sig")
@@ -190,6 +199,7 @@ if ($monitor.Window -or $monitor.Readers.Count) { throw 'Cleanup failed' }
                 previous = {}
                 targets = {"f5", "main", "community"}
                 for target in ("all", "main", "community", "f5", "all"):
+                    started = time.monotonic()
                     restart(target)
                     expected = targets if target == "all" else {target}
                     deadline = time.monotonic() + 5
@@ -200,6 +210,8 @@ if ($monitor.Window -or $monitor.Readers.Count) { throw 'Cleanup failed' }
                             break
                         time.sleep(0.1)
                     self.assertEqual(changed, expected)
+                    if target in ("main", "community"):
+                        self.assertLess(time.monotonic() - started, 15.0)
                     previous = current
                 self.assertIn(b"would stop", restart("all", "-Preview"))
                 profile.rename(root / "missing-profile")

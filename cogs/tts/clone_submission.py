@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 from datetime import datetime
@@ -183,7 +184,11 @@ class CloneSubmissionMixin:
         def _read_local_clone_wav() -> Optional[bytes]:
             if not tts_engine.MANAGED_VOICE_ID_RE.match(voice_id):
                 return None
-            clones_dir = (assistant_db.DATA_DIR / "tts_voices" / "user_clones").resolve()
+            f5_dir = os.getenv("F5_TTS_DATA_DIR", "").strip()
+            if f5_dir:
+                clones_dir = (Path(f5_dir) / "user_clones").resolve()
+            else:
+                clones_dir = (assistant_db.DATA_DIR / "tts_voices" / "user_clones").resolve()
             candidate = (clones_dir / f"{voice_id}.wav").resolve()
             if not candidate.is_relative_to(clones_dir) or not candidate.is_file():
                 return None
@@ -353,11 +358,42 @@ class CloneSubmissionMixin:
             )
         )
 
+    async def _handle_voiceclone_structured(
+        self,
+        ctx: commands.Context,
+        *,
+        transcript: str,
+        name: str = "",
+        slot: Optional[int] = None,
+        request_public: bool = False,
+    ) -> None:
+        if not self.settings.enable_user_voice_clone:
+            await self._send_voice_clone_notice(ctx)
+            return
+        attachments = list(getattr(ctx.message, "attachments", None) or [])
+        if not attachments:
+            await ctx.send(embed=await asyncio.to_thread(self._build_voice_clone_guide_embed, ctx.author.id))
+            return
+        await self._handle_clone_submission(
+            ctx,
+            "",
+            attachments[0],
+            structured_transcript=transcript,
+            structured_name=name,
+            structured_slot=slot,
+            structured_request_public=request_public,
+        )
+
     async def _handle_clone_submission(
         self,
         ctx: commands.Context,
         raw: str,
         attachment: discord.Attachment,
+        *,
+        structured_transcript: Optional[str] = None,
+        structured_name: str = "",
+        structured_slot: Optional[int] = None,
+        structured_request_public: bool = False,
     ) -> None:
         async with self._get_clone_user_lock(ctx.author.id):
             if not self.synthesizer.is_f5_configured:
@@ -390,9 +426,28 @@ class CloneSubmissionMixin:
                         return
 
             user_clones = await asyncio.to_thread(tts_engine.list_user_clones, user_id=ctx.author.id)
-            slot, voice_name, raw_prompt, request_public = self._parse_clone_submission_args(
-                raw, user_clones, getattr(ctx.author, "display_name", f"User{ctx.author.id}")
-            )
+            fallback_name = getattr(ctx.author, "display_name", f"User{ctx.author.id}")
+            if structured_transcript is not None:
+                max_slots = self.settings.tts_clone_max_per_user
+                if structured_slot is not None:
+                    chosen_slot = int(structured_slot)
+                    if not (1 <= chosen_slot <= max_slots):
+                        await ctx.send(f"❌ 槽位編號必須介於 1～{max_slots} 之間。")
+                        return
+                    slot = chosen_slot
+                else:
+                    used_slots = {int(c["slot"]) for c in user_clones}
+                    slot = next((s for s in range(1, max_slots + 1) if s not in used_slots), 1)
+                voice_name = tts_engine.sanitize_clone_voice_name(
+                    structured_name,
+                    fallback=f"{fallback_name} #{slot}",
+                )
+                raw_prompt = str(structured_transcript).strip()
+                request_public = bool(structured_request_public)
+            else:
+                slot, voice_name, raw_prompt, request_public = self._parse_clone_submission_args(
+                    raw, user_clones, fallback_name
+                )
             overwriting = any(int(c["slot"]) == slot for c in user_clones)
             if not overwriting:
                 total_clones = await asyncio.to_thread(tts_engine.count_total_user_clones)

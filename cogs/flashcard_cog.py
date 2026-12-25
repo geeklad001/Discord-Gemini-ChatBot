@@ -88,6 +88,7 @@ class FlashcardCog(commands.Cog):
         self.logger = logger
         self.active_quiz_channels: set[int] = set()
         self.learning_posts: Optional[DailyLearningView] = None
+        self._prep_cursor_channel_id: Optional[int] = None
 
     async def cog_load(self) -> None:
         if not self.daily_push_loop.is_running():
@@ -209,15 +210,27 @@ class FlashcardCog(commands.Cog):
         except Exception:
             self.logger.exception("無法讀取教材排程，下輪重試")
             return
+        if not schedules:
+            return
+        ordered = sorted(schedules, key=lambda s: int(s["channel_id"]))
+        cursor = getattr(self, "_prep_cursor_channel_id", None)
+        if cursor is not None:
+            start_idx = next(
+                (i for i, s in enumerate(ordered) if int(s["channel_id"]) > int(cursor)),
+                0,
+            )
+            ordered = ordered[start_idx:] + ordered[:start_idx]
         today = datetime.now(flashcard_engine.TZ_TAIPEI).date()
-        for schedule in schedules:
+        for schedule in ordered:
             if not schedule["ai_enabled"]:
                 continue
+            cid = int(schedule["channel_id"])
             try:
                 plans = await asyncio.to_thread(flashcard_learning.get_missing_plans, schedule, today)
                 remaining, known = await asyncio.to_thread(flashcard_learning.generation_seed, schedule)
             except Exception:
                 self.logger.exception("無法準備教材，略過頻道 %s", schedule["channel_id"])
+                self._prep_cursor_channel_id = cid
                 continue
             replenish = remaining < schedule["new_count"] * 3
             if not plans and not replenish:
@@ -267,7 +280,10 @@ class FlashcardCog(commands.Cog):
                 return
             except Exception as exc:
                 self.logger.warning("日語例句預備失敗 (channel_id=%s): %s", schedule["channel_id"], exc)
-            # One low-priority request per tick.
+                self._prep_cursor_channel_id = cid
+                continue
+            # One low-priority request per tick; advance cursor so next tick starts at the next channel.
+            self._prep_cursor_channel_id = cid
             return
 
     @learning_prep_loop.before_loop

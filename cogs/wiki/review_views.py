@@ -232,20 +232,49 @@ class WikiPendingReviewView(GuardedView):
         sub = self.submissions[self.idx]
         reviewer_name = getattr(interaction.user, "display_name", str(interaction.user))
         reviewer_id = getattr(interaction.user, "id", 0) or 0
-        res = await asyncio.to_thread(
-            _get_game_wiki_engine().approve_wiki_pending_submission,
-            int(sub["id"]),
-            reviewer_id=reviewer_id,
-            reviewer_name=reviewer_name,
-        )
+        deferred = False
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+            deferred = True
+        try:
+            res = await asyncio.to_thread(
+                _get_game_wiki_engine().approve_wiki_pending_submission,
+                int(sub["id"]),
+                reviewer_id=reviewer_id,
+                reviewer_name=reviewer_name,
+            )
+        except Exception as exc:
+            err_msg = f"⚠️ 寫入知識庫失敗：{exc}"
+            if deferred:
+                await interaction.followup.send(err_msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(err_msg, ephemeral=True)
+            return
         if not res.get("success"):
-            await interaction.response.send_message(f"⚠️ {res.get('error', '核准失敗。')}", ephemeral=True)
+            err_msg = f"⚠️ {res.get('error', '核准失敗。')}"
+            if deferred:
+                await interaction.followup.send(err_msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(err_msg, ephemeral=True)
             return
 
         applied = res.get("applied_entries") or []
         ids_text = "、".join(f"`{e['id']}`" for e in applied[:6]) or "`(已寫入)`"
         await self.reload_from_db()
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        if deferred:
+            target_msg = self.message or getattr(interaction, "message", None)
+            if target_msg is not None and hasattr(target_msg, "edit"):
+                try:
+                    await target_msg.edit(embed=self.build_embed(), view=self)
+                except Exception:
+                    pass
+            elif hasattr(interaction, "edit_original_response"):
+                try:
+                    await interaction.edit_original_response(embed=self.build_embed(), view=self)
+                except Exception:
+                    pass
+        else:
+            await interaction.response.edit_message(embed=self.build_embed(), view=self)
         await interaction.followup.send(
             f"✅ 已核准提案 `#{sub['id']}` 並寫入熱重載生效：{ids_text}",
             ephemeral=True,

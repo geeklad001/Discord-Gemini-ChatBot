@@ -22,6 +22,10 @@ from engines.tts.catalog import (
 logger = logging.getLogger("DiscordGeminiBot.tts")
 
 
+class F5VoiceRevokedError(PermissionError):
+    """Raised when a previously referenced F5-TTS voice is missing, removed, or no longer authorized."""
+
+
 class F5TtsClient:
     """Async HTTP client managing lazy loop-aware ClientSession, cooldown state, and F5 endpoints."""
 
@@ -229,7 +233,7 @@ class F5TtsClient:
                     break
                 return str(item.get("revision") or "")
         self.invalidate_voice_cache(raw_id)
-        raise PermissionError("此聲線已移除或無權使用")
+        raise F5VoiceRevokedError("此聲線已移除或無權使用")
 
     async def unload_f5_model(self) -> Optional[dict[str, Any]]:
         if not self.is_f5_configured:

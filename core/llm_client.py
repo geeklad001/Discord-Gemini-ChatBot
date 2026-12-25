@@ -303,12 +303,31 @@ def get_active_model_cooldowns() -> dict[str, float]:
     return {m: round(until - now, 1) for m, until in _MODEL_COOLDOWN_UNTIL.items()}
 
 
+_RATE_LIMIT_RE = re.compile(
+    r"(?:RESOURCE_EXHAUSTED|RATE[_\s-]?LIMIT|TOO MANY REQUESTS|QUOTA|"
+    r"(?:HTTP|STATUS(?:[_\s]+CODE)?|CODE|ERROR)\s*[:=]?\s*429(?![0-9])|"
+    r"(?<![0-9])429\s+(?:TOO MANY REQUESTS|RESOURCE_EXHAUSTED|RATE[_\s-]?LIMIT))"
+)
+_NOT_FOUND_RE = re.compile(
+    r"(?:NOT[_\s-]?FOUND|"
+    r"(?:HTTP|STATUS(?:[_\s]+CODE)?|CODE|ERROR)\s*[:=]?\s*404(?![0-9])|"
+    r"(?<![0-9])404\s+NOT[_\s-]?FOUND)"
+)
+
+
+def has_llm_backend(gemini_client: Any, settings: Optional[BotSettings]) -> bool:
+    """Return True when either a Gemini client or an OpenAI-compatible base URL is configured."""
+    if gemini_client is not None:
+        return True
+    return bool(str(getattr(settings, "openai_base_url", "") or "").strip())
+
+
 def _is_rate_limit_error(err: Exception) -> bool:
     code = getattr(err, "code", None) or getattr(err, "status_code", None)
     if code == 429:
         return True
     msg = str(err).upper()
-    return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "RATE_LIMIT" in msg or "QUOTA" in msg
+    return bool(_RATE_LIMIT_RE.search(msg))
 
 
 def _is_not_found_error(err: Exception) -> bool:
@@ -316,19 +335,19 @@ def _is_not_found_error(err: Exception) -> bool:
     if code == 404:
         return True
     msg = str(err).upper()
-    return "404" in msg or "NOT_FOUND" in msg
+    return bool(_NOT_FOUND_RE.search(msg))
 
 
 def _is_permanent_model_error(err: Exception) -> bool:
     code = getattr(err, "code", None) or getattr(err, "status_code", None)
     if code in (400, 401, 403, 404, 422):
         return True
+    if _is_not_found_error(err):
+        return True
     msg = str(err).upper()
     return any(
         tok in msg
         for tok in (
-            "404",
-            "NOT_FOUND",
             "400 INVALID_ARGUMENT",
             "INVALID_ARGUMENT",
             "PERMISSION_DENIED",

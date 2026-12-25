@@ -6,7 +6,7 @@ from typing import Optional
 import discord
 from discord.ext import commands
 
-from core.config import truncate_embed_text
+from core.config import is_bot_owner, truncate_embed_text
 from engines import safety_guardrail
 
 from ._deps import get_assistant_db, get_chat_pipeline
@@ -84,14 +84,19 @@ class AssistantMemoryMixin:
                 )
                 return
 
-        is_mod_or_owner = await self._has_community_mod_or_owner(ctx)
+        guild_id = int(getattr(getattr(ctx, "guild", None), "id", 0) or 0)
+        owner_flag = await is_bot_owner(self.bot, self.settings, ctx.author)
+        is_mod_or_owner = True if owner_flag else await self._has_community_mod_or_owner(ctx)
         res = await asyncio.to_thread(
             assistant_db.save_memory,
             clean_mem,
             user_name=ctx.author.display_name,
             user_id=ctx.author.id,
+            guild_id=guild_id,
             scope=target_scope,
             is_admin_or_owner=is_mod_or_owner,
+            requester_guild_id=guild_id,
+            is_bot_owner=owner_flag,
             enable_japanese_mode=self.settings.enable_japanese_mode,
         )
         scope_label = (
@@ -257,14 +262,19 @@ class AssistantMemoryMixin:
                     )
                     return
 
-            is_mod_or_owner = await self._has_community_mod_or_owner(ctx)
+            guild_id = int(getattr(getattr(ctx, "guild", None), "id", 0) or 0)
+            owner_flag = await is_bot_owner(self.bot, self.settings, ctx.author)
+            is_mod_or_owner = True if owner_flag else await self._has_community_mod_or_owner(ctx)
             res = await asyncio.to_thread(
                 assistant_db.save_memory,
                 new_content,
                 user_name=ctx.author.display_name,
                 user_id=ctx.author.id,
+                guild_id=guild_id,
                 replace_id=mid,
                 is_admin_or_owner=is_mod_or_owner,
+                requester_guild_id=guild_id,
+                is_bot_owner=owner_flag,
                 enable_japanese_mode=self.settings.enable_japanese_mode,
             )
             if res.get("ok"):
@@ -291,13 +301,17 @@ class AssistantMemoryMixin:
                 await ctx.send("❓ 請輸入要刪除的記憶編號，例如：`/memory del memory_id:1`", allowed_mentions=no_mention)
                 return
             mid = int(id_tok)
-            is_mod_or_owner = await self._has_community_mod_or_owner(ctx)
+            guild_id = int(getattr(getattr(ctx, "guild", None), "id", 0) or 0)
+            owner_flag = await is_bot_owner(self.bot, self.settings, ctx.author)
+            is_mod_or_owner = True if owner_flag else await self._has_community_mod_or_owner(ctx)
             ok, msg, deleted_row = await asyncio.to_thread(
                 assistant_db.delete_memory_with_permission,
                 mid,
                 requester_id=ctx.author.id,
                 requester_name=ctx.author.display_name,
                 is_admin_or_owner=is_mod_or_owner,
+                requester_guild_id=guild_id,
+                is_bot_owner=owner_flag,
                 enable_japanese_mode=self.settings.enable_japanese_mode,
             )
             if ok:

@@ -27,7 +27,7 @@ from engines import tournament_engine, video_engine
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _CHANNEL_REF_RE = re.compile(r"(?:<#(\d+)>|^(\d{15,22})$)")
 _USER_REF_RE = re.compile(r"<@!?(\d+)>|\b(\d{15,22})\b")
-_MSG_LINK_RE = re.compile(r"(?:https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/channels/\d+/(\d+)/(\d+)|^(\d{15,22})$)")
+_MSG_LINK_RE = re.compile(r"(?:https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)|^(\d{15,22})$)")
 _TEAM_NAME_LINE_RE = re.compile(r"(?:^|\n)\s*(?:隊名|隊伍名稱|隊伍|team)\s*[:：]\s*([^\n]+)", re.IGNORECASE)
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
@@ -503,6 +503,32 @@ class TournamentCog(commands.Cog):
                 else:
                     name_tokens.append(tok)
             t_name = " ".join(name_tokens).strip() or "進擊的殭屍 EP2 社群衝分賽"
+            guild_obj = getattr(ctx, "guild", None)
+            if guild_obj is not None and hasattr(guild_obj, "get_channel_or_thread"):
+                resolved_ch = guild_obj.get_channel_or_thread(sub_cid)
+                if resolved_ch is None and hasattr(self.bot, "fetch_channel"):
+                    try:
+                        fetched_ch = await self.bot.fetch_channel(sub_cid)
+                    except Exception:
+                        fetched_ch = None
+                    if (
+                        fetched_ch is not None
+                        and getattr(getattr(fetched_ch, "guild", None), "id", None) == guild_id
+                    ):
+                        resolved_ch = fetched_ch
+                if resolved_ch is None:
+                    await ctx.send(
+                        f"❌ 指定的投稿頻道 (`{sub_cid}`) 不屬於目前伺服器，無法跨伺服器綁定。",
+                        allowed_mentions=no_mention,
+                    )
+                    return
+                resolved_ch_gid = getattr(getattr(resolved_ch, "guild", None), "id", None)
+                if resolved_ch_gid is not None and resolved_ch_gid != guild_id:
+                    await ctx.send(
+                        f"❌ 指定的投稿頻道 (`{sub_cid}`) 不屬於目前伺服器，無法跨伺服器綁定。",
+                        allowed_mentions=no_mention,
+                    )
+                    return
             try:
                 tourney = await asyncio.to_thread(
                     tournament_engine.create_tournament,
@@ -582,8 +608,22 @@ class TournamentCog(commands.Cog):
             if not m:
                 await ctx.send("❓ 用法：`/tourney scan message_ref:<訊息ID或訊息連結>`", allowed_mentions=no_mention)
                 return
-            msg_cid = int(m.group(1)) if m.group(1) else int(tourney["submission_channel_id"])
-            msg_id = int(m.group(2) or m.group(3))
+            expected_sub_cid = int(tourney["submission_channel_id"])
+            url_gid = int(m.group(1)) if m.group(1) else None
+            msg_cid = int(m.group(2)) if m.group(2) else expected_sub_cid
+            msg_id = int(m.group(3) or m.group(4))
+            if url_gid is not None and guild_id > 0 and url_gid != guild_id:
+                await ctx.send(
+                    "❌ 該訊息連結屬於其他伺服器，無法跨伺服器補掃。",
+                    allowed_mentions=no_mention,
+                )
+                return
+            if msg_cid != expected_sub_cid:
+                await ctx.send(
+                    f"❌ 只能補掃本場比賽綁定的投稿頻道（<#{expected_sub_cid}>）內的訊息，無法跨頻道或跨伺服器補掃。",
+                    allowed_mentions=no_mention,
+                )
+                return
             ch = self.bot.get_channel(msg_cid) if hasattr(self.bot, "get_channel") else None
             if ch is None and hasattr(self.bot, "fetch_channel"):
                 try:
@@ -592,6 +632,13 @@ class TournamentCog(commands.Cog):
                     ch = None
             if ch is None or not hasattr(ch, "fetch_message"):
                 await ctx.send("❌ 無法存取目標頻道。", allowed_mentions=no_mention)
+                return
+            ch_guild_id = getattr(getattr(ch, "guild", None), "id", None)
+            if guild_id > 0 and ch_guild_id != guild_id:
+                await ctx.send(
+                    "❌ 目標頻道不屬於目前伺服器，無法跨伺服器補掃。",
+                    allowed_mentions=no_mention,
+                )
                 return
             try:
                 target_msg = await ch.fetch_message(msg_id)

@@ -10,7 +10,7 @@ from google.genai import types
 
 from core import zh_converter
 from core.config import BotSettings
-from core.llm_client import generate_with_fallback, get_safety_settings, has_visible_text
+from core.llm_client import generate_with_fallback, get_safety_settings, has_llm_backend, has_visible_text
 from engines import assistant_db
 
 _inflight_channels: set[int] = set()
@@ -244,7 +244,7 @@ def schedule_channel_summary_refresh(
     logger: Optional[logging.Logger] = None,
 ) -> bool:
     """Debounced, single-flight background trigger for refreshing a channel's rolling summary."""
-    if not settings.enable_rolling_summary or gemini_client is None or not channel_id:
+    if not settings.enable_rolling_summary or not has_llm_backend(gemini_client, settings) or not channel_id:
         return False
     if channel_id in _inflight_channels:
         return False

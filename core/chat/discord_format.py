@@ -142,9 +142,12 @@ def split_discord_messages(text: str) -> Iterator[str]:
             piece = _wrap(opener, segment, closer)
             combined = f"{pending}\n{piece}" if pending else piece
             if discord_length(combined) > _LIMIT:
-                yield pending.strip()
+                chunk = pending.strip()
+                if chunk:
+                    yield chunk
                 pending = piece
             else:
                 pending = combined
-    if pending:
-        yield pending.strip()
+    tail = pending.strip()
+    if tail:
+        yield tail

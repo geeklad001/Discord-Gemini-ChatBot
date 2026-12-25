@@ -80,6 +80,7 @@ class WikiSearchView(GuardedView):
         timeout: float = 180.0,
         enable_safety_guardrail: bool = True,
         enable_japanese_mode: bool = False,
+        prefetched_images: Optional[dict[str, list[dict]]] = None,
     ):
         super().__init__(timeout=timeout)
         self.query = query
@@ -93,8 +94,14 @@ class WikiSearchView(GuardedView):
         self.full_subpage = 0
         self.enable_safety_guardrail = enable_safety_guardrail
         self.enable_japanese_mode = enable_japanese_mode
+        self._prefetched_images: dict[str, list[dict]] = dict(prefetched_images or {})
         self.message: Optional[discord.Message] = None
-        self._rebuild_items()
+        initial_entry_images = (
+            self._prefetched_images.get(self.entries[self.idx]["id"])
+            if self.entries
+            else None
+        )
+        self._rebuild_items(entry_images=initial_entry_images)
 
     def build_embed(self) -> discord.Embed:
         return _build_wiki_entry_embed(
@@ -116,7 +123,7 @@ class WikiSearchView(GuardedView):
         pages = _split_long_text_pages(full_body, page_size=3200) if was_focused else [full_body]
         return was_focused, len(pages)
 
-    def _rebuild_items(self) -> None:
+    def _rebuild_items(self, *, entry_images: Optional[list[dict]] = None) -> None:
         self.clear_items()
         if not self.entries:
             return
@@ -215,7 +222,12 @@ class WikiSearchView(GuardedView):
         self.add_item(edit_btn)
 
         current_entry = self.entries[self.idx]
-        entry_images = _get_game_wiki_engine().get_wiki_images_for_entry(current_entry["id"])
+        if entry_images is None:
+            if current_entry["id"] in self._prefetched_images:
+                entry_images = self._prefetched_images[current_entry["id"]]
+            else:
+                entry_images = _get_game_wiki_engine().get_wiki_images_for_entry(current_entry["id"])
+                self._prefetched_images[current_entry["id"]] = entry_images
         if entry_images:
             cite_btn = discord.ui.Button(
                 label=f"🖼️ 引用攻略圖 ({len(entry_images)})",
@@ -226,7 +238,15 @@ class WikiSearchView(GuardedView):
             self.add_item(cite_btn)
 
     async def _refresh(self, interaction: discord.Interaction) -> None:
-        self._rebuild_items()
+        entry_images: list[dict] = []
+        if self.entries:
+            entry_id = self.entries[self.idx]["id"]
+            entry_images = await asyncio.to_thread(
+                _get_game_wiki_engine().get_wiki_images_for_entry,
+                entry_id,
+            )
+            self._prefetched_images[entry_id] = entry_images
+        self._rebuild_items(entry_images=entry_images)
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
     async def _on_select_entry(self, interaction: discord.Interaction) -> None:
@@ -282,7 +302,10 @@ class WikiSearchView(GuardedView):
             await interaction.response.send_message("⚠️ 目前沒有可引用的條目。", ephemeral=True)
             return
         entry = self.entries[self.idx]
-        entry_images = _get_game_wiki_engine().get_wiki_images_for_entry(entry["id"])
+        entry_images = await asyncio.to_thread(
+            _get_game_wiki_engine().get_wiki_images_for_entry,
+            entry["id"],
+        )
         if not entry_images:
             await interaction.response.send_message("⚠️ 此條目目前沒有可引用的攻略圖。", ephemeral=True)
             return
@@ -417,7 +440,7 @@ class WikiBrowseView(GuardedView):
         )
         return embed
 
-    def _rebuild_items(self) -> None:
+    def _rebuild_items(self, *, entry_images: Optional[list[dict]] = None) -> None:
         self.clear_items()
         if self.categories:
             cat_options = [
@@ -525,6 +548,11 @@ class WikiBrowseView(GuardedView):
                 for e in page_entries
             }
         )
+        selected_entry = page_entries[offset]
+        prefetched_images = await asyncio.to_thread(
+            wiki_engine.get_wiki_images_for_entry,
+            selected_entry["id"],
+        )
         search_view = WikiSearchView(
             query=cat_label,
             entries=page_entries,
@@ -533,6 +561,7 @@ class WikiBrowseView(GuardedView):
             timeout=self.timeout,
             enable_safety_guardrail=self.enable_safety_guardrail,
             enable_japanese_mode=self.enable_japanese_mode,
+            prefetched_images={selected_entry["id"]: prefetched_images},
         )
         target_msg = self.message
         search_view.message = target_msg

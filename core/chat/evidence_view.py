@@ -37,7 +37,7 @@ def _plain(text: str, limit: int) -> str:
     return discord.utils.escape_markdown(text, ignore_links=False)
 
 
-def _resource_row(source: OnlineSource, *, shared_status: bool) -> str:
+def _resource_row(source: OnlineSource, *, shared_status: bool, cited: bool = False) -> str:
     kind = _KINDS.get(source.kind, _KINDS["other"])
     title = _plain(source.title, 72)
     status = _STATES.get(source.availability, _STATES["unchecked"])
@@ -59,7 +59,8 @@ def _resource_row(source: OnlineSource, *, shared_status: bool) -> str:
         status += f"（{checked} 檢查）"
     if shared_status and url:
         status = ""
-    meta = [_plain(source.platform, 40), _plain(source.published_at, 16), status]
+    cited_tag = "⭐ 本則回覆引用" if cited else ""
+    meta = [cited_tag, _plain(source.platform, 40), _plain(source.published_at, 16), status]
     lines = [f"{kind} · **{title}**", " · ".join(filter(None, meta))]
     summary = _plain(source.summary, 120)
     if summary:
@@ -73,7 +74,7 @@ def evidence_pages(trace: Evidence) -> list[discord.Embed]:
     shared_status = len(sources) > 1 and all(s.url and s.availability == "unchecked" for s in sources)
     chunks = [[]]
     for source in sources:
-        row = _resource_row(source, shared_status=shared_status)
+        row = _resource_row(source, shared_status=shared_status, cited=trace.is_cited(source))
         if len(chunks[-1]) == 5 or len("\n\n".join([*chunks[-1], row]).encode("utf-16-le")) > 8192:
             chunks.append([])
         chunks[-1].append(row)
@@ -81,7 +82,7 @@ def evidence_pages(trace: Evidence) -> list[discord.Embed]:
     footer = f"共 {len(sources)} 筆"
     if shared_status:
         footer += " · 連結尚未驗證"
-    if any(ref.volatile for ref in trace.entries.values()):
+    if any(ref.volatile for ref in trace.active_entries.values()):
         footer += " · 部分內容可能隨遊戲版本變動"
     pages = []
     for index, rows in enumerate(chunks, 1):

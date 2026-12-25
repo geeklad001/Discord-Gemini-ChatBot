@@ -510,6 +510,61 @@ class TestAutoRagBudget(unittest.TestCase):
             self.assertIs(scores[0][1], hotfix)
             self.assertIs(scores[1][1], expected)
 
+    def test_filler_stripping_and_no_de_direct_keyword_matching(self):
+        from engines.game_wiki import nlp, search
+
+        self.assertEqual(nlp._strip_query_filler("可以跟我說一下台服的歷史嗎"), "台服的歷史")
+        self.assertEqual(nlp._strip_query_filler("請問一下可以告訴我台服什麼時候關服嗎"), "台服什麼時候關服")
+
+        with tempfile.TemporaryDirectory() as tmp_hist:
+            pdir = Path(tmp_hist) / "hist_pack"
+            wdir = pdir / "wiki"
+            wdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "wiki_pack.json").write_text(
+                json.dumps(
+                    {
+                        "pack_name": "歷史測試百科",
+                        "display_title": "歷史測試百科",
+                        "domain_triggers": ["台服歷史"],
+                        "generic_keywords": ["台服", "攻略", "模式"],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (wdir / "history.md").write_text(
+                """---
+id: hist_tw_launch
+category: lore
+name_zh: 台服開服大事記
+updated_at: 2026-12-25
+keywords: [台服歷史, 台服開服]
+---
+【《測試》】
+- 台服於 2017 年開服。
+
+---
+id: random_noise_history
+category: lore
+name_zh: 舊版活動紀錄
+updated_at: 2026-12-25
+keywords: [舊版活動]
+---
+【《測試》】
+- 本活動在台服留有早期歷史紀錄與歷史統計。
+""",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"GAME_WIKI_DIR": str(pdir)}):
+                game_wiki_engine.load_wiki_entries(force_reload=True)
+                res = search.search_wiki_entries("可以跟我說一下台服的歷史嗎", max_lore=3)
+                self.assertTrue(res["lore_hits"])
+                self.assertEqual(res["lore_hits"][0]["id"], "hist_tw_launch")
+                self.assertIn("hist_tw_launch", res.get("entry_scores") or {})
+                self.assertGreater(res["entry_scores"]["hist_tw_launch"], res["entry_scores"].get("random_noise_history", 0.0))
+
+        game_wiki_engine.load_wiki_entries(force_reload=True)
+
 
 if __name__ == "__main__":
     unittest.main()

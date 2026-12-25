@@ -269,6 +269,7 @@ async def handle_general_chat(
                     existing_summary=active_summary,
                     logger=logger,
                 )
+            trace.align_with_reply(reply_text, query_text=getattr(message, "clean_content", "") or "")
             evidence_view = attach_evidence(trace)
             if evidence_view is None:
                 sent_with_any = await flush_fn(
@@ -483,6 +484,7 @@ async def handle_japanese_learning_chat(
                     except Exception:
                         save_view = None
 
+            trace.align_with_reply(reply_text, query_text=getattr(message, "clean_content", "") or "")
             save_view = attach_evidence(trace, save_view)
             is_tts_origin = bool(
                 route.paired and message.channel.id == settings.tts_channel_id
@@ -699,6 +701,7 @@ async def continue_rpg_after_dice_roll(
                 bot=bot,
             )
 
+        trace.align_with_reply(reply_text, query_text=synth_text)
         evidence_view = attach_evidence(trace)
         target_main_channel = route.main or channel
         if pending_rpg_checks and evidence_view is None:

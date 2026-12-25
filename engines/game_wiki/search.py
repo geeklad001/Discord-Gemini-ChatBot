@@ -95,8 +95,10 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
     query_ctx: dict = {
         "text_lower": text_lower,
         "text_compact": text_compact,
+        "text_no_de": text_compact.replace("的", ""),
         "core_tokens": core_tokens,
         "query_subterms": query_subterms,
+        "query_subterms_lower": frozenset(st.lower() for st in query_subterms),
         "token_groups": token_groups,
         "expanded_alias_set": expanded_alias_set,
         "query_synonyms_lower": query_synonyms_lower,
@@ -131,7 +133,9 @@ def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, i
     """比對條目 ID、預計算關鍵字與同義詞群組分數。"""
     text_lower = query_ctx["text_lower"]
     text_compact = query_ctx["text_compact"]
+    text_no_de = query_ctx.get("text_no_de") or text_compact.replace("的", "")
     core_tokens = query_ctx["core_tokens"]
+    query_subterms_lower = query_ctx.get("query_subterms_lower") or frozenset()
     token_groups = query_ctx["token_groups"]
     expanded_alias_set = query_ctx["expanded_alias_set"]
     extra_boost_keywords = query_ctx["extra_boost_keywords"]
@@ -184,9 +188,18 @@ def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, i
                     matched_specific_kws += 1
             continue
 
+        kw_no_de = kw_compact.replace("的", "")
         is_direct_hit = (
             kw_l in text_lower
             or (len(kw_compact) >= 2 and kw_compact in text_compact)
+            or (
+                not is_generic_kw
+                and len(kw_compact) >= 3
+                and (
+                    kw_compact in query_subterms_lower
+                    or (len(kw_no_de) >= 4 and kw_no_de in text_no_de)
+                )
+            )
             or kw_l in expanded_alias_set
             or kw_compact in expanded_alias_set
         )
@@ -613,6 +626,7 @@ def search_wiki_entries(
             "related_hits": [],
             "dynamic_notes": [],
             "max_specific_score": 0.0,
+            "entry_scores": {},
         }
 
     focused = focused_wiki_entry(query_text, recent_context_text, entries=entries) if max_lore > 0 else None
@@ -620,6 +634,7 @@ def search_wiki_entries(
         return {
             "slang_hits": [], "lore_hits": [focused], "ranked_hits": [focused],
             "related_hits": [], "dynamic_notes": [], "max_specific_score": 1.0,
+            "entry_scores": {focused["id"]: 100.0},
         }
 
     query_ctx = _prepare_search_query(query_text, allow_bare_chapter_disambig)
@@ -680,6 +695,8 @@ def search_wiki_entries(
 
     related_hits = _expand_lightrag_relations(slang_hits, lore_hits, by_id) if expand_lightrag else []
 
+    entry_scores = {item["id"]: float(score) for score, item in (scored_slang + scored_lore)}
+
     return {
         "slang_hits": slang_hits,
         "lore_hits": lore_hits,
@@ -687,6 +704,7 @@ def search_wiki_entries(
         "related_hits": related_hits,
         "dynamic_notes": query_ctx["dynamic_notes"],
         "max_specific_score": max_specific_score,
+        "entry_scores": entry_scores,
     }
 
 

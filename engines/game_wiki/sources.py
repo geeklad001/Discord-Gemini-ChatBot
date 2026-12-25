@@ -34,6 +34,7 @@ _PLATFORMS = {
     "discord.com": ("Discord", "guide"),
     "notion.site": ("Notion", "guide"),
     "notion.com": ("Notion", "guide"),
+    "gnn.gamer.com.tw": ("巴哈姆特 GNN", "other"),
 }
 _KINDS = {"other", "official_notice", "community_guide", "encyclopedia", "video", "guide"}
 _STATES = {"unchecked", "available", "restricted", "temporary", "removed"}
@@ -119,7 +120,7 @@ def resolve_sources(entry: dict, visible: tuple[str, ...], catalog: dict[str, di
             if summary == f"相關主題：{topic}":
                 summary = ""
         # Remove redundant type icons already supplied by the panel.
-        title = re.sub(r"^(?:🎬|☕|📘|🔗|▶|💬)️?\s*", "", title)
+        title = re.sub(r"^(?:🎬|☕|📘|🔗|▶|💬|📰|📖|📺|📄)️?\s*", "", title)
         category = _clean(row.get("type"))
         state = _clean(row.get("availability"))
         result.append(OnlineSource(

@@ -167,3 +167,158 @@ class References(unittest.IsolatedAsyncioTestCase):
         self.assertIn("間接", self.trace.status)
         self.trace.record(dict(self.entry, id="two", supersedes=["one"]), "lookup", "內容")
         self.assertIn("差異", self.trace.status)
+
+    async def test_align_with_reply_prioritizes_lookup_and_drops_unrelated_rag_and_related(self):
+        noisy_rag = dict(
+            id="noise_leveling",
+            name_zh="重啟9999練等貼紙",
+            keywords=["9999", "練等", "貼紙"],
+            freshness="volatile",
+            updated_at="2026-12",
+            source="Naver Cafe (11111111)",
+            resource_links=["練等貼紙｜https://cafe.naver.com/onimobile/11111111"],
+            body="介紹 9999 練等貼紙與覺醒賽季機制。",
+        )
+        noisy_rel = dict(
+            id="noise_xmas_rel",
+            name_zh="聖誕次元列車擴充",
+            keywords=["次元列車", "聖誕翅膀"],
+            freshness="volatile",
+            updated_at="2026-12",
+            source="Naver Cafe (22222222)",
+            resource_links=["聖誕擴充｜https://cafe.naver.com/onimobile/22222222"],
+            body="2019 聖誕翅膀與雪花村。",
+        )
+        real_launch = dict(
+            id="hist_tw_launch",
+            name_zh="台服開服與營運大事記",
+            keywords=["台服開服", "LINE代理", "黑色廚房"],
+            freshness="stable",
+            updated_at="2026-12-25",
+            source="巴哈姆特GNN",
+            resource_links=[
+                "📰 GNN 開服報導(150793)｜https://gnn.gamer.com.tw/detail.php?sn=150793",
+                "📘 台服官方FB｜https://www.facebook.com/example_tw/posts/12345",
+            ],
+            body="2017-08-08 由 LINE 代理開服，9 月推出黑色廚房。",
+        )
+        real_close = dict(
+            id="hist_tw_close",
+            name_zh="台服關服與後續動向",
+            keywords=["台服關服", "2018-12-18", "韓服轉移"],
+            freshness="stable",
+            updated_at="2026-12-25",
+            source="Namuwiki",
+            resource_links=["📖 Namuwiki 主條目｜https://namu.wiki/w/example_game"],
+            body="於 2018-12-18 停服關服，多數玩家進行韓服轉移。",
+        )
+
+        self.trace.record(noisy_rag, "lore", f"{noisy_rag['body']}\nhttps://cafe.naver.com/onimobile/11111111", score=6.7)
+        self.trace.record(noisy_rel, "related", f"{noisy_rel['body']}\nhttps://cafe.naver.com/onimobile/22222222", score=0.0)
+        self.trace.record(
+            real_launch,
+            "lookup",
+            f"{real_launch['body']}\nhttps://gnn.gamer.com.tw/detail.php?sn=150793 https://www.facebook.com/example_tw/posts/12345",
+            score=42.0,
+        )
+        self.trace.record(real_close, "lookup", f"{real_close['body']}\nhttps://namu.wiki/w/example_game", score=40.0)
+
+        reply = (
+            "台服於 2017-08-08 由 LINE 代理開服（報導：https://gnn.gamer.com.tw/detail.php?sn=150793），"
+            "後續推出黑色廚房，並於 2018-12-18 關服停運，不少玩家選擇韓服轉移。"
+        )
+        self.trace.align_with_reply(reply, query_text="可以跟我說一下台服的歷史嗎")
+
+        # Raw entries remain intact for offline diagnostics, while active resources drop noise.
+        self.assertEqual(len(self.trace.entries), 4)
+        self.assertEqual(list(self.trace.active_entries), ["hist_tw_launch", "hist_tw_close"])
+        urls = self.trace.sources
+        self.assertEqual(urls[0], "https://gnn.gamer.com.tw/detail.php?sn=150793")
+        self.assertIn("https://namu.wiki/w/example_game", urls)
+        self.assertNotIn("https://cafe.naver.com/onimobile/11111111", urls)
+        self.assertNotIn("https://cafe.naver.com/onimobile/22222222", urls)
+
+        # Platform formatting, duplicate icon stripping, cited badge, and volatile footer reflect active entries only.
+        pages = evidence_pages(self.trace)
+        self.assertEqual(len(pages), 1)
+        desc = pages[0].description
+        self.assertIn("⭐ 本則回覆引用", desc)
+        self.assertIn("巴哈姆特 GNN", desc)
+        self.assertIn("GNN 開服報導(150793)", desc)
+        self.assertNotIn("📰", desc)
+        self.assertNotIn("部分內容可能隨遊戲版本變動", pages[0].footer.text)
+
+    async def test_align_with_reply_drops_unrelated_urls_when_matched_entry_has_no_urls(self):
+        matched_no_url = dict(
+            id="card_table_only",
+            name_zh="冰桶強化卡表",
+            keywords=["冰桶", "力量提升", "有力支援", "沙灘派對"],
+            updated_at="2026-12",
+            source="本地卡表",
+            body="- 稀有｜力量提升｜攻擊力提升\n- 稀有｜有力支援｜隊友增傷\n- 傳奇｜沙灘派對｜範圍增傷",
+        )
+        unrelated_with_urls = dict(
+            id="unrelated_rk_videos",
+            name_zh="極限刷分影片總集",
+            keywords=["刷分影片", "極限打榜", "煙霧戰術"],
+            updated_at="2026-12",
+            source="YouTube",
+            resource_links=[f"刷分影片{i}｜https://www.youtube.com/watch?v=vid0000000{i}" for i in range(5)],
+            body="收錄多支極限打榜與煙霧戰術影片。",
+        )
+        self.trace.record(matched_no_url, "lore", matched_no_url["body"], score=42.0)
+        self.trace.record(
+            unrelated_with_urls,
+            "lore",
+            unrelated_with_urls["body"] + " " + " ".join(f"https://www.youtube.com/watch?v=vid0000000{i}" for i in range(5)),
+            score=30.0,
+        )
+        self.trace.align_with_reply("冰桶建議優先點力量提升、有力支援與沙灘派對來強化隊友輸出。")
+
+        self.assertEqual(list(self.trace.active_entries), ["card_table_only"])
+        self.assertEqual(self.trace.sources, [])
+        self.assertIn("直接", self.trace.status)
+        self.assertEqual(evidence_embed(self.trace).description, "本回合沒有可列出的線上連結或文章編號。")
+
+    async def test_align_with_reply_does_not_pull_secondary_entry_for_already_covered_citation(self):
+        primary = dict(
+            id="farm_99_primary",
+            name_zh="重啟99攻略",
+            keywords=["99攻略", "3滅1弓", "9999", "刷礦"],
+            updated_at="2026-12",
+            source="Naver Cafe (17116490)",
+            resource_links=[
+                "Cafe 99攻略｜https://cafe.naver.com/onimobile/17116490",
+                "99實戰｜https://www.youtube.com/watch?v=vidprimary1",
+            ],
+            body="重啟 99攻略使用 3滅1弓 在普通難度快速刷礦 9999 分。",
+        )
+        secondary = dict(
+            id="rift_metrics_secondary",
+            name_zh="裂隙關卡統計表",
+            keywords=["無人機", "統計表", "全圖路線"],
+            updated_at="2026-12",
+            source="Naver Cafe (17116490)",
+            resource_links=[
+                "Cafe 99攻略｜https://cafe.naver.com/onimobile/17116490",
+                "無關路線｜https://cafe.naver.com/onimobile/99998888",
+            ],
+            body="列出無人機與各關卡統計表資訊。",
+        )
+        self.trace.record(
+            primary,
+            "lore",
+            f"{primary['body']}\nhttps://cafe.naver.com/onimobile/17116490 https://www.youtube.com/watch?v=vidprimary1",
+            score=110.0,
+        )
+        self.trace.record(
+            secondary,
+            "lore",
+            f"{secondary['body']}\nhttps://cafe.naver.com/onimobile/17116490 https://cafe.naver.com/onimobile/99998888",
+            score=12.0,
+        )
+        self.trace.align_with_reply("99攻略使用 3滅1弓 快速刷礦 9999 分，可參考 Cafe 17116490。")
+
+        self.assertEqual(list(self.trace.active_entries), ["farm_99_primary"])
+        self.assertNotIn("https://cafe.naver.com/onimobile/99998888", self.trace.sources)
+        self.assertEqual(self.trace.sources[0], "https://cafe.naver.com/onimobile/17116490")

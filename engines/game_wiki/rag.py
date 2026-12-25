@@ -290,11 +290,13 @@ def _build_no_hit_rag_context(
 
 def _fit_rag_sections(
     sections: dict[str, list[dict]], titles: dict, query: str, available: int, wants_links: bool,
+    *, entry_scores: dict[str, float] | None = None,
 ) -> list[str]:
     """按完整條目調整篇幅，保留首要證據及來源，不切斷連結或社群資料邊界。"""
     comm_name = resolve_wiki_paths()["community_wiki_path"].name
     rendered: dict[str, list[str]] = {}
     entries: list[tuple[str, int, dict]] = []
+    score_map = entry_scores or {}
 
     def blocks() -> list[str]:
         result = []
@@ -309,7 +311,12 @@ def _fit_rag_sections(
         if trace is not None:
             for kind, index, entry in entries:
                 if rendered[kind][index]:
-                    trace.record(entry, kind, rendered[kind][index])
+                    trace.record(
+                        entry,
+                        kind,
+                        rendered[kind][index],
+                        score=float(score_map.get(entry.get("id", ""), 0.0)),
+                    )
         return blocks()
 
     def fits() -> bool:
@@ -331,7 +338,15 @@ def _fit_rag_sections(
                 body, _ = extract_focused_entry_body(entry, query, max_chars=300)
                 entry = {**entry, "body": body}
             entries.append((kind, index, entry))
-            replace(kind, index, entry, 2 if kind == "related" else (16 if wants_links else 3))
+            if kind == "related":
+                init_links = 2
+            elif kind == "slang":
+                init_links = 2
+            elif index == 0:
+                init_links = 16 if wants_links else 3
+            else:
+                init_links = 6 if wants_links else 2
+            replace(kind, index, entry, init_links)
 
     # 先移除延伸連結，再移除延伸條目，最後才壓縮次要命中。
     primary = "lore" if sections["lore"] else "slang"
@@ -553,6 +568,7 @@ def build_auto_rag_context(
                 "  3. 若夾雜未收錄之韓文初聲縮寫或疑似未收錄的冷門專有名詞，仍嚴禁腦補猜測，應保留原詞並坦白註明不確定該詞意思。"
             )
 
+    entry_scores = result.get("entry_scores") or {}
     if hotfix_hits:
         blocks.append(
             "\n⚡ **【群友最新實測與改版熱修補（最高優先！若與下方基礎資料衝突，請 100% 以此處最新資訊為準；"
@@ -562,7 +578,7 @@ def build_auto_rag_context(
         for e in hotfix_hits:
             entry_txt = _format_entry_for_rag(e, query_text=primary_query)
             if trace is not None:
-                trace.record(e, "hotfix", entry_txt)
+                trace.record(e, "hotfix", entry_txt, score=float(entry_scores.get(e.get("id", ""), 0.0)))
             entry_txt = entry_txt.replace("<untrusted_community_note>", "").replace("</untrusted_community_note>", "")
             blocks.append(entry_txt)
         blocks.append("</untrusted_community_note>")
@@ -591,6 +607,7 @@ def build_auto_rag_context(
     evidence = _fit_rag_sections(
         {"slang": std_slang_hits, "lore": std_lore_hits, "related": filtered_related},
         section_titles, primary_query, available, wants_links,
+        entry_scores=entry_scores,
     )
     return "\n".join(blocks + evidence + tail)
 
@@ -628,14 +645,16 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
             )
         return f"目前知識庫尚未收錄與「{q}」直接相符的「{pack_name}」條目。"
 
+    entry_scores = result.get("entry_scores") or {}
     out: list[str] = []
     for note in dynamic_notes:
         out.append(note)
-    for e in ranked_hits:
+    for idx, e in enumerate(ranked_hits):
         focused_body, _ = extract_focused_entry_body(e, q, max_chars=1200)
-        out.append(_format_entry_for_lookup({**e, "body": focused_body}, query_text=q, max_links=10))
+        link_cap = 10 if idx == 0 else (4 if idx <= 2 else 2)
+        out.append(_format_entry_for_lookup({**e, "body": focused_body}, query_text=q, max_links=link_cap))
         if trace is not None:
-            trace.record(e, "lookup", out[-1])
+            trace.record(e, "lookup", out[-1], score=float(entry_scores.get(e["id"], 0.0)))
 
     seen_ids = {e["id"] for e in ranked_hits}
     filtered_related = [
@@ -646,9 +665,9 @@ def lookup_game_wiki_tool_impl(query: str) -> str:
         out.append("\n**【延伸關聯條目】**：")
         for r in filtered_related:
             rel_body, _ = extract_focused_entry_body(r, q, max_chars=400)
-            out.append(_format_entry_for_lookup({**r, "body": rel_body}, query_text=q, max_links=4))
+            out.append(_format_entry_for_lookup({**r, "body": rel_body}, query_text=q, max_links=2))
             if trace is not None:
-                trace.record(r, "related", out[-1])
+                trace.record(r, "related", out[-1], score=float(entry_scores.get(r["id"], 0.0)))
     return "\n\n".join(out)
 
 

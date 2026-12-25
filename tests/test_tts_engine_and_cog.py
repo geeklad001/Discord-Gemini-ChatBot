@@ -2450,39 +2450,62 @@ fix_dur, steps = tts_server._compute_short_utterance_inference_params(
     ref_path, "你好這是測試參考音訊。", "那我起床。", 1.0, 16
 )
 assert steps >= 32, f"Expected steps >= 32, got {{steps}}"
-assert fix_dur is not None and fix_dur >= 6.0 + 1.5, f"Expected fix_dur >= 7.5, got {{fix_dur}}"
+assert fix_dur is not None and fix_dur >= 6.0 + 1.2, f"Expected fix_dur >= 7.2, got {{fix_dur}}"
 
-# Trim excess trailing silence while keeping >= 0.45s
+# Cross-lingual (English prompt -> short Chinese) uses a tighter budget (0.95s-1.05s for 你好。)
+en_gen_82, en_steps_82 = tts_server._compute_short_utterance_gen_seconds(
+    10.19, "Everyone in class acted like building a treehouse was easy.", "你好。", 0.82, 16
+)
+en_gen_738, _ = tts_server._compute_short_utterance_gen_seconds(
+    10.19, "Everyone in class acted like building a treehouse was easy.", "你好。", 0.738, 16
+)
+assert en_steps_82 >= 32 and 0.90 <= en_gen_82 <= 1.05, (en_gen_82, en_steps_82)
+assert 0.90 <= en_gen_738 <= 1.05, en_gen_738
+en_gen_8, _ = tts_server._compute_short_utterance_gen_seconds(
+    10.19, "Everyone in class acted like building a treehouse was easy.", "我們等一下吃什麼？", 0.82, 16
+)
+assert 2.2 <= en_gen_8 <= 2.9, en_gen_8
+
+# Trim excess trailing and leading silence while keeping >= 0.45s
 sr = 24000
 active = np.full(int(0.8 * sr), 0.2, dtype=np.float32)
 tail_sil = np.zeros(int(2.0 * sr), dtype=np.float32)
+lead_sil = np.zeros(int(1.2 * sr), dtype=np.float32)
 trimmed = tts_server._trim_excess_trailing_silence(np.concatenate([active, tail_sil]), sr)
 assert int(0.95 * sr) <= len(trimmed) <= int(1.10 * sr), len(trimmed)
 assert len(tts_server._trim_excess_trailing_silence(np.zeros(int(0.3 * sr), dtype=np.float32), sr)) == int(0.3 * sr)
+lead_trimmed = tts_server._trim_excess_leading_silence(np.concatenate([lead_sil, active]), sr)
+assert int(0.85 * sr) <= len(lead_trimmed) <= int(0.95 * sr), len(lead_trimmed)
+assert len(tts_server._trim_excess_leading_silence(active, sr)) == len(active)
+assert len(tts_server._trim_excess_leading_silence(np.zeros(int(0.3 * sr), dtype=np.float32), sr)) == int(0.3 * sr)
 
-# Wire-up check on F5ModelManager.infer_wav_bytes
+# Wire-up check on F5ModelManager.infer_wav_bytes: short utterance uses preprocessed 5s length (not 6s raw)
+from unittest.mock import patch
 mgr = tts_server.F5ModelManager(default_nfe_step=16)
 fake_engine = MagicMock()
-fake_engine.infer.return_value = (np.concatenate([active, tail_sil]), sr, None)
 mgr._engine = fake_engine
-wav_bytes = mgr.infer_wav_bytes(ref_path, "你好這是測試參考音訊", "我3點起床")
-kw = fake_engine.infer.call_args.kwargs
-assert kw["ref_text"] == "你好這是測試參考音訊。"
-assert kw["gen_text"] == "我三點起床。"
-assert kw["nfe_step"] >= 32
-assert kw["fix_duration"] >= 6.0 + 1.5
+processed = ref_path.with_name("processed.wav")
+sf.write(processed, np.full(sr * 5, 0.2, dtype=np.float32), sr)
+utils_short = MagicMock()
+utils_short.preprocess_ref_audio_text.return_value = (str(processed), "你好這是測試參考音訊。")
+utils_short.chunk_text.return_value = ["我三點起床。"]
+utils_short.infer_batch_process.return_value = iter([(np.concatenate([lead_sil, active, tail_sil]), sr, None)])
+infer_mod_short = MagicMock(utils_infer=utils_short)
+with patch.dict(sys.modules, {{"f5_tts.infer": infer_mod_short, "f5_tts.model.utils": MagicMock()}}):
+    wav_bytes = mgr.infer_wav_bytes(ref_path, "你好這是測試參考音訊", "我3點起床")
+batch_short = utils_short.infer_batch_process.call_args
+assert utils_short.chunk_text.call_args.args[0] == "我三點起床。"
+assert batch_short.kwargs["nfe_step"] >= 32
+assert 6.2 <= batch_short.kwargs["fix_duration"] <= 7.2, batch_short.kwargs["fix_duration"]
 info = sf.info(io.BytesIO(wav_bytes))
-assert 0.9 < info.duration < 1.2, info.duration
+assert 0.95 < info.duration < 1.25, info.duration
 
 # A repeated phrase must use the clipped audio length, not the 6s raw file.
-from unittest.mock import patch
 prompt = "This is a reference in English."
 for text in ("那我起床。", "妖貓妖貓。", "妖貓，妖貓，妖貓。", "妖貓妖貓妖貓嗎？", "哈哈哈哈哈哈哈哈哈。", "abcabcabc."):
     assert tts_server._repeated_han_duration(prompt, text, 1.0) is None
 assert tts_server._repeated_han_duration("中文。", "哈哈哈！", 1.5) == 1.25
 assert round(tts_server._repeated_han_duration("中文。", "快跑快跑快跑。", 1.0), 3) == 1.8
-processed = ref_path.with_name("processed.wav")
-sf.write(processed, np.full(sr * 5, 0.2, dtype=np.float32), sr)
 utils = MagicMock()
 utils.preprocess_ref_audio_text.return_value = (str(processed), prompt)
 utils.chunk_text.return_value = ["妖貓妖貓妖貓。"]

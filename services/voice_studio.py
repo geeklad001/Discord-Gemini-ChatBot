@@ -72,7 +72,7 @@ def read_catalog(folder: Path, default_steps: int) -> dict:
             if seconds <= 0:
                 raise ValueError
             # Same identity as VoiceCatalog._revision_unlocked, including catalog changes.
-            raw = f"repeat-v1:{stamp}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
+            raw = f"short-v2:{stamp}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
             revision = hashlib.sha256(raw.encode()).hexdigest()
         except (OSError, ValueError, RuntimeError, EOFError, wave.Error):
             issues.append("參考音檔缺失、格式有誤或路徑無效")

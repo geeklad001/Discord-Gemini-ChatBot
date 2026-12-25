@@ -466,6 +466,38 @@ def _repeated_han_duration(ref_text: str, gen_text: str, speed: float) -> Option
     return max(1.25, len(text) * 0.30 / speed + transition)
 
 
+def _compute_short_utterance_gen_seconds(
+    ref_dur: float,
+    ref_text: str,
+    gen_text: str,
+    speed: float,
+    base_nfe_step: int,
+) -> tuple[Optional[float], int]:
+    """Compute stabilized generated-audio duration (excluding reference) and nfe_step for short utterances."""
+    cjk_cnt = len(re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]", gen_text or ""))
+    utf8_bytes = len((gen_text or "").strip().encode("utf-8"))
+    safe_ref_dur = float(ref_dur) if (ref_dur and ref_dur > 0) else 7.0
+    if 0 < cjk_cnt <= 8:
+        effective_steps = max(int(base_nfe_step), 32)
+        ref_cjk_cnt = len(re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]", ref_text or ""))
+        if ref_cjk_cnt > 0:
+            per_char = min(0.34, max(0.24, safe_ref_dur / max(1, ref_cjk_cnt)))
+            gen_sec = max(0.85, (cjk_cnt * per_char) / max(0.7, float(speed)) + 0.30)
+        else:
+            # Cross-lingual (Latin/non-CJK prompt -> short CJK): tighter budget avoids silence and English tail echo.
+            min_sec = 0.95 if cjk_cnt >= 2 else 0.85
+            gen_sec = max(min_sec, (cjk_cnt * 0.24) / max(0.75, float(speed)) + 0.34)
+        return round(gen_sec, 3), effective_steps
+    if cjk_cnt == 0 and utf8_bytes <= 24:
+        effective_steps = max(int(base_nfe_step), 32)
+        words = len(re.findall(r"[A-Za-z0-9]+", gen_text or ""))
+        gen_sec = max(0.95, (max(1, words) * 0.32) / max(0.7, float(speed)) + 0.30)
+        return round(gen_sec, 3), effective_steps
+    if cjk_cnt <= 12:
+        return None, max(int(base_nfe_step), 24)
+    return None, int(base_nfe_step)
+
+
 def _compute_short_utterance_inference_params(
     ref_path: Path,
     ref_text: str,
@@ -483,18 +515,48 @@ def _compute_short_utterance_inference_params(
     except Exception:
         ref_dur = 7.0
 
-    cjk_cnt = len(re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]", gen_text or ""))
-    utf8_bytes = len((gen_text or "").strip().encode("utf-8"))
-    if (0 < cjk_cnt <= 8) or utf8_bytes <= 24:
-        effective_steps = max(int(base_nfe_step), 32)
-        ref_cjk_cnt = len(re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]", ref_text or ""))
-        per_char = min(0.40, max(0.26, ref_dur / max(1, ref_cjk_cnt))) if ref_cjk_cnt > 0 else 0.30
-        target_gen_sec = max(1.25, (max(1, cjk_cnt) * per_char + 0.55) / max(0.7, float(speed)))
-        fix_duration = round(ref_dur + target_gen_sec, 3)
-        return fix_duration, effective_steps
-    if cjk_cnt <= 12:
-        return None, max(int(base_nfe_step), 24)
-    return None, int(base_nfe_step)
+    gen_sec, effective_steps = _compute_short_utterance_gen_seconds(
+        ref_dur, ref_text, gen_text, speed, base_nfe_step
+    )
+    if gen_sec is not None:
+        return round(ref_dur + gen_sec, 3), effective_steps
+    return None, effective_steps
+
+
+def _trim_excess_leading_silence(
+    wav: Any,
+    sr: int,
+    *,
+    keep_head_sec: float = 0.10,
+    max_leading_sec: float = 0.22,
+    threshold_amp: float = 0.012,
+) -> Any:
+    """Trim excess leading silence beyond max_leading_sec down to keep_head_sec while keeping at least 0.45s."""
+    if wav is None or sr <= 0:
+        return wav
+    arr = np.asarray(wav)
+    if arr.size == 0:
+        return wav
+    amp = np.max(np.abs(arr), axis=tuple(range(1, arr.ndim))) if arr.ndim > 1 else np.abs(arr)
+    active_indices = np.flatnonzero(amp > float(threshold_amp))
+    if active_indices.size == 0:
+        return wav
+    first_active_idx = int(active_indices[0])
+    if first_active_idx <= int(round(max(0.0, float(max_leading_sec)) * sr)):
+        return wav
+    keep_from = max(0, first_active_idx - int(round(max(0.0, float(keep_head_sec)) * sr)))
+    min_samples = min(arr.shape[0], int(round(0.45 * sr)))
+    keep_from = min(keep_from, max(0, arr.shape[0] - min_samples))
+    if keep_from <= 0:
+        return wav
+    trimmed = arr[keep_from:].copy()
+    fade_samples = min(trimmed.shape[0], max(1, int(round(0.005 * sr))))
+    if fade_samples > 1:
+        fade = np.linspace(0.0, 1.0, fade_samples, dtype=trimmed.dtype if np.issubdtype(trimmed.dtype, np.floating) else np.float32)
+        if trimmed.ndim > 1:
+            fade = fade.reshape((fade_samples,) + (1,) * (trimmed.ndim - 1))
+        trimmed[:fade_samples] = trimmed[:fade_samples] * fade
+    return trimmed
 
 
 def _trim_excess_trailing_silence(
@@ -935,7 +997,7 @@ class VoiceCatalog:
             stat = entry["prompt_audio_path"].stat()
         except OSError:
             return ""
-        stamp = f"repeat-v1:{self._last_mtime}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
+        stamp = f"short-v2:{self._last_mtime}:{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
         return hashlib.sha256(stamp.encode()).hexdigest()
 
     def _require_revision_unlocked(self, entry: dict[str, Any], revision: str) -> None:
@@ -989,7 +1051,14 @@ class VoiceCatalog:
             return dict(entry) if entry else None
 
 
-def _infer_preprocessed(engine: Any, *, use_tw: bool, repeat_seconds: Optional[float], **params: Any):
+def _infer_preprocessed(
+    engine: Any,
+    *,
+    use_tw: bool,
+    repeat_seconds: Optional[float],
+    short_utterance: bool = False,
+    **params: Any,
+):
     """Use the processed reference for timing and optional Taiwan readings."""
     from f5_tts.infer import utils_infer
     from f5_tts.model.utils import seed_everything
@@ -1009,6 +1078,12 @@ def _infer_preprocessed(engine: Any, *, use_tw: bool, repeat_seconds: Optional[f
     if repeat_seconds is not None:
         # F5 fix_duration includes the reference after silence removal and clipping.
         params["fix_duration"] = round(seconds + repeat_seconds, 3)
+    elif short_utterance:
+        gen_sec, _ = _compute_short_utterance_gen_seconds(
+            seconds, prompt, params["gen_text"], params["speed"], params["nfe_step"]
+        )
+        if gen_sec is not None:
+            params["fix_duration"] = round(seconds + gen_sec, 3)
     max_bytes = max(
         24,
         int(
@@ -1267,11 +1342,13 @@ class F5ModelManager:
         safe_gen_text = _ensure_f5_sentence_punctuation(_normalize_f5_chinese_numbers(gen_text))
         repeat_seconds = _repeated_han_duration(safe_ref_text, safe_gen_text, effective_speed)
         if repeat_seconds is None:
-            fix_dur, effective_steps = _compute_short_utterance_inference_params(
-                ref_path, safe_ref_text, safe_gen_text, effective_speed, steps,
+            short_gen_probe, effective_steps = _compute_short_utterance_gen_seconds(
+                7.0, safe_ref_text, safe_gen_text, effective_speed, steps,
             )
+            is_short_utterance = short_gen_probe is not None
         else:
-            fix_dur, effective_steps = None, max(steps, 32)
+            is_short_utterance = False
+            effective_steps = max(steps, 32)
         infer_kwargs: dict[str, Any] = {
             "ref_file": str(ref_path),
             "ref_text": safe_ref_text,
@@ -1283,15 +1360,17 @@ class F5ModelManager:
             "seed": seed,
             "file_wave": None,
         }
-        if fix_dur is not None:
-            infer_kwargs["fix_duration"] = fix_dur
         try:
             with self._lock:
                 self._ensure_loaded_unlocked()
                 use_tw = taiwan_readings and bool(WORDS.search(safe_gen_text))
-                if use_tw or repeat_seconds is not None:
+                if use_tw or repeat_seconds is not None or is_short_utterance:
                     wav, sr, _ = _infer_preprocessed(
-                        self._engine, use_tw=use_tw, repeat_seconds=repeat_seconds, **infer_kwargs
+                        self._engine,
+                        use_tw=use_tw,
+                        repeat_seconds=repeat_seconds,
+                        short_utterance=is_short_utterance,
+                        **infer_kwargs,
                     )
                 else:
                     wav, sr, _ = self._engine.infer(**infer_kwargs)
@@ -1313,8 +1392,9 @@ class F5ModelManager:
                     self._last_vram_gb = 0.0
             raise HTTPException(status_code=503, detail="GPU 記憶體不足，請稍後再試或縮短文字") from exc
 
-        if fix_dur is not None or repeat_seconds is not None:
+        if is_short_utterance or repeat_seconds is not None:
             wav = _trim_excess_trailing_silence(wav, sr)
+            wav = _trim_excess_leading_silence(wav, sr)
         buf = io.BytesIO()
         sf.write(buf, wav, sr, format="WAV")
         return buf.getvalue()

@@ -58,7 +58,7 @@ def add_feedback_report(
 
     clean_summary = clean_summary[:120]
     clean_detail = clean_detail[:1200]
-    clean_context = str(context_excerpt or "").strip()[:600]
+    clean_context = str(context_excerpt or "").strip()[:1200]
     clean_url = _db._sanitize_feedback_jump_url(message_jump_url)
     clean_source = str(source or "command").strip()[:32] or "command"
     clean_reporter_name = str(reporter_name or "").strip()[:80]

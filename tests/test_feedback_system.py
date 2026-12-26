@@ -165,12 +165,18 @@ class FeedbackSystemTests(unittest.IsolatedAsyncioTestCase):
         user_msg = SimpleNamespace(
             author=SimpleNamespace(id=777, display_name="HiddenUser777"),
             channel=SimpleNamespace(id=1001),
+            clean_content="這個 3 人局配額是不是 32 而不是 40？",
+            content="這個 3 人局配額是不是 32 而不是 40？",
             jump_url="https://discord.com/channels/1/1001/999",
             reference=SimpleNamespace(resolved=replied_msg, message_id=888),
         )
-        excerpt = await _extract_feedback_context_excerpt(user_msg, recent_text="fallback")
+        excerpt = await _extract_feedback_context_excerpt(user_msg, recent_text="前一輪討論聖誕工坊")
+        self.assertIn("[觸發訊息原文]", excerpt)
+        self.assertIn("這個 3 人局配額是不是 32 而不是 40？", excerpt)
         self.assertIn("[被回覆訊息]", excerpt)
         self.assertIn("聖誕工坊", excerpt)
+        self.assertIn("[近期對話脈絡]", excerpt)
+        self.assertIn("前一輪討論聖誕工坊", excerpt)
         self.assertNotIn("HiddenUser777", excerpt)
 
         tok_msg = assistant_tools.current_discord_msg.set(user_msg)
@@ -198,7 +204,46 @@ class FeedbackSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(saved)
         self.assertEqual(saved["source"], "ai_tool")
         self.assertEqual(saved["message_jump_url"], "https://discord.com/channels/1/1001/999")
+        self.assertIn("[觸發訊息原文]", saved["context_excerpt"])
         self.assertIn("聖誕工坊", saved["context_excerpt"])
+
+    async def test_non_reply_feedback_captures_trigger_and_preserves_up_to_1200_chars(self):
+        non_reply_msg = SimpleNamespace(
+            author=SimpleNamespace(id=888, display_name="NoLeakName888"),
+            channel=SimpleNamespace(id=1002),
+            clean_content="台服的 H2 跟 H3 歷史日期好像漏了",
+            content="台服的 H2 跟 H3 歷史日期好像漏了",
+            jump_url="https://discord.com/channels/1/1002/111",
+            reference=None,
+        )
+        long_recent = "A" * 420 + "先前討論台服五週年"
+        excerpt = await _extract_feedback_context_excerpt(non_reply_msg, recent_text=long_recent)
+        self.assertIn("[觸發訊息原文]\n台服的 H2 跟 H3 歷史日期好像漏了", excerpt)
+        self.assertIn("[近期對話脈絡]", excerpt)
+        self.assertIn("先前討論台服五週年", excerpt)
+        self.assertNotIn("NoLeakName888", excerpt)
+
+        long_ctx = "X" * 950
+        fid, st = assistant_db.add_feedback_report(
+            summary="長脈絡截斷保護測試",
+            detail="檢查超過 600 字的現場摘錄不會被截斷",
+            category="wiki",
+            source="ai_tool",
+            context_excerpt=long_ctx,
+        )
+        self.assertEqual(st, "created")
+        saved = assistant_db.get_feedback_report(fid)
+        self.assertEqual(len(saved["context_excerpt"]), 950)
+
+        over_ctx = "Y" * 1500
+        fid2, _ = assistant_db.add_feedback_report(
+            summary="長脈絡上限測試",
+            detail="上限應為 1200 字",
+            category="wiki",
+            source="ai_tool",
+            context_excerpt=over_ctx,
+        )
+        self.assertEqual(len(assistant_db.get_feedback_report(fid2)["context_excerpt"]), 1200)
 
     async def test_public_list_view_submission_and_privacy_in_cog(self):
         bot = MagicMock()

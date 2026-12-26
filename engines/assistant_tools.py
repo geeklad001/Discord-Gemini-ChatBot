@@ -778,7 +778,7 @@ def submit_user_feedback(
     參數:
       category: 回饋分類，可填 'wiki'（知識庫資料錯誤或缺失）、'bug'（功能異常/報錯）、'feature'（功能建議或新點子許願）、'ux'（體驗/排版/語氣改善）、'other'（其他）。
       summary: 一句話簡短標題摘要（80 字內，例如「某條目設定與最新實測不符」或「建議新增某某功能」）。
-      detail: 完整問題說明、修正依據或具體建議內容。
+      detail: 完整問題說明；請優先原封不動引述使用者原話與明確問題範圍，切勿自行過度推論或改寫問題性質（例如勿把「缺少某段歷史日期」腦補成「整套攻略缺失」）。
     """
     msg = current_discord_msg.get()
     ctx_excerpt = assistant_db.current_feedback_context.get()

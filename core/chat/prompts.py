@@ -361,7 +361,20 @@ def _extract_recent_context_text(contents: list[types.Content], max_turns: int =
 
 
 async def _extract_feedback_context_excerpt(message: discord.Message, recent_text: str = "") -> str:
-    """萃取被回覆訊息或近期對話脈絡作為回饋現場摘錄（不顯示任何回報者身分）。"""
+    """確定性萃取觸發訊息原文、被回覆訊息與近期對話脈絡作為回饋現場摘錄（隱藏任何回報者身分）。"""
+    sections: list[str] = []
+
+    # 1. 觸發訊息原文（不論是否按回覆，一律保留使用者原話供離線強模型核對真意）
+    msg_clean = getattr(message, "clean_content", None)
+    msg_plain = getattr(message, "content", None)
+    trigger_body = (
+        msg_clean if isinstance(msg_clean, str) and msg_clean.strip()
+        else (msg_plain if isinstance(msg_plain, str) else "")
+    ).strip()
+    if trigger_body:
+        sections.append(f"[觸發訊息原文]\n{trigger_body[:350]}")
+
+    # 2. 被回覆訊息（若有）
     ref = getattr(message, "reference", None)
     if ref is not None:
         ref_msg = getattr(ref, "resolved", None)
@@ -385,7 +398,7 @@ async def _extract_feedback_context_excerpt(message: discord.Message, recent_tex
                 else (raw_plain if isinstance(raw_plain, str) else "")
             ).strip()
             if text_body:
-                parts.append(text_body[:350])
+                parts.append(text_body[:300])
             embeds = getattr(ref_msg, "embeds", None)
             if isinstance(embeds, (list, tuple)) and embeds:
                 emb = embeds[0]
@@ -397,20 +410,25 @@ async def _extract_feedback_context_excerpt(message: discord.Message, recent_tex
                 ]
                 emb_joined = "｜".join(x for x in emb_bits if x)
                 if emb_joined:
-                    parts.append(emb_joined[:250])
+                    parts.append(emb_joined[:200])
             raw_url = getattr(ref_msg, "jump_url", None)
             ref_url = raw_url.strip() if isinstance(raw_url, str) else ""
             excerpt = "\n".join(parts).strip()
             if excerpt:
                 header = "[被回覆訊息]"
                 if ref_url:
-                    return f"{header} ({ref_url})\n{excerpt}"[:550]
-                return f"{header}\n{excerpt}"[:550]
+                    sections.append(f"{header} ({ref_url})\n{excerpt}"[:450])
+                else:
+                    sections.append(f"{header}\n{excerpt}"[:450])
 
+    # 3. 近期對話脈絡（排除與觸發訊息完全重複之單行內容）
     tail = (recent_text or "").strip()
-    if tail:
-        return tail[-400:]
-    return ""
+    if tail and tail != trigger_body:
+        sections.append(f"[近期對話脈絡]\n{tail[-450:]}")
+
+    if not sections:
+        return ""
+    return "\n".join(sections)[:1100]
 
 
 def _extract_personal_memory_lines(system_instruction: str) -> list[str]:

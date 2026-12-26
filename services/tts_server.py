@@ -88,9 +88,9 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFil
 from fastapi.responses import Response
 
 if __package__:
-    from .f5_pronunciation import WORDS, PronunciationModel
+    from .f5_pronunciation import PronunciationModel, has_pronunciation_overrides
 else:
-    from f5_pronunciation import WORDS, PronunciationModel
+    from f5_pronunciation import PronunciationModel, has_pronunciation_overrides
 
 try:
     from huggingface_hub import try_to_load_from_cache
@@ -1363,7 +1363,7 @@ class F5ModelManager:
         try:
             with self._lock:
                 self._ensure_loaded_unlocked()
-                use_tw = taiwan_readings and bool(WORDS.search(safe_gen_text))
+                use_tw = taiwan_readings and has_pronunciation_overrides(safe_gen_text)
                 if use_tw or repeat_seconds is not None or is_short_utterance:
                     wav, sr, _ = _infer_preprocessed(
                         self._engine,

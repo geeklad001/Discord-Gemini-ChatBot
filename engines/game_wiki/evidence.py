@@ -17,6 +17,7 @@ _QUOTED_RE = re.compile(r"(?:「([^」\n]{2,20})」|〈([^〉\n]{2,20})〉|《([
 _CARD_ROW_RE = re.compile(r"(?m)^-\s+[^｜\n]{1,6}｜([^｜\n]{2,18})｜")
 _NUMBER_TERM_RE = re.compile(r"(?<![A-Za-z0-9.])(?:20[1-3]\d|\d{1,3}(?:,\d{3})+|\d{2,3}\.\d{1,2}|\d{4,6})(?![A-Za-z0-9.])")
 _PRIVATE_TERM_RE = re.compile(r"(?i)https?://|\.(?:md|txt|csv|jsonl?|py|ya?ml)\b")
+_ATTRIBUTION_CREDIT_RE = re.compile(r"[（(]\s*(?:整理|翻譯|編輯|來源整理)\s*[：:][^）)]*[）)]")
 _WS_RE = re.compile(r"\s+")
 
 _BOILERPLATE_MARKERS = (
@@ -95,11 +96,11 @@ def _extract_match_terms(entry: dict, rendered: str, kind: str) -> tuple[str, ..
         if isinstance(vals, (list, tuple)):
             raw_terms.extend(str(v) for v in vals if v)
     for field_name in ("name_zh", "name_kr", "name_tw", "name_kr_cn", "subject"):
-        val = str(entry.get(field_name) or "").strip()
+        val = _ATTRIBUTION_CREDIT_RE.sub("", str(entry.get(field_name) or "")).strip()
         if val:
             raw_terms.extend(_TERM_SPLIT_RE.split(val))
 
-    clean_body = _strip_rag_boilerplate(rendered)
+    clean_body = _ATTRIBUTION_CREDIT_RE.sub("", _strip_rag_boilerplate(rendered))
     for m in _BOLD_RE.finditer(clean_body):
         raw_terms.append(m.group(1))
     for m in _QUOTED_RE.finditer(clean_body):
@@ -383,6 +384,13 @@ class Evidence:
                         else:
                             selected.append(u)
             else:
+                best_any_term = max(term_scores.values(), default=0.0)
+                if best_any_term == 0.0:
+                    # Pure speculative auto-RAG with 0 citations and 0 term overlap:
+                    # keep self.entries intact for diagnostics, but activate none.
+                    self._selected_ids = []
+                    self._aligned = True
+                    return
                 top_score = max((self.entries[u].score for u in primary_ids), default=0.0)
                 for u in primary_ids:
                     ref = self.entries[u]

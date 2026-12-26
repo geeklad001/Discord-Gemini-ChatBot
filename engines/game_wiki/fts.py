@@ -27,6 +27,8 @@ _FTS_STATE: dict[str, Any] = {
 _SCRIPT_RUN_RE = re.compile(
     r"[a-z0-9]+|[\u4e00-\u9fff]+|[\uac00-\ud7a3]+|[\u3131-\u3163]+"
 )
+_CLOCK_TIME_RE = re.compile(r"(?<![a-z0-9])\d{1,2}:\d{2}(?::\d{2})?(?![a-z0-9])")
+_ATTRIBUTION_CREDIT_RE = re.compile(r"[（(]\s*(?:整理|翻譯|編輯|來源整理)\s*[：:][^）)]*[）)]")
 
 
 def _fts_quote(token: str) -> str:
@@ -97,7 +99,7 @@ def _extract_meaningful_units(
     noise_set: set[str],
 ) -> list[list[str]]:
     """Extract AND-coupled FTS5 units from cleaned query text."""
-    core_query = _strip_query_filler(text.lower())
+    core_query = _strip_query_filler(_CLOCK_TIME_RE.sub(" ", text.lower()))
     if not core_query:
         return []
 
@@ -273,13 +275,14 @@ def get_or_build_fts_index(entries: list[dict], version: int) -> sqlite3.Connect
                 continue
 
             title_parts = [
-                str(entry.get(k) or "").strip()
+                _ATTRIBUTION_CREDIT_RE.sub("", str(entry.get(k) or "")).strip()
                 for k in ("name_zh", "name_kr", "name_tw", "name_kr_cn", "subject", "title")
                 if entry.get(k)
             ]
             title_toks: list[str] = []
             for part in title_parts:
-                title_toks.extend(tokenize_for_fts(part, strip_zh_stop=False, is_query=False))
+                if part:
+                    title_toks.extend(tokenize_for_fts(part, strip_zh_stop=False, is_query=False))
 
             kw_parts = [str(k).strip() for k in (entry.get("keywords") or []) if str(k).strip()]
             kw_parts.extend(str(a).strip() for a in (entry.get("aspects") or []) if str(a).strip())
@@ -288,7 +291,7 @@ def get_or_build_fts_index(entries: list[dict], version: int) -> sqlite3.Connect
                 kw_toks.extend(tokenize_for_fts(kw, strip_zh_stop=False, is_query=False))
 
             body_toks = tokenize_for_fts(
-                str(entry.get("body") or ""),
+                _ATTRIBUTION_CREDIT_RE.sub("", str(entry.get("body") or "")),
                 strip_zh_stop=False,
                 is_query=False,
             )

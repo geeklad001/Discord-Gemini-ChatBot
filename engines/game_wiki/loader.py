@@ -28,6 +28,7 @@ from engines.game_wiki.pack import (
 )
 
 _WIKI_LOCK = threading.RLock()
+_ATTRIBUTION_CREDIT_RE = re.compile(r"[（(]\s*(?:整理|翻譯|編輯|來源整理)\s*[：:][^）)]*[）)]")
 
 # 快取結構：依據各 .md 與 .csv 檔案的最後修改時間 (mtime) 自動熱重載 (Hot-Reload)
 _WIKI_CACHE: dict = {
@@ -226,7 +227,7 @@ def _build_entry_search_index(
     name_kr_lower = (entry.get("name_kr") or "").lower()
     subject_lower = (entry.get("subject") or "").strip().lower()
     body = entry.get("body") or ""
-    body_lower = body.lower()
+    body_lower = _ATTRIBUTION_CREDIT_RE.sub("", body).lower()
     keywords = entry.get("keywords") or []
     aspects = entry.get("aspects") or []
 

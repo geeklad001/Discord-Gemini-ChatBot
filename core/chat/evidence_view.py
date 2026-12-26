@@ -148,7 +148,7 @@ class EvidencePagesView(GuardedView):
 
 
 def attach_evidence(trace: Evidence, view=None):
-    if not (trace.entries or trace.missed or trace.dynamic):
+    if not (trace.active_entries or trace.missed or trace.dynamic):
         return view
     pages = evidence_pages(trace)
     button = discord.ui.Button(label="查看依據", emoji="📚", style=discord.ButtonStyle.secondary, custom_id="dgb:wiki:evidence")

@@ -36,7 +36,14 @@ from engines.game_wiki.search import (
 _DEFAULT_GROUP_QUERY_CUES = (
     "故事", "劇情", "主線", "世界觀", "時間軸", "主角", "種類", "常見",
 )
-_PRONOUN_FOLLOWUP_CUES = ("他", "她", "它", "這", "那", "剛剛", "上面", "那隻", "那個")
+_PRONOUN_FOLLOWUP_CUES = (
+    "他", "她", "它", "這", "那", "剛剛", "剛才", "上面", "那隻", "那個", "這個", "這位", "那位",
+)
+_FOLLOWUP_CONTINUATION_CUES = (
+    "呢", "嗎", "？", "?", "還有", "另外", "怎麼打", "怎麼過", "攻略", "影片",
+    "連結", "網址", "困難", "普通", "立繪", "圖片", "翻譯", "意思", "幾分",
+    "多久", "幾個", "哪裡", "哪關", "什麼", "為何", "為什麼",
+)
 
 
 def is_game_or_korean_context(text: str) -> bool:
@@ -446,13 +453,14 @@ def build_auto_rag_context(
 
     # 若當前句子未命中任何專有名詞，且屬於代名詞追問/短句追問，才拿最近上下文輔助檢索
     q_stripped = (query_text or "").strip()
-    is_pronoun_followup = (
+    has_pronoun_cue = any(p in q_stripped for p in _PRONOUN_FOLLOWUP_CUES)
+    has_short_followup_cue = len(q_stripped) <= 16 and any(
+        c in q_stripped for c in _FOLLOWUP_CONTINUATION_CUES
+    )
+    is_pronoun_followup = bool(
         not ocr_extracted_text
         and recent_context_text
-        and (
-            len(q_stripped) <= 14
-            or any(p in q_stripped for p in _PRONOUN_FOLLOWUP_CUES)
-        )
+        and (has_pronoun_cue or has_short_followup_cue)
     )
     if result["max_specific_score"] == 0.0 and not result["dynamic_notes"] and is_pronoun_followup:
         fallback_result = search_wiki_entries(
@@ -463,7 +471,7 @@ def build_auto_rag_context(
             expand_lightrag=True,
             allow_bare_chapter_disambig=is_game_or_korean_context(recent_context_text),
         )
-        if fallback_result["max_specific_score"] > 0 or fallback_result["dynamic_notes"]:
+        if fallback_result["max_specific_score"] >= 6.0 or fallback_result["dynamic_notes"]:
             result = fallback_result
 
     slang_hits = result["slang_hits"]

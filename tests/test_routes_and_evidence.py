@@ -322,3 +322,73 @@ class References(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.trace.active_entries), ["farm_99_primary"])
         self.assertNotIn("https://cafe.naver.com/onimobile/99998888", self.trace.sources)
         self.assertEqual(self.trace.sources[0], "https://cafe.naver.com/onimobile/17116490")
+
+    async def test_align_with_reply_hides_evidence_button_when_speculative_rag_unused(self):
+        lore_entry = dict(
+            id="unused_lore",
+            name_zh="極限衝榜指南",
+            keywords=["衝榜指南", "極限跑法"],
+            updated_at="2026-12",
+            source="YouTube",
+            resource_links=["教學｜https://www.youtube.com/watch?v=vidunused01"],
+            body="介紹衝榜指南與極限跑法細節。",
+        )
+        rel_entry = dict(
+            id="unused_rel",
+            name_zh="相關地圖統計",
+            keywords=["地圖統計"],
+            updated_at="2026-12",
+            source="YouTube",
+            resource_links=["統計｜https://www.youtube.com/watch?v=vidunused02"],
+            body="統計各關卡時間與怪物數。",
+        )
+        self.trace.record(lore_entry, "lore", f"{lore_entry['body']}\nhttps://www.youtube.com/watch?v=vidunused01", score=15.0)
+        self.trace.record(rel_entry, "related", f"{rel_entry['body']}\nhttps://www.youtube.com/watch?v=vidunused02", score=0.0)
+
+        self.trace.align_with_reply("沒問題！我幫你設定好 17:34 的提醒：「叫妖貓」。")
+        self.assertEqual(self.trace.active_entries, {})
+        self.assertEqual(len(self.trace.entries), 2)  # Raw entries kept for offline diagnostics
+        self.assertIsNone(attach_evidence(self.trace))
+
+        # Active lookup tool call still attaches the button even when reply has 0 overlap.
+        lookup_trace = Evidence()
+        lookup_trace.record(lore_entry, "lookup", f"{lore_entry['body']}\nhttps://www.youtube.com/watch?v=vidunused01", score=15.0)
+        lookup_trace.align_with_reply("沒問題，查完之後發現沒有特別要補充的。")
+        self.assertIn("unused_lore", lookup_trace.active_entries)
+        self.assertIsNotNone(attach_evidence(lookup_trace))
+
+    async def test_auto_rag_alarm_skips_followup_and_clock_time_and_attribution_credit(self):
+        from engines import game_wiki_engine
+
+        game_wiki_engine.load_wiki_entries(force_reload=True)
+        entries_by_id = game_wiki_engine._WIKI_CACHE.get("entries_by_id") or {}
+        if "gloss_pve_division_room_codes" not in entries_by_id:
+            self.skipTest("External ZombieHighWiki pack not mounted")
+
+        # 1. Alarm short sentence with prior Wiki context must NOT pull unrelated Wiki entries
+        for q, recent in (
+            ("一小時後提醒我叫妖貓", "[極可愛妖貓]: 剛剛在聊殭屍學園 EP2H 41.8萬"),
+            ("幫我訂一小時後的鬧鐘叫妖貓", "[極可愛妖貓]: 測試"),
+            ("一小時後提醒我叫妖貓", "[極可愛妖貓]: 台服有出H1H跟H3H嗎"),
+        ):
+            with self.subTest(alarm=q, recent=recent):
+                ctx = rag.build_auto_rag_context(q, recent_context_text=recent)
+                self.assertEqual(ctx, "")
+
+        # 2. Clock timestamp HH:MM must NOT match Division room code "34"
+        clock_res = game_wiki_engine.search_wiki_entries("幫我訂鬧鐘 17:34 叫妖貓")
+        self.assertEqual(clock_res["max_specific_score"], 0.0)
+        room_res = game_wiki_engine.search_wiki_entries("34")
+        self.assertGreater(room_res["max_specific_score"], 0.0)
+
+        # 3. Organizer attribution credit （整理：... 妖貓 ...） must NOT cause false hits
+        credit_res = game_wiki_engine.search_wiki_entries("妖貓")
+        self.assertEqual(credit_res["max_specific_score"], 0.0)
+        self.assertEqual(credit_res["ranked_hits"], [])
+
+        # 4. Genuine short follow-ups STILL retrieve the right Wiki context
+        ice_ctx = rag.build_auto_rag_context("那傳奇卡呢？", recent_context_text="冰桶怎麼配")
+        self.assertIn("冰桶", ice_ctx)
+        ep2_ctx = rag.build_auto_rag_context("有影片嗎？", recent_context_text="EP2H")
+        self.assertTrue(ep2_ctx)
+        self.assertIn("EP2", ep2_ctx)

@@ -47,6 +47,7 @@ _RECENCY_QUERY_CUES = (
 )
 _YEAR_TOKEN_RE = re.compile(r"(?<!\d)(20[1-3]\d)(?!\d)")
 _UPDATED_AT_DATE_RE = re.compile(r"^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?")
+_CLOCK_TIME_RE = re.compile(r"(?<![a-z0-9])\d{1,2}:\d{2}(?::\d{2})?(?![a-z0-9])")
 
 
 def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) -> dict:
@@ -57,8 +58,9 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
     hooks = get_active_wiki_hooks()
 
     text_lower = query_text.lower()
+    text_no_clock = _CLOCK_TIME_RE.sub(" ", text_lower)
     text_compact = _WHITESPACE_RE.sub("", text_lower)
-    core_query = _strip_query_filler(text_lower)
+    core_query = _strip_query_filler(text_no_clock)
     core_tokens = [
         t for t in _DELIM_SPLIT_RE.split(core_query)
         if len(t) >= 2 and t not in generic_keywords and t not in modifier_tokens
@@ -94,6 +96,7 @@ def _prepare_search_query(query_text: str, allow_bare_chapter_disambig: bool) ->
 
     query_ctx: dict = {
         "text_lower": text_lower,
+        "text_no_clock": text_no_clock,
         "text_compact": text_compact,
         "text_no_de": text_compact.replace("的", ""),
         "core_tokens": core_tokens,
@@ -169,8 +172,13 @@ def _score_entry_keywords(entry: dict, query_ctx: dict) -> tuple[float, float, i
             continue
 
         if is_short_ascii:
+            haystack = (
+                query_ctx.get("text_no_clock", text_lower)
+                if kw_l.isdigit()
+                else text_lower
+            )
             if (
-                _boundary_pattern(kw_l, True).search(text_lower)
+                _boundary_pattern(kw_l, True).search(haystack)
                 or kw_l in core_tokens
                 or kw_l in expanded_alias_set
             ):

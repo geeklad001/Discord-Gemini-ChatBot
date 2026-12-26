@@ -2,8 +2,91 @@
 
 from __future__ import annotations
 
+import gzip
+import json
 import re
-from typing import Any
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Optional
+
+_MOE_LEXICON_PATH = Path(__file__).resolve().parent / "data" / "moe_tw_lexicon.json.gz"
+_MOE_LOCK = threading.Lock()
+_MOE_CACHE: Optional[dict[str, Any]] = None
+_MOE_LOAD_ATTEMPTED: bool = False
+_SANDHI_CHARS = frozenset(("一", "不"))
+# Skip specific outdated MOE literary readings where modern Taiwan oral speech
+# matches F5's base reading (e.g., 播 bo1 instead of bo4, 伐 fa2 instead of fa1).
+_SKIP_G2PW_CHAR_SYLLABLES = frozenset((("播", "bo4"), ("伐", "fa1")))
+
+
+def _load_moe_lexicon() -> Optional[dict[str, Any]]:
+    """Lazy-load offline MOE《國語辭典簡編本》diff tables with O(1) lookup structures."""
+    global _MOE_CACHE, _MOE_LOAD_ATTEMPTED
+    if _MOE_LOAD_ATTEMPTED:
+        return _MOE_CACHE
+    with _MOE_LOCK:
+        if _MOE_LOAD_ATTEMPTED:
+            return _MOE_CACHE
+        _MOE_LOAD_ATTEMPTED = True
+        if not _MOE_LEXICON_PATH.is_file():
+            return None
+        try:
+            with gzip.open(_MOE_LEXICON_PATH, "rt", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            tw_raw = raw.get("tw_regional") or {}
+            trad_raw = raw.get("trad_diff") or {}
+            tw_regional = {
+                word: {int(k): str(v) for k, v in diffs.items()}
+                for word, diffs in tw_raw.items()
+                if isinstance(diffs, dict)
+            }
+            trad_diff = {
+                word: {int(k): str(v) for k, v in diffs.items()}
+                for word, diffs in trad_raw.items()
+                if isinstance(diffs, dict)
+            }
+            _MOE_CACHE = {
+                "tw_regional": tw_regional,
+                "trad_diff": trad_diff,
+                "tw_max_len": max((len(w) for w in tw_regional), default=0),
+                "trad_max_len": max((len(w) for w in trad_diff), default=0),
+            }
+        except Exception:
+            _MOE_CACHE = None
+        return _MOE_CACHE
+
+
+def get_moe_lexicon_stats() -> dict[str, int]:
+    """Return loaded MOE lexicon entry counts (empty dict if unavailable)."""
+    lex = _load_moe_lexicon()
+    if not lex:
+        return {}
+    return {
+        "tw_regional": len(lex["tw_regional"]),
+        "trad_diff": len(lex["trad_diff"]),
+    }
+
+
+def _iter_fmm_matches(text: str, table: dict[str, dict[int, str]], max_len: int):
+    """Forward maximum matching scanner over `table`."""
+    if not text or not table or max_len <= 1:
+        return
+    n = len(text)
+    i = 0
+    while i < n:
+        matched = False
+        upper = min(max_len, n - i)
+        for length in range(upper, 1, -1):
+            word = text[i:i + length]
+            reading = table.get(word)
+            if reading is not None:
+                yield i, word, reading
+                i += length
+                matched = True
+                break
+        if not matched:
+            i += 1
 
 # Only replace the specified character positions. Leave F5's other syllables intact.
 BASE_READINGS: dict[str, dict[int, str]] = {
@@ -512,6 +595,8 @@ _PROTECTED_SYLLABLES = {
         "銷量", "流量", "數量", "質量", "音量", "電量", "血量", "熱量", "劑量",
         "分量", "適量", "超量", "過量", "定量", "限量", "盡量", "儘量",
     ), 1),
+    # 說
+    "說服務": 0,
 }
 _PROTECTED_WORDS = re.compile(
     "(?=(" + "|".join(map(re.escape, sorted(_PROTECTED_SYLLABLES, key=len, reverse=True))) + "))"
@@ -658,8 +743,48 @@ def has_pronunciation_overrides(text: str) -> bool:
     return "著" in text or "乾" in text or bool(WORDS.search(text))
 
 
-def apply_readings(prompt: str, sentence: str, tokens: list[str]) -> list[str]:
-    """Align source characters to F5 tokens, ignoring inserted spaces. Fail closed on drift."""
+def _is_blocked_boundary_word(sentence: str, start: int, word: str) -> bool:
+    """Block known cross-word boundary false matches shared by Layer 2 and Layer 3b."""
+    if word == "銀行" and sentence[start - 1:start + 3] == "金銀行業":
+        return True
+    if word == "還願" and sentence[start + 2:start + 3] == "意":
+        return True
+    if word == "長處" and sentence[start + 2:start + 3] in "理罰分置決境於事世":
+        return True
+    if word == "長達" and sentence[start + 2:start + 3] == "成":
+        return True
+    return False
+
+
+def _is_tone3_sandhi_preserved(
+    orig_tok: str,
+    new_tok: str,
+    next_orig_tok: Optional[str],
+    next_g2pw_tok: Optional[str],
+) -> bool:
+    """Keep F5's 3rd-tone sandhi (e.g. zheng2 hao3 / ni2 hao3) when g2pW gives base tone 3."""
+    if not (new_tok.endswith("3") and orig_tok.endswith("2") and orig_tok[:-1] == new_tok[:-1]):
+        return False
+    next_ref = next_g2pw_tok or next_orig_tok or ""
+    return next_ref.endswith("3")
+
+
+def apply_readings(
+    prompt: str,
+    sentence: str,
+    tokens: list[str],
+    *,
+    g2pw_readings: Optional[list[Optional[str]]] = None,
+    use_moe_lexicon: bool = True,
+) -> list[str]:
+    """Align source characters to F5 tokens, ignoring inserted spaces. Fail closed on drift.
+
+    Layers (applied in order so later layers strictly override earlier ones):
+      1. Optional g2pW ONNX per-character predictions (preserves 一/不 and 3rd-tone sandhi).
+      2. Optional offline MOE《國語辭典簡編本》FMM lexicon (`tw_regional` when g2pW is active,
+         otherwise `trad_diff`).
+      3. Oral Taiwan rules: contextual 著/乾 + BASE / POLYPHONE / REGIONAL / TRADITIONAL tables.
+    """
     source = prompt + sentence
     chars = [i for i, char in enumerate(source) if not char.isspace()]
     positions = [i for i, token in enumerate(tokens) if not token.isspace()]
@@ -672,14 +797,50 @@ def apply_readings(prompt: str, sentence: str, tokens: list[str]) -> list[str]:
     }
     result = tokens.copy()
 
-    # 1. Contextual character rules for 著 and 乾 (sentence portion only; never touch prompt)
+    # Layer 1: g2pW ONNX context-aware predictions (sentence portion only)
+    if g2pw_readings is not None and len(g2pw_readings) == len(sentence):
+        sent_len = len(sentence)
+        for idx, ch in enumerate(sentence):
+            if ch.isspace() or ch in _SANDHI_CHARS:
+                continue
+            pred = g2pw_readings[idx]
+            if not pred or (ch, pred) in _SKIP_G2PW_CHAR_SYLLABLES:
+                continue
+            tok_pos = offsets[len(prompt) + idx]
+            orig_tok = result[tok_pos]
+            next_orig = None
+            next_g2pw = None
+            if idx + 1 < sent_len and not sentence[idx + 1].isspace():
+                next_orig = tokens[offsets[len(prompt) + idx + 1]]
+                next_g2pw = g2pw_readings[idx + 1]
+            if _is_tone3_sandhi_preserved(orig_tok, pred, next_orig, next_g2pw):
+                continue
+            result[tok_pos] = pred
+
+    # Layer 2: Offline MOE lexicon FMM diff overrides
+    if use_moe_lexicon:
+        lex = _load_moe_lexicon()
+        if lex:
+            use_regional = g2pw_readings is not None and len(g2pw_readings) == len(sentence)
+            table = lex["tw_regional"] if use_regional else lex["trad_diff"]
+            max_len = lex["tw_max_len"] if use_regional else lex["trad_max_len"]
+            for start, word, reading in _iter_fmm_matches(sentence, table, max_len):
+                if _is_blocked_boundary_word(sentence, start, word):
+                    continue
+                for delta, syllable in reading.items():
+                    ch_idx = start + delta
+                    if sentence[ch_idx] in _SANDHI_CHARS or ch_idx in protected:
+                        continue
+                    result[offsets[len(prompt) + ch_idx]] = syllable
+
+    # Layer 3a: Contextual character rules for 著 and 乾 (sentence portion only; never touch prompt)
     for idx, ch in enumerate(sentence):
         if ch == "著":
             result[offsets[len(prompt) + idx]] = _resolve_zhu_reading(sentence, idx)
         elif ch == "乾":
             result[offsets[len(prompt) + idx]] = _resolve_qian_gan_reading(sentence, idx)
 
-    # 2. Phrase-scoped reading overrides
+    # Layer 3b: Curated phrase-scoped Taiwan oral reading overrides
     for match in _OVERLAPPING_WORDS.finditer(sentence):
         word = match[1]
         start = match.start()
@@ -687,13 +848,7 @@ def apply_readings(prompt: str, sentence: str, tokens: list[str]) -> list[str]:
         is_guarded_poly = word in POLYPHONE_READINGS or word in TRADITIONAL_POLYPHONE_READINGS
         if is_guarded_poly and start in protected:
             continue
-        if word == "銀行" and sentence[start - 1:start + 3] == "金銀行業":
-            continue
-        if word == "還願" and sentence[start + 2:start + 3] == "意":
-            continue
-        if word == "長處" and sentence[start + 2:start + 3] in "理罰分置決境於事世":
-            continue
-        if word == "長達" and sentence[start + 2:start + 3] == "成":
+        if _is_blocked_boundary_word(sentence, start, word):
             continue
         for delta, syllable in reading.items():
             if word in TRADITIONAL_POLYPHONE_READINGS and (start + delta) in protected:
@@ -705,13 +860,36 @@ def apply_readings(prompt: str, sentence: str, tokens: list[str]) -> list[str]:
 class PronunciationModel:
     """Wrap only this request's sample calls, including F5's concurrent chunk workers."""
 
-    def __init__(self, model: Any, prompt: str, chunks: list[str], tokenize):
+    def __init__(
+        self,
+        model: Any,
+        prompt: str,
+        chunks: list[str],
+        tokenize,
+        *,
+        g2pw_predict: Optional[Callable[[str], Optional[list[Optional[str]]]]] = None,
+        use_moe_lexicon: bool = True,
+    ):
         self._model = model
         self._readings: dict[tuple[str, ...], list[str]] = {}
         for chunk in chunks:
             original = tokenize([prompt + chunk])[0]
             key = tuple(original)
-            target = apply_readings(prompt, chunk, original)
+            g2pw_res: Optional[list[Optional[str]]] = None
+            if g2pw_predict is not None:
+                try:
+                    candidate = g2pw_predict(chunk)
+                    if candidate is not None and len(candidate) == len(chunk):
+                        g2pw_res = candidate
+                except Exception:
+                    g2pw_res = None
+            target = apply_readings(
+                prompt,
+                chunk,
+                original,
+                g2pw_readings=g2pw_res,
+                use_moe_lexicon=use_moe_lexicon,
+            )
             # Distinct homophone chunks may have identical model input. Keep the
             # original reading for ambiguous keys rather than changing both.
             if self._readings.setdefault(key, target) != target:

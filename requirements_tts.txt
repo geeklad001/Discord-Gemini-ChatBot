@@ -10,6 +10,8 @@ soundfile>=0.12.1
 # Local studio CPU transcription (Whisper tiny is never downloaded at runtime)
 torch>=2.6.0
 transformers>=4.46.0
+onnxruntime>=1.18.0
+g2pw>=0.1.2
 scipy>=1.10.0
 python-multipart>=0.0.9
 python-dotenv>=1.0.0

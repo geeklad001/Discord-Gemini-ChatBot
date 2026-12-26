@@ -2434,7 +2434,7 @@ finally:
             ref_wav.write_bytes(_make_wav_bytes(6.0, samplerate=24000))
 
             script = f"""
-import io, sys, wave
+import io, os, sys, wave
 from pathlib import Path
 from unittest.mock import MagicMock
 import numpy as np
@@ -2509,14 +2509,19 @@ assert round(tts_server._repeated_han_duration("中文。", "快跑快跑快跑�
 utils = MagicMock()
 utils.preprocess_ref_audio_text.return_value = (str(processed), prompt)
 utils.chunk_text.return_value = ["妖貓妖貓妖貓。"]
+utils.convert_char_to_pinyin.side_effect = lambda rows: [list(rows[0])]
 utils.infer_batch_process.return_value = iter([(active, sr, None)])
 infer_module = MagicMock(utils_infer=utils)
-with patch.dict(sys.modules, {{"f5_tts.infer": infer_module, "f5_tts.model.utils": MagicMock()}}):
+with (
+    patch.dict(os.environ, {{"F5_ENABLE_G2PW": "false"}}),
+    patch.dict(sys.modules, {{"f5_tts.infer": infer_module, "f5_tts.model.utils": MagicMock()}}),
+):
     mgr.infer_wav_bytes(ref_path, prompt, "妖貓妖貓妖貓", speed=0.82, taiwan_readings=True)
 utils.preprocess_ref_audio_text.assert_called_once()
 assert utils.chunk_text.call_args.args[0] == "妖貓妖貓妖貓。"
 batch = utils.infer_batch_process.call_args
-assert batch.args[3] is fake_engine.ema_model
+assert isinstance(batch.args[3], tts_server.PronunciationModel)
+assert batch.args[3]._model is fake_engine.ema_model
 assert batch.kwargs["fix_duration"] == 7.295
 assert batch.kwargs["nfe_step"] == 32
 print("SHORT_UTTERANCE_HELPERS_OK")

@@ -34,9 +34,15 @@ class TestTaiwanReadings(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(apply_readings(word, word, old.split() * 2), old.split() + target.split())
         self.assertEqual(apply_readings("", "假期間", ["jia3", "qi1", "jian1"]), ["jia3", "qi2", "jian1"])
-        for phrase in ("快樂團隊", "體重複查", "說服務好", "微小", "危，險"):
+        for phrase in ("快樂團隊", "體重複查", "說服務好", "危，險"):
             tokens = list(phrase)
             self.assertEqual(apply_readings("", phrase, tokens), tokens)
+        # MOE《國語辭典簡編本》maps 微小 -> wei2 xiao3; disabling MOE leaves it untouched.
+        self.assertEqual(apply_readings("", "微小", ["wei1", "xiao3"]), ["wei2", "xiao3"])
+        self.assertEqual(
+            apply_readings("", "微小", ["wei1", "xiao3"], use_moe_lexicon=False),
+            ["wei1", "xiao3"],
+        )
 
     def test_music_reading_is_word_scoped(self):
         prompt = "音樂。"

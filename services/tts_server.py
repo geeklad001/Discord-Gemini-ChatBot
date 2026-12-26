@@ -88,9 +88,11 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFil
 from fastapi.responses import Response
 
 if __package__:
-    from .f5_pronunciation import PronunciationModel, has_pronunciation_overrides
+    from .f5_g2pw import g2pw_manager, is_g2pw_enabled
+    from .f5_pronunciation import PronunciationModel
 else:
-    from f5_pronunciation import PronunciationModel, has_pronunciation_overrides
+    from f5_g2pw import g2pw_manager, is_g2pw_enabled
+    from f5_pronunciation import PronunciationModel
 
 try:
     from huggingface_hub import try_to_load_from_cache
@@ -1057,6 +1059,7 @@ def _infer_preprocessed(
     use_tw: bool,
     repeat_seconds: Optional[float],
     short_utterance: bool = False,
+    g2pw_predict: Optional[Callable[[str], Any]] = None,
     **params: Any,
 ):
     """Use the processed reference for timing and optional Taiwan readings."""
@@ -1097,7 +1100,16 @@ def _infer_preprocessed(
     model = engine.ema_model
     if use_tw:
         prefix = (prompt + " ") if (prompt and prompt[-1].isascii()) else prompt
-        model = PronunciationModel(model, prefix, chunks, utils_infer.convert_char_to_pinyin)
+        if g2pw_predict is not None:
+            model = PronunciationModel(
+                model,
+                prefix,
+                chunks,
+                utils_infer.convert_char_to_pinyin,
+                g2pw_predict=g2pw_predict,
+            )
+        else:
+            model = PronunciationModel(model, prefix, chunks, utils_infer.convert_char_to_pinyin)
     return next(utils_infer.infer_batch_process(
         (audio, sr), prompt, chunks, model, engine.vocoder,
         mel_spec_type=engine.mel_spec_type,
@@ -1218,6 +1230,7 @@ class F5ModelManager:
     def _unload_unlocked(self) -> bool:
         was_loaded = self._engine is not None
         self._engine = None
+        g2pw_manager.unload()
         self._last_used = 0.0
         self._loaded_at = 0.0
         self._last_vram_gb = 0.0
@@ -1363,13 +1376,19 @@ class F5ModelManager:
         try:
             with self._lock:
                 self._ensure_loaded_unlocked()
-                use_tw = taiwan_readings and has_pronunciation_overrides(safe_gen_text)
+                use_tw = taiwan_readings and bool(_F5_CJK_HAN_RE.search(safe_gen_text))
                 if use_tw or repeat_seconds is not None or is_short_utterance:
+                    g2pw_predict = (
+                        g2pw_manager.predict_sentence_pinyin
+                        if (use_tw and is_g2pw_enabled())
+                        else None
+                    )
                     wav, sr, _ = _infer_preprocessed(
                         self._engine,
                         use_tw=use_tw,
                         repeat_seconds=repeat_seconds,
                         short_utterance=is_short_utterance,
+                        g2pw_predict=g2pw_predict,
                         **infer_kwargs,
                     )
                 else:

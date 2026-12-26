@@ -9,6 +9,7 @@ from services.f5_pronunciation import (
     POLYPHONE_READINGS,
     PronunciationModel,
     apply_readings,
+    get_moe_lexicon_stats,
     has_pronunciation_overrides,
 )
 
@@ -312,5 +313,115 @@ for text, expected in cases:
             capture_output=True,
             encoding="utf8",
             timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class TestThreeLayerMoeAndG2PW(unittest.TestCase):
+    def test_moe_lexicon_loaded_and_regional_overrides(self):
+        stats = get_moe_lexicon_stats()
+        self.assertGreaterEqual(stats.get("tw_regional", 0), 1500)
+        self.assertGreaterEqual(stats.get("trad_diff", 0), 2000)
+
+        for sentence, orig, expected in (
+            ("發酵", "fa1 jiao4", "fa1 xiao4"),
+            ("牛仔褲", "niu2 zai3 ku4", "niu2 zi3 ku4"),
+            ("微風", "wei1 feng1", "wei2 feng1"),
+            ("垃圾", "la1 ji1", "le4 se4"),
+            ("蝸牛", "wo1 niu2", "gua1 niu2"),
+            ("星期", "xing1 qi1", "xing1 qi2"),
+            ("研究", "yan2 jiu1", "yan2 jiu4"),
+            ("熟悉", "shu2 xi1", "shou2 xi1"),
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(
+                    apply_readings("", sentence, orig.split(), use_moe_lexicon=True),
+                    expected.split(),
+                )
+
+    def test_layer_precedence_sandhi_and_fallback(self):
+        # Layer 1 applies g2pW, preserves 一/不 and 3rd-tone sandhi,
+        # Layer 2 overrides regional MOE word, Layer 3 overrides 角色/乾著急.
+        sent = "你好，角色乾著急，不發酵。"
+        orig = "ni2 hao3 ， jue2 se4 gan1 zhu4 ji2 ， bu2 fa1 jiao4 。".split()
+        g2pw = [
+            "ni3", "hao3", None,
+            "jue2", "se4", "gan1", "zhao1", "ji2", None,
+            "bu4", "fa1", "jiao4", None,
+        ]
+        out = apply_readings("", sent, orig, g2pw_readings=g2pw, use_moe_lexicon=True)
+        expected = "ni2 hao3 ， jiao3 se4 gan1 zhao2 ji2 ， bu2 fa1 xiao4 。".split()
+        self.assertEqual(out, expected)
+
+        # Skip outdated MOE literary readings (播 bo4 -> keep bo1, 伐 fa1 -> keep fa2)
+        sent_oral = "主播在重播節目，伐木。"
+        orig_oral = "zhu3 bo1 zai4 zhong4 bo1 jie2 mu4 ， fa2 mu4 。".split()
+        g2pw_oral = ["zhu3", "bo4", "zai4", "chong2", "bo4", "jie2", "mu4", None, "fa1", "mu4", None]
+        out_oral = apply_readings("", sent_oral, orig_oral, g2pw_readings=g2pw_oral, use_moe_lexicon=True)
+        self.assertEqual(
+            out_oral,
+            "zhu3 bo1 zai4 chong2 bo1 jie2 mu4 ， fa2 mu4 。".split(),
+        )
+
+        # Fallback: when g2pw_predict raises, PronunciationModel falls back to Layer 2 + Layer 3.
+        model = Mock()
+        model.sample.side_effect = lambda text, **kw: text[0]
+
+        def boom(_s: str):
+            raise RuntimeError("onnx unavailable")
+
+        def tokenize(rows):
+            return ["fa1 jiao4 gan1 zhu4 ji2".split() for _ in rows]
+
+        adapter = PronunciationModel(
+            model, "", ["發酵乾著急"], tokenize, g2pw_predict=boom, use_moe_lexicon=True
+        )
+        got = adapter.sample(text=tokenize(["發酵乾著急"]))
+        self.assertEqual(got, "fa1 xiao4 gan1 zhao2 ji2".split())
+
+    def test_real_g2pw_moe_three_layer_pipeline_in_f5_venv(self):
+        python = ROOT / ".venv_tts" / "Scripts" / "python.exe"
+        g2pw_onnx = ROOT / "data" / "tts_models" / "g2pw" / "g2pw.onnx"
+        if not python.is_file() or not g2pw_onnx.is_file():
+            self.skipTest("Optional F5/g2pW environment unavailable")
+        script = """
+from pathlib import Path
+from unittest.mock import Mock
+import f5_tts.model.utils as f5_utils
+from f5_tts.model.utils import convert_char_to_pinyin
+from services.f5_g2pw import g2pw_manager
+from services.f5_pronunciation import PronunciationModel
+
+vocab_path = Path(f5_utils.__file__).resolve().parents[1] / "infer" / "examples" / "vocab.txt"
+vocab = set(vocab_path.read_text(encoding="utf-8").splitlines())
+
+cases = [
+    ("把餅乾收乾淨，別乾著急，睡不著覺。", ["gan1", "gan1", "gan1", "zhao2", "zhao2", "jiao4"]),
+    ("這個角色在星期五去銀行研究垃圾分類。", ["jiao3", "se4", "qi2", "hang2", "jiu4", "le4", "se4"]),
+    ("他發酵失敗，只能吃炸雞跟蛤蜊，順便擲骰子。", ["xiao4", "zha2", "ge2", "li2", "tou2", "zi"]),
+]
+for text, must_contain in cases:
+    model = Mock()
+    model.sample.side_effect = lambda text, **kw: text[0]
+    adapter = PronunciationModel(
+        model,
+        "",
+        [text],
+        convert_char_to_pinyin,
+        g2pw_predict=g2pw_manager.predict_sentence_pinyin,
+    )
+    out = adapter.sample(text=convert_char_to_pinyin([text]))
+    tokens = [t for t in out if t.strip() and t not in "，。！？"]
+    missing = [t for t in tokens if t not in vocab]
+    assert not missing, f"{text}: OOV tokens {missing}"
+    for req in must_contain:
+        assert req in tokens, f"{text}: expected {req!r} in {tokens}"
+"""
+        proc = subprocess.run(
+            [str(python), "-X", "utf8", "-c", script],
+            cwd=ROOT,
+            capture_output=True,
+            encoding="utf8",
+            timeout=90,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)

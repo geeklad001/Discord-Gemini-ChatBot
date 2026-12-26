@@ -409,7 +409,7 @@ class HybridTtsSynthesizer:
             revision = await self.f5_client.voice_revision(vid[3:], user_id)
             # Older servers still authorize synthesis, but cannot validate a local hit.
             cacheable = bool(revision)
-        readings = "tw-v5" if vid.startswith("f5:") and self.f5_taiwan_readings else "default"
+        readings = "tw-v6" if vid.startswith("f5:") and self.f5_taiwan_readings else "default"
         key = (
             f"{vid}|{uid_tag}|{clamp_rate_pct(rate_pct)}|{clamp_pitch_hz(pitch_hz)}|"
             f"{int(bool(force_japanese))}|{readings}|{revision}|"

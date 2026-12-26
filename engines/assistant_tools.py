@@ -775,6 +775,7 @@ def submit_user_feedback(
     將使用者對機器人功能、知識庫資料、介面互動的錯誤回報或明確改進建議寫入非即時回饋信箱（供開發者離線處理，不會干擾系統記憶）。
     僅在使用者明確指出問題（如「Wiki 資料有誤/過時」、「某功能壞掉/異常」、「翻譯翻錯」）或提出明確建議/許願（如「建議...」、「希望能新增...」、「這個地方建議改成...」、「可以優化...」、「幫我記一下跟開發者說...」）時呼叫。
     一般日常閒聊、情緒抱怨或單純知識問答請勿呼叫此工具。
+    ⚠️ 嚴禁在未實際呼叫本工具取得回執的情況下，自行宣稱已記錄回饋或編造任何 `編號 #XX`。
     參數:
       category: 回饋分類，可填 'wiki'（知識庫資料錯誤或缺失）、'bug'（功能異常/報錯）、'feature'（功能建議或新點子許願）、'ux'（體驗/排版/語氣改善）、'other'（其他）。
       summary: 一句話簡短標題摘要（80 字內，例如「某條目設定與最新實測不符」或「建議新增某某功能」）。
@@ -782,6 +783,7 @@ def submit_user_feedback(
     """
     msg = current_discord_msg.get()
     ctx_excerpt = assistant_db.current_feedback_context.get()
+    receipts = assistant_db.current_feedback_receipts.get()
     fid, status = assistant_db.add_feedback_report(
         summary=summary,
         detail=detail or summary,
@@ -798,17 +800,35 @@ def submit_user_feedback(
         norm_cat = assistant_db.normalize_feedback_category(category, f"{summary} {detail}")
         cat_label = assistant_db.FEEDBACK_CATEGORY_LABELS.get(norm_cat, norm_cat)
         clean_summary = " ".join(str(summary or detail).split())[:80]
+        if receipts is not None:
+            receipts.append({
+                "id": int(fid),
+                "status": "created",
+                "summary": clean_summary,
+                "category_label": cat_label,
+            })
         return (
             f"已將此回饋收錄至非即時回饋信箱（編號 #{fid}｜分類：{cat_label}｜摘要：{clean_summary}），"
             "後續將由開發者離線檢視處理。回覆時請簡短確認已收下紀錄即可，不要 @提及或點名回報者。"
         )
     if status == "duplicate" and fid:
+        clean_summary = " ".join(str(summary or detail).split())[:80]
+        if receipts is not None:
+            receipts.append({
+                "id": int(fid),
+                "status": "duplicate",
+                "summary": clean_summary,
+            })
         return (
             f"此回饋與近期尚待處理的編號 #{fid} 內容相同，已沿用原編號，無需重複建立。"
             "回覆時請簡短確認即可，不要 @提及或點名回報者。"
         )
     if status == "rate_limited":
+        if receipts is not None:
+            receipts.append({"id": None, "status": "rate_limited", "summary": ""})
         return "剛剛才剛記錄過一筆回饋，請稍候片刻再記錄下一筆（或直接使用 `/feedback submit` 指令）。"
+    if receipts is not None:
+        receipts.append({"id": None, "status": "empty", "summary": ""})
     return "回饋內容為空，無法記錄。"
 
 

@@ -98,6 +98,10 @@ def get_db_path() -> Path:
 current_discord_msg: contextvars.ContextVar[Optional[discord.Message]] = contextvars.ContextVar("current_discord_msg", default=None)
 # 透過 ContextVar 傳遞當前回合被回覆訊息／近況摘錄（供非即時回饋工具自動附帶現場脈絡）
 current_feedback_context: contextvars.ContextVar[str] = contextvars.ContextVar("current_feedback_context", default="")
+# 透過 ContextVar 記錄當前回合實際呼叫 submit_user_feedback 的真實回執（防範模型未調用工具卻編造編號）
+current_feedback_receipts: contextvars.ContextVar[Optional[list[dict]]] = contextvars.ContextVar(
+    "current_feedback_receipts", default=None
+)
 
 
 @contextlib.contextmanager

@@ -431,6 +431,80 @@ async def _extract_feedback_context_excerpt(message: discord.Message, recent_tex
     return "\n".join(sections)[:1100]
 
 
+_FAKE_FEEDBACK_CLAIM_RE = re.compile(
+    r"(?:已(?:經)?(?:幫你|幫您|為你|為您|替你|替您|將此|把這筆|把這項)?|這邊(?:先)?(?:幫你|幫您)?|並)"
+    r"(?:記錄|紀錄|登記|登錄|寫入|收錄|提交|送出|放進|記下).{0,22}(?:回饋|feedback|反饋)"
+    r"|(?:回饋|feedback|反饋).{0,20}(?:已(?:經)?(?:收錄|記錄|紀錄|登記|登錄|寫入|提交|送出|建檔)|編號\s*#?\d+)"
+    r"|(?:記錄|紀錄|登記|登錄|提交|收錄)(?:了)?(?:這筆|該筆|一筆|此)?(?:回饋|feedback|反饋)"
+    r"(?:給開發者|至(?:非即時)?回饋信箱|到(?:非即時)?回饋信箱|[（(]?\s*編號)",
+    re.IGNORECASE,
+)
+_FAKE_FEEDBACK_ID_RE = re.compile(
+    r"[（(]\s*(?:回饋\s*)?編號\s*#?\d+\s*[）)]|(?:回饋\s*)?編號\s*#?\d+"
+)
+
+
+def _append_feedback_note(reply: str, note: str, is_jp_dual: bool) -> str:
+    """Append a deterministic system feedback receipt/warning without polluting [JP] TTS."""
+    clean_note = (note or "").strip()
+    if not clean_note:
+        return reply
+    if is_jp_dual and "[ZH]" not in reply:
+        return f"{reply}\n[ZH]\n{clean_note}"
+    return f"{reply}\n\n{clean_note}"
+
+
+def _enforce_feedback_receipt_truth(
+    reply: str,
+    receipts: list[dict],
+    *,
+    is_japanese_dual_mode: bool = False,
+) -> str:
+    """Ensure model replies match real `submit_user_feedback` invocations in this turn."""
+    if not reply:
+        return reply
+
+    valid = [r for r in receipts if r.get("status") in ("created", "duplicate") and r.get("id")]
+    if valid:
+        out = reply
+        if len(valid) == 1:
+            real_id = valid[0]["id"]
+            out = re.sub(r"編號\s*#?\d+", f"編號 #{real_id}", out)
+        lines: list[str] = []
+        for r in valid:
+            if r["status"] == "created":
+                line = f"📮 已正式登錄回饋編號 #{r['id']}（{r.get('summary', '')}）"
+            else:
+                line = f"📮 已沿用近期相同回饋編號 #{r['id']}"
+            if line not in out:
+                lines.append(line)
+        if lines:
+            return _append_feedback_note(out, "\n".join(lines), is_japanese_dual_mode)
+        return out
+
+    has_rate_limited = any(r.get("status") == "rate_limited" for r in receipts)
+    if has_rate_limited:
+        out = reply
+        if _FAKE_FEEDBACK_CLAIM_RE.search(out):
+            out = _FAKE_FEEDBACK_ID_RE.sub("", out)
+            out = re.sub(r"[（(]\s*[）)]", "", out)
+            out = re.sub(r"[ \t]{2,}", " ", out).strip()
+        note = "⚠️ 系統檢查：觸發回饋冷卻限制，本回合未建立新編號，請稍後再試或改用 `/feedback submit`。"
+        return _append_feedback_note(out, note, is_japanese_dual_mode)
+
+    if _FAKE_FEEDBACK_CLAIM_RE.search(reply):
+        out = _FAKE_FEEDBACK_ID_RE.sub("", reply)
+        out = re.sub(r"[（(]\s*[）)]", "", out)
+        out = re.sub(r"[ \t]{2,}", " ", out).strip()
+        note = (
+            "⚠️ 系統檢查：本回合尚未實際寫入回饋信箱（上述並非真實紀錄）。"
+            "如需正式登記，請使用 `/feedback submit` 或明確告知要記錄的內容。"
+        )
+        return _append_feedback_note(out, note, is_japanese_dual_mode)
+
+    return reply
+
+
 def _extract_personal_memory_lines(system_instruction: str) -> list[str]:
     """從 system_instruction 尾端萃取出 <personal_memory_preference> 區塊內的有效條目（最多取最後 10 筆）。"""
     if not system_instruction:
@@ -695,8 +769,10 @@ async def prepare_and_generate_chat_response(
 
         fb_fn = _resolve_facade("_extract_feedback_context_excerpt", _extract_feedback_context_excerpt)
         fb_context = await fb_fn(message, recent_text)
+        turn_feedback_receipts: list[dict] = []
         token = assistant_tools.current_discord_msg.set(message)
         fb_token = assistant_db.current_feedback_context.set(fb_context)
+        fb_receipts_token = assistant_db.current_feedback_receipts.set(turn_feedback_receipts)
         try:
             gen_fn = _resolve_facade("generate_with_fallback", generate_with_fallback)
             response, used_model = await gen_fn(
@@ -710,6 +786,7 @@ async def prepare_and_generate_chat_response(
                 final_fallback_model=settings.final_fallback_model,
             )
         finally:
+            assistant_db.current_feedback_receipts.reset(fb_receipts_token)
             assistant_db.current_feedback_context.reset(fb_token)
             assistant_tools.current_discord_msg.reset(token)
 
@@ -730,6 +807,11 @@ async def prepare_and_generate_chat_response(
                 ).strip()
             if direct_chat:
                 reply = _direct_chat_reply(reply)
+            reply = _enforce_feedback_receipt_truth(
+                reply,
+                turn_feedback_receipts,
+                is_japanese_dual_mode=is_jp_turn,
+            )
             if not has_visible_text(reply):
                 raise RuntimeError(f"({context_label}) 輸出經安全護欄處理後為空白。")
             if logger:

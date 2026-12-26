@@ -19,6 +19,7 @@ from cogs.feedback_views import (
     build_feedback_detail_embed,
     build_feedback_list_embed,
 )
+from core.chat.prompts import _enforce_feedback_receipt_truth
 from core.chat_pipeline import (
     _extract_feedback_context_excerpt,
     build_dynamic_system_instruction,
@@ -368,3 +369,72 @@ class FeedbackSystemTests(unittest.IsolatedAsyncioTestCase):
         d_ai_emb = build_feedback_detail_embed(dict(many[0], source="ai_tool"))
         self.assertIn("對話自動收錄", d_ai_emb.footer.text)
         self.assertNotIn("ai_tool", d_ai_emb.footer.text)
+
+    async def test_feedback_receipt_truth_guard(self):
+        # 1. Hallucinated claim with no tool call strips fake ID and appends warning
+        fake_reply = "這邊幫你把這項資訊更新進去，並記錄回饋給開發者（編號 #22），請他們補齊資料。"
+        guarded = _enforce_feedback_receipt_truth(fake_reply, [])
+        self.assertNotIn("#22", guarded)
+        self.assertIn("⚠️ 系統檢查：本回合尚未實際寫入回饋信箱", guarded)
+        self.assertNotIn("（）", guarded)
+
+        # 2. Neutral instruction without claiming submission remains untouched
+        neutral = "如果想回報資料錯誤，請使用 `/feedback submit` 提交。"
+        self.assertEqual(_enforce_feedback_receipt_truth(neutral, []), neutral)
+
+        # 3. Real submit_user_feedback populates current_feedback_receipts and corrects mismatched ID
+        receipts: list[dict] = []
+        msg = SimpleNamespace(
+            author=SimpleNamespace(id=777, display_name="RealCaller"),
+            channel=SimpleNamespace(id=1001),
+            jump_url="https://discord.com/channels/1/1001/222",
+        )
+        t_msg = assistant_tools.current_discord_msg.set(msg)
+        t_rec = assistant_db.current_feedback_receipts.set(receipts)
+        try:
+            tool_out = assistant_tools.submit_user_feedback(
+                category="wiki",
+                summary="補充台服 H1H 實裝紀錄",
+                detail="台服曾推出 H1H",
+            )
+        finally:
+            assistant_db.current_feedback_receipts.reset(t_rec)
+            assistant_tools.current_discord_msg.reset(t_msg)
+
+        self.assertEqual(len(receipts), 1)
+        real_id = receipts[0]["id"]
+        self.assertEqual(receipts[0]["status"], "created")
+        self.assertIn(f"#{real_id}", tool_out)
+
+        mismatched = "已記錄回饋，編號 #99。"
+        fixed = _enforce_feedback_receipt_truth(mismatched, receipts)
+        self.assertNotIn("#99", fixed)
+        self.assertIn(f"編號 #{real_id}", fixed)
+        self.assertIn(f"📮 已正式登錄回饋編號 #{real_id}（補充台服 H1H 實裝紀錄）", fixed)
+
+        # 4. Rate-limited receipt strips fake ID and appends cooldown notice
+        rl_guarded = _enforce_feedback_receipt_truth(
+            "已經幫你記錄回饋給開發者（編號 #25）。",
+            [{"id": None, "status": "rate_limited", "summary": ""}],
+        )
+        self.assertNotIn("#25", rl_guarded)
+        self.assertIn("觸發回饋冷卻限制", rl_guarded)
+
+        # 5. Japanese dual mode keeps system notice inside [ZH] without polluting [JP]
+        jp_reply = "[JP]\nフィードバックを記録しました。"
+        jp_guarded = _enforce_feedback_receipt_truth(
+            jp_reply + "\n[ZH]\n已幫你記錄回饋（編號 #22）。",
+            [],
+            is_japanese_dual_mode=True,
+        )
+        jp_part, zh_part = jp_guarded.split("[ZH]", 1)
+        self.assertNotIn("系統檢查", jp_part)
+        self.assertNotIn("#22", zh_part)
+        self.assertIn("⚠️ 系統檢查：本回合尚未實際寫入回饋信箱", zh_part)
+
+        jp_no_zh = _enforce_feedback_receipt_truth(
+            "已記錄回饋編號 #22",
+            [],
+            is_japanese_dual_mode=True,
+        )
+        self.assertIn("[ZH]\n⚠️ 系統檢查：本回合尚未實際寫入回饋信箱", jp_no_zh)
